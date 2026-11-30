@@ -18,6 +18,14 @@
   searched for. A listener registers in `setup()`, with `enable()`; what it throws is logged with
   the plugin's name and doesn't reach the request or the other listeners.
 
+  A summary also says who asked: `ip`, and the request headers a listener names with
+  `onRequest(listener, { headers: ['user-agent'] })`, at most 512 characters each and never
+  `cookie` or `authorization`. The address is the connection's own, as Node's HTTP server reports
+  it. Behind a proxy the site trusts (`CMS_TRUST_PROXY`), or on Vercel, it's the proxy's
+  `X-Real-IP`, or the last address in `X-Forwarded-For`. A header a visitor can write is never
+  taken, and a `traceparent` is still ignored. `@otwdesign/testing`'s `inRequest()` takes who a
+  request comes from, for a plugin's tests.
+
 ## 1.11.0
 
 ### Minor Changes

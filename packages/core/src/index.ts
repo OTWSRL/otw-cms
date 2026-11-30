@@ -84,6 +84,7 @@ export {
   traceQueries,
   traced,
   TraceCollector,
+  noteConnection,
 } from './tracing'
 export {
   DatabaseUpdateRequiredError,

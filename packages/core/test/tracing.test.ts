@@ -1,12 +1,14 @@
 import { PGlite } from '@electric-sql/pglite'
-import { context, trace } from '@opentelemetry/api'
+import { context, propagation, trace } from '@opentelemetry/api'
 import type { PluginContext, RequestSummary, RequestTrace } from '@otwdesign/sdk'
 import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { createKernel, type KernelOptions } from '../src/kernel'
 import {
+  cleanAddress,
   currentTraceId,
+  noteConnection,
   registerTracerProvider,
   traceQueries,
   TraceCollector,
@@ -344,6 +346,131 @@ describe('a summary of every request', () => {
       ],
     })
     expect(() => api!.onRequest(() => {})).toThrow(/after boot/)
+  })
+})
+
+describe('who a request comes from', () => {
+  /** A request as a server hands it over: its headers to OpenTelemetry, its connection noted. */
+  async function from(
+    headers: Record<string, string | string[]>,
+    address: string | undefined,
+    path = '/who',
+  ) {
+    if (address) noteConnection(headers, address)
+    return context.with(propagation.extract(context.active(), headers), () =>
+      request(path, async () => {}, false),
+    )
+  }
+
+  async function listening(options: Partial<KernelOptions> = {}, headers = ['user-agent']) {
+    const heard: RequestSummary[] = []
+    await boot({
+      plugins: [
+        plugin('log', {
+          setup(cms: PluginContext) {
+            cms.traces.enable()
+            cms.traces.onRequest((request) => heard.push(request), { headers })
+          },
+        }),
+      ],
+      ...options,
+    })
+    return heard
+  }
+
+  it('is the connection’s own address, whatever the request’s headers claim', async () => {
+    const heard = await listening()
+    await from(
+      { 'x-forwarded-for': '10.9.8.7', 'x-real-ip': '10.9.8.7', 'user-agent': 'Probe/1.0' },
+      '203.0.113.7',
+    )
+    await from({}, '::ffff:198.51.100.4')
+    await from({}, '2001:DB8::1')
+    expect(heard.map((summary) => summary.ip)).toEqual([
+      '203.0.113.7',
+      '198.51.100.4',
+      '2001:db8::1',
+    ])
+    expect(heard[0]!.headers).toEqual({ 'user-agent': 'Probe/1.0' })
+  })
+
+  it('is what a trusted proxy says: its X-Real-IP, or the last address it added', async () => {
+    const heard = await listening({ trustProxy: true })
+    await from({ 'x-real-ip': '203.0.113.7', 'x-forwarded-for': '10.9.8.7' }, '10.0.0.1')
+    // The first address is whatever the visitor sent; the last is the one the proxy saw.
+    await from({ 'x-forwarded-for': '6.6.6.6, 198.51.100.4' }, '10.0.0.1')
+    await from({ 'x-forwarded-for': 'not an address' }, '10.0.0.1')
+    await from({ 'x-forwarded-for': '198.51.100.9:4711' }, undefined)
+    expect(heard.map((summary) => summary.ip)).toEqual([
+      '203.0.113.7',
+      '198.51.100.4',
+      '10.0.0.1',
+      '198.51.100.9',
+    ])
+  })
+
+  it('can come from a proxy’s headers on a platform that is one, without trusting its host header', async () => {
+    const heard = await listening({ trustProxy: false, addressFromProxy: true })
+    await from({ 'x-real-ip': '203.0.113.7' }, undefined)
+    expect(heard[0]!.ip).toBe('203.0.113.7')
+  })
+
+  it('isn’t told when nothing can tell it', async () => {
+    const heard = await listening()
+    await from({ 'x-forwarded-for': '203.0.113.7' }, undefined)
+    await request('/no-headers', async () => {}, false)
+    expect(heard.map((summary) => summary.ip)).toEqual([null, null])
+    expect(heard[1]!.headers).toEqual({})
+  })
+
+  it('hands over the headers asked for, each of a bounded length, and no others', async () => {
+    const heard = await listening({}, ['User-Agent', 'x-vercel-ip-as-number', 'accept-language'])
+    await from(
+      {
+        'user-agent': 'A'.repeat(5000),
+        'x-vercel-ip-as-number': '15169',
+        cookie: 'cms_session=secret-value',
+        accept: ['text/html', 'application/json'],
+      },
+      '203.0.113.7',
+    )
+    expect(heard[0]!.headers).toEqual({
+      'user-agent': 'A'.repeat(512),
+      'x-vercel-ip-as-number': '15169',
+    })
+    expect(JSON.stringify(heard)).not.toContain('secret-value')
+  })
+
+  it('never hands over what signs someone in', async () => {
+    for (const name of ['cookie', 'Cookie', 'authorization', 'set-cookie', 'proxy-authorization']) {
+      await expect(listening({}, [name])).rejects.toThrow(/signs someone in/)
+    }
+    await expect(listening({}, ['not a header'])).rejects.toThrow(/isn’t a header/)
+  })
+
+  it('keeps every request a trace of its own: a traceparent is still ignored', async () => {
+    const heard = await listening()
+    const theirs = '0af7651916cd43dd8448eb211c80319c'
+    const id = await from({ traceparent: `00-${theirs}-b7ad6b7169203331-01` }, '203.0.113.7')
+    expect(id).not.toBe(theirs)
+    expect(heard[0]!.id).toBe(id)
+  })
+
+  it('reads an address out of what proxies write', () => {
+    expect(cleanAddress(' 203.0.113.7 ')).toBe('203.0.113.7')
+    expect(cleanAddress('203.0.113.7:8080')).toBe('203.0.113.7')
+    expect(cleanAddress('[2001:db8::1]:443')).toBe('2001:db8::1')
+    expect(cleanAddress('::FFFF:203.0.113.7')).toBe('203.0.113.7')
+    for (const not of [
+      undefined,
+      '',
+      'unknown',
+      '999.1.1.1',
+      '203.0.113.7, 10.0.0.1',
+      "1'; DROP",
+    ]) {
+      expect(cleanAddress(not)).toBeNull()
+    }
   })
 })
 

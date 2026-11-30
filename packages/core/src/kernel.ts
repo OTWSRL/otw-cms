@@ -152,7 +152,7 @@ import {
   type ResolvedSettingsPage,
 } from './settings-pages'
 import { SlotStore } from './slots'
-import { currentTraceId, traced, type TraceCollector } from './tracing'
+import { currentTraceId, listenerHeaders, traced, type TraceCollector } from './tracing'
 import { CORE_VERSION } from './version'
 
 export interface KernelOptions {
@@ -183,6 +183,11 @@ export interface KernelOptions {
    * origin from X-Forwarded-Host and X-Forwarded-Proto.
    */
   trustProxy?: boolean
+  /**
+   * Whether a visitor's address is what a proxy's headers say (`X-Real-IP`, `X-Forwarded-For`):
+   * behind a proxy the site trusts, or on a platform that is one. Defaults to `trustProxy`.
+   */
+  addressFromProxy?: boolean
   logger?: Logger
   /** Throw when a plugin fails to boot instead of booting without it. Use in tests and CI. */
   strict?: boolean
@@ -556,6 +561,7 @@ async function boot(
   let settingUp: string | undefined
   let tracingRequested = false
   const traceListeners: ((request: RequestSummary) => void)[] = []
+  const traceHeaders = new Set<string>()
   const requiredCapabilities: { what: string; capability: string }[] = []
   const auth = createAuthService(db, {
     roleExists: (role) => stores.capabilities.hasRole(role),
@@ -1496,11 +1502,12 @@ async function boot(
         keep: (id) => options.traces?.keep(id),
         get: (id) => options.traces?.get(id),
         list: () => options.traces?.list() ?? [],
-        onRequest: (listener) => {
+        onRequest: (listener, wants = {}) => {
           assertOpen('a request listener')
           if (typeof listener !== 'function') {
             throw new TypeError('cms.traces.onRequest() takes a function')
           }
+          for (const name of listenerHeaders(wants.headers)) traceHeaders.add(name)
           // A listener that throws must not end the request's trace, or the others' turn.
           traceListeners.push((request) => {
             try {
@@ -1555,7 +1562,10 @@ async function boot(
     }
   }
   settingUp = undefined
-  options.traces?.setListeners(traceListeners)
+  options.traces?.setListeners(traceListeners, {
+    headers: [...traceHeaders],
+    proxied: options.addressFromProxy ?? options.trustProxy ?? false,
+  })
   await options.traces?.setEnabled(tracingRequested)
   sealed = true
   stores.capabilities.seal()

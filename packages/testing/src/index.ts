@@ -2,6 +2,7 @@ import {
   ADMINISTRATOR,
   createKernel,
   createMemoryLogger,
+  noteConnection,
   registerTracerProvider,
   SESSION_COOKIE,
   traceQueries,
@@ -12,7 +13,7 @@ import {
 } from '@otwdesign/core'
 import type { Database, User } from '@otwdesign/sdk'
 import { PGlite } from '@electric-sql/pglite'
-import { trace } from '@opentelemetry/api'
+import { context, propagation, trace } from '@opentelemetry/api'
 import { drizzle } from 'drizzle-orm/pglite'
 
 export { createMemoryLogger, type LogEntry, type MemoryLogger } from '@otwdesign/core'
@@ -34,9 +35,24 @@ export interface TestKernel {
    * run inside a request span, as Next.js runs requests.
    */
   traces: TraceCollector | undefined
-  /** Runs `fn` as one request (traced, with `tracing: true`) and returns the trace id, if any. */
-  inRequest(path: string, fn: () => Promise<unknown>): Promise<string | undefined>
+  /**
+   * Runs `fn` as one request (traced, with `tracing: true`) and returns the trace id, if any.
+   * `from` says who it comes from, for what reads that: `cms.traces.onRequest()`.
+   */
+  inRequest(
+    path: string,
+    fn: () => Promise<unknown>,
+    from?: TestRequestFrom,
+  ): Promise<string | undefined>
   close(): Promise<void>
+}
+
+/** Who a traced request comes from. */
+export interface TestRequestFrom {
+  /** Its headers, by lower-case name. */
+  headers?: Record<string, string>
+  /** The address its connection comes from, as a server's socket reports it. */
+  address?: string
 }
 
 /** A request's body, headers and cookie. `json` and `form` set the content type. */
@@ -98,22 +114,33 @@ export async function createTestKernel(
     await traces?.setEnabled(true)
     return kernel
   }
-  const inRequest = async <T>(path: string, method: string, fn: () => Promise<T>) =>
-    !traces
-      ? { result: await fn(), id: undefined }
-      : tracer().startActiveSpan(
-          `${method} ${path}`,
-          { attributes: { 'http.method': method, 'http.target': path } },
-          async (root) => {
-            try {
-              const result = await fn()
-              if (result instanceof Response) root.setAttribute('http.status_code', result.status)
-              return { result, id: root.spanContext().traceId }
-            } finally {
-              root.end()
-            }
-          },
-        )
+  const inRequest = async <T>(
+    path: string,
+    method: string,
+    fn: () => Promise<T>,
+    from: TestRequestFrom = {},
+  ) => {
+    if (!traces) return { result: await fn(), id: undefined }
+    // As a server does it: the connection's address is noted by the request's headers object,
+    // and the headers go to OpenTelemetry before the request's span starts.
+    const headers = { ...from.headers }
+    if (from.address) noteConnection(headers, from.address)
+    return context.with(propagation.extract(context.active(), headers), () =>
+      tracer().startActiveSpan(
+        `${method} ${path}`,
+        { attributes: { 'http.method': method, 'http.target': path } },
+        async (root) => {
+          try {
+            const result = await fn()
+            if (result instanceof Response) root.setAttribute('http.status_code', result.status)
+            return { result, id: root.spanContext().traceId }
+          } finally {
+            root.end()
+          }
+        },
+      ),
+    )
+  }
   let users = 0
 
   try {
@@ -128,7 +155,7 @@ export async function createTestKernel(
           )
         ).result,
       traces,
-      inRequest: async (path, fn) => (await inRequest(path, 'GET', fn)).id,
+      inRequest: async (path, fn, from) => (await inRequest(path, 'GET', fn, from)).id,
       async signIn(role = ADMINISTRATOR) {
         const user = await harness.kernel.auth.createUser({
           email: `${role}-${++users}@cms.test`,

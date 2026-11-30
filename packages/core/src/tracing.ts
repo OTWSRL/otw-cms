@@ -1,13 +1,20 @@
+import { subscribe } from 'node:diagnostics_channel'
+import { isIP } from 'node:net'
 import {
   context,
+  createContextKey,
   isSpanContextValid,
+  propagation,
   ProxyTracerProvider,
   SpanKind,
   SpanStatusCode,
   trace,
   TraceFlags,
   type Attributes,
+  type Context,
   type HrTime,
+  type TextMapGetter,
+  type TextMapPropagator,
 } from '@opentelemetry/api'
 // Types only: the SDK loads once a plugin turns tracing on (see registerTracerProvider).
 import type {
@@ -127,6 +134,102 @@ interface Recorded {
   /** Counted as its queries end, while someone listens for summaries. */
   queries: number
   queryTime: number
+  /** The request's own headers, where they can be read, while a listener wants them. */
+  incoming?: Incoming
+}
+
+/** A request's headers as its server holds them, and how to read one. */
+interface Incoming {
+  carrier: unknown
+  getter: TextMapGetter<unknown>
+}
+
+const INCOMING = createContextKey('otw-cms incoming request')
+const MAX_HEADER = 512
+/** What signs someone in: never handed to a listener, whatever it asks for. */
+const NEVER_HANDED = new Set(['cookie', 'set-cookie', 'authorization', 'proxy-authorization'])
+const HEADER_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/
+
+/** A header's value as one string of a bounded length; `undefined` when it wasn't sent. */
+function header({ carrier, getter }: Incoming, name: string): string | undefined {
+  const value = getter.get(carrier, name)
+  const text = Array.isArray(value) ? value.join(', ') : value
+  return typeof text === 'string' && text !== '' ? text.slice(0, MAX_HEADER) : undefined
+}
+
+// The address each connection came from, by its request's headers object: what a server hands
+// OpenTelemetry to read headers from is that same object. Node's own http server says when a
+// request starts; nothing a visitor sends can change what it says.
+const connections = new WeakMap<object, string>()
+let watching = false
+
+/** Notes the address a request's connection came from. Exported for the test kernel. */
+export function noteConnection(headers: object, address: string): void {
+  connections.set(headers, address)
+}
+
+function watchConnections(): void {
+  if (watching) return
+  watching = true
+  subscribe('http.server.request.start', (message) => {
+    const request = (
+      message as { request?: { headers?: object; socket?: { remoteAddress?: string } } }
+    ).request
+    const address = request?.socket?.remoteAddress
+    if (request?.headers && address) noteConnection(request.headers, address)
+  })
+}
+
+/** An address as one IP, or `null`: without a port, brackets or the IPv4-in-IPv6 prefix. */
+export function cleanAddress(value: string | undefined): string | null {
+  let text = value?.trim() ?? ''
+  // "203.0.113.7:4711" and "[2001:db8::1]:4711", as some proxies write them.
+  const withPort =
+    /^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/.exec(text) ?? /^\[([0-9a-f:.]+)\](?::\d+)?$/i.exec(text)
+  if (withPort) text = withPort[1]!
+  if (/^::ffff:\d{1,3}(\.\d{1,3}){3}$/i.test(text)) text = text.slice(7)
+  return isIP(text) ? text.toLowerCase() : null
+}
+
+/**
+ * Who asked. Behind a proxy the site trusts, what the proxy says: `X-Real-IP`, or the last
+ * address in `X-Forwarded-For`, which is the one the nearest proxy added (the first is whatever
+ * the visitor sent). Otherwise the connection's own address, and never a header's.
+ */
+function addressOf(incoming: Incoming | undefined, proxied: boolean): string | null {
+  if (!incoming) return null
+  if (proxied) {
+    const said =
+      cleanAddress(header(incoming, 'x-real-ip')) ??
+      cleanAddress(header(incoming, 'x-forwarded-for')?.split(',').at(-1))
+    if (said) return said
+  }
+  const { carrier } = incoming
+  return typeof carrier === 'object' && carrier !== null
+    ? cleanAddress(connections.get(carrier))
+    : null
+}
+
+/** What listeners want from each request beside its summary. */
+export interface RequestWants {
+  /** Lower-case header names. */
+  headers: readonly string[]
+  /** Whether the visitor's address comes from a proxy's headers. */
+  proxied: boolean
+}
+
+/** The header names a listener may be handed, lower-cased; throws for one it may not. */
+export function listenerHeaders(names: readonly string[] = []): string[] {
+  return names.map((name) => {
+    const lower = typeof name === 'string' ? name.toLowerCase() : ''
+    if (!HEADER_NAME.test(lower)) throw new TypeError(`"${String(name)}" isn’t a header’s name`)
+    if (NEVER_HANDED.has(lower)) {
+      throw new TypeError(
+        `The ${lower} header signs someone in: a request listener isn’t handed it`,
+      )
+    }
+    return lower
+  })
 }
 
 const toMs = ([seconds, nanos]: HrTime) => seconds * 1e3 + nanos / 1e6
@@ -209,7 +312,12 @@ function pathOnly(target: string | number | null): string | null {
   return end < 0 ? target : target.slice(0, end)
 }
 
-function buildSummary(id: string, root: ReadableSpan, recorded: Recorded): RequestSummary | null {
+function buildSummary(
+  id: string,
+  root: ReadableSpan,
+  recorded: Recorded,
+  wants: RequestWants,
+): RequestSummary | null {
   const method = methodOf(root)
   // Roots that aren't requests (a kernel booting outside one, a job) have no summary.
   if (typeof method !== 'string') return null
@@ -223,7 +331,19 @@ function buildSummary(id: string, root: ReadableSpan, recorded: Recorded): Reque
     duration: toMs(root.duration),
     queries: { count: recorded.queries, time: recorded.queryTime },
     heapUsed: process.memoryUsage().heapUsed,
+    ip: addressOf(recorded.incoming, wants.proxied),
+    headers: headersOf(recorded.incoming, wants.headers),
   }
+}
+
+function headersOf(incoming: Incoming | undefined, names: readonly string[]) {
+  const found: Record<string, string> = {}
+  if (!incoming) return found
+  for (const name of names) {
+    const value = header(incoming, name)
+    if (value !== undefined) found[name] = value
+  }
+  return found
 }
 
 function buildTrace(id: string, recorded: Recorded): RequestTrace {
@@ -291,6 +411,20 @@ export class TraceCollector implements SpanProcessor {
   readonly #recording = new Map<string, Recorded>()
   readonly #kept = new Map<string, Recorded>()
   #listeners: readonly ((request: RequestSummary) => void)[] = []
+  #wants: RequestWants = { headers: [], proxied: false }
+
+  /**
+   * Reads nothing from a request and changes nothing about what's recorded: it keeps hold of
+   * the request's headers while a listener is told about requests, for its summary. A
+   * `traceparent` is still ignored, so a visitor can't have a request recorded, or made part of
+   * another's trace, by sending one.
+   */
+  readonly propagator: TextMapPropagator = {
+    inject: () => {},
+    fields: () => [],
+    extract: (parent: Context, carrier: unknown, getter: TextMapGetter<unknown>) =>
+      this.#listeners.length > 0 ? parent.setValue(INCOMING, { carrier, getter }) : parent,
+  }
 
   /**
    * Records a request only while tracing is enabled; spans inside it follow their request, as
@@ -335,8 +469,13 @@ export class TraceCollector implements SpanProcessor {
    * once its plugins have set up, so a kernel made again doesn't leave the last one's listeners.
    * With none, a request ending costs what it did.
    */
-  setListeners(listeners: readonly ((request: RequestSummary) => void)[]): void {
+  setListeners(
+    listeners: readonly ((request: RequestSummary) => void)[],
+    wants: RequestWants = { headers: [], proxied: false },
+  ): void {
     this.#listeners = listeners
+    this.#wants = wants
+    if (listeners.length > 0) watchConnections()
   }
 
   get(id: string): RequestTrace | undefined {
@@ -352,7 +491,7 @@ export class TraceCollector implements SpanProcessor {
     return [...this.#kept, ...running].map(([id, recorded]) => buildTrace(id, recorded)).reverse()
   }
 
-  onStart(span: Span): void {
+  onStart(span: Span, parent?: Context): void {
     if (span.parentSpanContext) return
     const { traceId } = span.spanContext()
     if (this.#recording.size >= MAX_PENDING) {
@@ -366,6 +505,7 @@ export class TraceCollector implements SpanProcessor {
       kept: false,
       queries: 0,
       queryTime: 0,
+      incoming: parent?.getValue(INCOMING) as Incoming | undefined,
     })
   }
 
@@ -386,7 +526,7 @@ export class TraceCollector implements SpanProcessor {
     this.#recording.delete(traceId)
     recorded.root = span
     if (this.#listeners.length > 0) {
-      const summary = buildSummary(traceId, span, recorded)
+      const summary = buildSummary(traceId, span, recorded, this.#wants)
       if (summary) for (const listener of this.#listeners) listener(summary)
     }
     if (!recorded.kept) return
@@ -423,10 +563,11 @@ export class TraceCollector implements SpanProcessor {
  * What's registered here is a stand-in: the SDK, about 25 MB, loads only once the collector is
  * enabled, so a site with no plugin that traces never loads it. Until then, spans are no-ops.
  *
- * No propagator: a `traceparent` header on an incoming request is ignored, so every request is
- * a root of its own, recorded only when the collector's sampler says so. With one, anyone could
- * have a request recorded by sending a sampled header, and the collector, which collects roots,
- * would miss requests from proxies that add one.
+ * Its propagator reads no trace context: a `traceparent` header on an incoming request is
+ * ignored, so every request is a root of its own, recorded only when the collector's sampler
+ * says so. With one that did, anyone could have a request recorded by sending a sampled header,
+ * and the collector, which collects roots, would miss requests from proxies that add one. It
+ * only keeps hold of the request's headers for a listener's summary (see `propagator`).
  */
 export function registerTracerProvider(collector: TraceCollector): boolean {
   const provider = new ProxyTracerProvider()
@@ -437,6 +578,7 @@ export function registerTracerProvider(collector: TraceCollector): boolean {
       import('@opentelemetry/context-async-hooks'),
     ])
     context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable())
+    propagation.setGlobalPropagator(collector.propagator)
     provider.setDelegate(
       new TracerProvider({ sampler: collector.sampler, spanProcessors: [collector] }),
     )

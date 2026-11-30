@@ -25,6 +25,7 @@ export function bootSite(
   db: Database,
   { env = process.env, onChange, onJobQueued, cacheMemory }: BootOptions = {},
 ): Promise<Kernel> {
+  const trustProxy = ['1', 'true'].includes(env.CMS_TRUST_PROXY ?? '')
   return createKernel({
     plugins: site.plugins,
     admin: site.admin,
@@ -33,7 +34,9 @@ export function bootSite(
     db,
     env,
     secret: env.CMS_SECRET || undefined,
-    trustProxy: ['1', 'true'].includes(env.CMS_TRUST_PROXY ?? ''),
+    trustProxy,
+    // Vercel is a proxy in front of every request, and writes the visitor's address itself.
+    addressFromProxy: trustProxy || env.VERCEL === '1',
     updates: updateServiceFromEnv(env),
     routes: site.routes,
     traces: traceCollector(),

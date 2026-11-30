@@ -2217,6 +2217,27 @@ export interface RequestSummary {
   queries: { count: number; time: number }
   /** The server process's heap when the response ended, in bytes. */
   heapUsed: number
+  /**
+   * The visitor's address. The connection's own, unless the site says a proxy it trusts is in
+   * front (`CMS_TRUST_PROXY`) or runs on a platform that is one: then what the proxy's
+   * `X-Real-IP` says, or the last address in `X-Forwarded-For`. An address a visitor could have
+   * written into a header is never taken. `null` when it can't be told.
+   */
+  ip: string | null
+  /**
+   * The request headers the listener asked for, by lower-case name; one that wasn't sent is
+   * left out. At most 512 characters each.
+   */
+  headers: Readonly<Record<string, string>>
+}
+
+/** What a request listener asks to be told beside the summary's own fields. */
+export interface RequestListenerOptions {
+  /**
+   * Request headers to hand over with each summary, such as `user-agent`. Not `cookie` or
+   * `authorization`: what signs someone in doesn't go to a log.
+   */
+  headers?: readonly string[]
 }
 
 /**
@@ -2246,7 +2267,7 @@ export interface TracesApi {
    * server's own time after the response, for every request: do next to nothing in it (put the
    * summary in a list and write the list later), and never wait in it. What it throws is logged.
    */
-  onRequest(listener: (request: RequestSummary) => void): void
+  onRequest(listener: (request: RequestSummary) => void, options?: RequestListenerOptions): void
 }
 
 // ── Plugins ──────────────────────────────────────────────────────────────────
