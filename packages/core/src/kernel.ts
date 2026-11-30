@@ -250,6 +250,10 @@ export interface ResolvedPage {
   props: PageProps<unknown>
   Component: PageRoute<unknown>['component']
   metadata(): Promise<PageMetadata>
+  /** What the page named of what it shows, for a page cache to forget it by. */
+  tags: readonly string[]
+  /** Whether the page said it's its visitor's own, never to be kept for another. */
+  personal: boolean
 }
 
 export interface PluginStatus {
@@ -303,7 +307,11 @@ export interface Kernel {
   resolvePage(
     pathname: string,
     searchParams?: SearchParams,
-    options?: { user?: () => Promise<User | null> },
+    options?: {
+      user?: () => Promise<User | null>
+      /** The request's cookies and headers, asked for only once a page matches. */
+      request?: () => Promise<{ cookie(name: string): string | undefined; headers: Headers }>
+    },
   ): Promise<ResolvedPage | null>
   slot<K extends SlotName>(name: K): SlotComponent<K>[]
   handleApi(request: Request): Promise<Response>
@@ -1907,6 +1915,19 @@ function buildKernel(input: {
     setting: (key) => values[key],
     url: (name, params) => stores.pages.url(name, params),
     async resolvePage(pathname, searchParams = {}, options = {}) {
+      /** The site's address for this request: its own when set, else as the request names it. */
+      const pageOrigin = (headers: Headers | undefined): string => {
+        const site = values['site.url']
+        if (site && URL.canParse(site)) return new URL(site).origin
+        const first = (value: string | null | undefined) => value?.split(',')[0]?.trim()
+        const host =
+          (origins.trustProxy ? first(headers?.get('x-forwarded-host')) : undefined) ||
+          headers?.get('host')
+        const proto = first(headers?.get('x-forwarded-proto')) === 'https' ? 'https' : 'http'
+        return host && URL.canParse(`${proto}://${host}`)
+          ? new URL(`${proto}://${host}`).origin
+          : 'http://localhost'
+      }
       const match = stores.pages.match(pathname)
       if (!match) return null
       const { pluginId, route } = match.route.value
@@ -1914,6 +1935,10 @@ function buildKernel(input: {
       let lookup: Promise<User | null> | undefined
       const user = () => (lookup ??= options.user?.() ?? Promise.resolve(null))
       const here = `${pathname}${queryString(searchParams)}`
+      // The request itself, asked for now that a page matched: other paths never pay for it.
+      const asked = await options.request?.()
+      const tags = new Set<string>()
+      let personal = false
       const context: PageContext = {
         params: match.params,
         searchParams,
@@ -1923,6 +1948,22 @@ function buildKernel(input: {
           if (!signedIn) throw new PageRedirect(signInUrl(here))
           return signedIn
         },
+        cookies: { get: (name) => asked?.cookie(name) },
+        tag(...names) {
+          for (const name of names) {
+            if (typeof name !== 'string' || !name.startsWith(`${pluginId}.`) || name.length > 200) {
+              throw new Error(
+                `Page "${match.route.key}" tags must be text that starts with "${pluginId}.", not "${String(name)}"`,
+              )
+            }
+            tags.add(name)
+          }
+        },
+        personal() {
+          personal = true
+        },
+        flash: prepared.flash.decode(searchParams.flash),
+        origin: pageOrigin(asked?.headers),
       }
       const key = match.route.key
       const span = { 'otw.kind': 'page', 'otw.plugin': pluginId, 'otw.route': key }
@@ -1942,6 +1983,8 @@ function buildKernel(input: {
           (described ??= Promise.resolve(
             route.metadata ? traced(`metadata ${key}`, span, () => route.metadata!(props)) : {},
           )),
+        tags: [...tags],
+        personal,
       }
     },
     slot: (name) => stores.slots.get(name).map((fill) => fill.component) as never,

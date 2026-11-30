@@ -38,7 +38,7 @@ export interface ContentMetadata {
 }
 
 /** Content found at a path: which view, whose, the template's props and the page's metadata. */
-export type ContentResolution =
+export type ContentResolution = (
   | { view: 'single'; name: string; props: EntryTemplateProps; metadata: ContentMetadata }
   | {
       view: 'archive' | 'term'
@@ -46,6 +46,13 @@ export type ContentResolution =
       props: ArchiveTemplateProps
       metadata: ContentMetadata
     }
+) & {
+  /**
+   * What the page shows, for a page cache to forget it by: `entry:<id>` for an entry's own page,
+   * `type:<name>` for a list of a type's entries, `term:<id>` for a term's archive.
+   */
+  tags: string[]
+}
 
 export interface SiteContentOptions {
   db: DatabaseContext
@@ -192,6 +199,7 @@ export function createSiteContent(options: SiteContentOptions) {
         // The entry's one address, whatever query string it was asked for with.
         canonical: (!preview && links.get(entry.id)) || undefined,
       },
+      tags: [`entry:${entry.id}`],
     }
   }
 
@@ -260,6 +268,11 @@ export function createSiteContent(options: SiteContentOptions) {
         // Each page of an archive is its own; a tracking parameter isn't another page.
         canonical: input.page > 1 ? `${input.pathname}?page=${input.page}` : input.pathname,
       },
+      // A list of entries changes when any entry of its types does, or the term it's of.
+      tags: [
+        ...input.types.map((type) => `type:${type}`),
+        ...(input.term ? [`term:${input.term.id}`] : []),
+      ],
     }
   }
 

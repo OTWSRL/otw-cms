@@ -11,9 +11,11 @@ import {
   type SearchParams,
 } from '@otwdesign/sdk'
 import type { Metadata } from 'next'
+import { cookies, headers } from 'next/headers'
 import { forbidden, notFound, permanentRedirect, redirect } from 'next/navigation'
 import type { ReactNode } from 'react'
 import { cache } from 'react'
+import { PAGE_FACTS_HEADER, pageFactsWanted, publishPageFacts, type PageFacts } from '../page-facts'
 import { siteTemplates } from '../site-registry'
 import { getKernel } from '../runtime/kernel'
 import { getCurrentUser, signInCookies } from '../runtime/session'
@@ -35,8 +37,27 @@ export interface SiteRouteProps {
 // The user is looked up only if the page asks for it.
 const loadPage = cache(async (pathname: string, query: string) => {
   const kernel = await getKernel()
-  return kernel.resolvePage(pathname, parseSearchParams(query), { user: getCurrentUser })
+  return kernel.resolvePage(pathname, parseSearchParams(query), {
+    user: getCurrentUser,
+    request: requestFacts,
+  })
 })
+
+/** The request's cookies and headers, for a plugin's page that matched the path. */
+async function requestFacts() {
+  const [jar, all] = await Promise.all([cookies(), headers()])
+  return { cookie: (name: string) => jar.get(name)?.value, headers: all }
+}
+
+/**
+ * Tells a proxy that asked for this page to keep it what the page says of itself. Looks at the
+ * request only while some proxy waits, so a site without a page cache never does.
+ */
+async function tellProxy(facts: PageFacts): Promise<void> {
+  if (!pageFactsWanted()) return
+  const id = (await headers()).get(PAGE_FACTS_HEADER)
+  if (id) publishPageFacts(id, facts)
+}
 
 /**
  * A plugin's page, or how its loader answered instead: a redirect (to sign in, say), which Next
@@ -169,6 +190,7 @@ function StructuredData({ data }: { data: PageMetadata['jsonLd'] }) {
 export async function SitePage(props: SiteRouteProps) {
   const { slug, preview, page, account, content } = await resolve(props)
   if (page) {
+    await tellProxy({ tags: page.tags, personal: page.personal })
     const { Component, props: pageProps } = page
     // The site's own component for this page, if it has one: the plugin's `load` has run either
     // way, so the data and who may see it are the plugin's; the site decides only the look.
@@ -186,8 +208,15 @@ export async function SitePage(props: SiteRouteProps) {
       </>
     )
   }
-  if (account) return <Account resolution={account} />
-  if (content) return <Content resolution={content} />
+  if (account) {
+    // Someone's own, signed in or about to be.
+    await tellProxy({ tags: [], personal: true })
+    return <Account resolution={account} />
+  }
+  if (content) {
+    await tellProxy({ tags: content.tags, personal: false })
+    return <Content resolution={content} />
+  }
   // A preview this viewer may not see is a 404, wherever it points, not the home page.
   if (!slug?.length && !preview) return <DefaultHome />
   notFound()

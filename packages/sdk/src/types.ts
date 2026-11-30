@@ -674,13 +674,43 @@ export interface PageContext {
    * query string and all, once they have: WordPress's `auth_redirect()`. Call it in `load`.
    */
   requireUser(): Promise<User>
+  /**
+   * The request's cookies, to read: a cart's token, a choice the visitor made. A page can't set
+   * one (the page is already on its way); an API route or a form's action does. A page kept for
+   * everyone by a page cache is rendered without cookies, so what a page shows from one reaches
+   * only the visitor whose it is.
+   */
+  cookies: RequestCookies
+  /**
+   * Names what the page shows (`shop.product:42`, `shop.category:7`), for a page cache to forget
+   * the page when one of them changes, and only then. A page that names nothing is forgotten
+   * whenever anything on the site changes. Start each tag with the plugin's id.
+   */
+  tag(...tags: string[]): void
+  /** Says the page is this visitor's own and must never be kept for another: a cart, an order. */
+  personal(): void
+  /**
+   * The one-time message a form's action left for the page it sent the visitor back to
+   * (`?flash=`, signed by this site), or `null`.
+   */
+  flash: { kind: 'notice' | 'error'; message: string } | null
+  /**
+   * The site's address as this visitor reached it, such as `https://example.com`: Settings ›
+   * General's Site Address when it has one. For absolute links on the page.
+   */
+  origin: string
+}
+
+/** A request's cookies, by name. */
+export interface RequestCookies {
+  get(name: string): string | undefined
 }
 
 /**
  * What a page route's `component` and `metadata` receive: the context and what `load` returned.
  * Who may see the page is `load`'s to decide, so they get `user()` but not `requireUser()`.
  */
-export interface PageProps<TData> extends Omit<PageContext, 'requireUser'> {
+export interface PageProps<TData> extends Pick<PageContext, 'params' | 'searchParams' | 'user'> {
   data: TData
 }
 

@@ -21,6 +21,14 @@ export function ownOrigin(fallback: string): string {
   return process.env.__NEXT_PRIVATE_ORIGIN || fallback
 }
 
+export {
+  expectPageFacts,
+  PAGE_FACTS_HEADER,
+  publishPageFacts,
+  takePageFacts,
+  type PageFacts,
+} from './page-facts'
+
 /**
  * The site's proxy, from its plugins' own: each sees the request in turn, and the first to
  * answer ends it; with no answer the request goes on to the site. `cms generate` writes the

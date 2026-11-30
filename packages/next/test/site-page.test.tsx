@@ -24,6 +24,11 @@ const runtime = vi.hoisted(() => ({
   siteTemplates: vi.fn(async (): Promise<object | undefined> => undefined),
 }))
 vi.mock('next/navigation', () => navigation)
+const sent = vi.hoisted(() => ({ headers: new Headers() }))
+vi.mock('next/headers', () => ({
+  headers: async () => sent.headers,
+  cookies: async () => ({ get: () => undefined }),
+}))
 vi.mock('../src/runtime/session', () => ({
   getCurrentUser: runtime.getCurrentUser,
   signInCookies: async () => ({ signIn: null, device: null }),
@@ -41,6 +46,7 @@ vi.mock('../src/site-registry', () => ({
 }))
 
 const { SitePage, generateSiteMetadata } = await import('../src/site/page')
+const { expectPageFacts, takePageFacts } = await import('../src/page-facts')
 
 const props = (slug: string[], query: Record<string, string> = {}) => ({
   params: Promise.resolve({ slug }),
@@ -58,7 +64,7 @@ describe('a plugin page on the site', () => {
     expect(runtime.resolvePage).toHaveBeenCalledWith(
       '/members',
       {},
-      { user: runtime.getCurrentUser },
+      { user: runtime.getCurrentUser, request: expect.any(Function) },
     )
   })
 
@@ -82,6 +88,8 @@ const cart = (metadata: object = {}) => ({
   key: 'shop.cart',
   pluginId: 'shop',
   props: { params: {}, searchParams: {}, user: async () => null, data: { lines: 2 } },
+  tags: ['shop.cart'],
+  personal: true,
   Component: ({ data }: { data: { lines: number } }) => <p>The plugin’s cart: {data.lines}</p>,
   metadata: async () => metadata,
 })
@@ -193,5 +201,24 @@ describe('a page that has moved for good', () => {
     runtime.resolvePage.mockRejectedValue(new PageRedirect('/chairs/oak', { permanent: true }))
     await expect(SitePage(props(['oak-chair']))).rejects.toThrow('moved for good to /chairs/oak')
     expect(navigation.redirect).not.toHaveBeenCalled()
+  })
+})
+
+describe('a page asked for by a proxy that keeps pages', () => {
+  it('tells it what the page shows and whether it’s someone’s own', async () => {
+    runtime.resolvePage.mockResolvedValue(cart())
+    expectPageFacts('fill-1')
+    sent.headers = new Headers({ 'x-cms-page-facts': 'fill-1' })
+    await SitePage(props(['cart']))
+    expect(takePageFacts('fill-1')).toEqual({ tags: ['shop.cart'], personal: true })
+  })
+
+  it('tells nobody when the header is a visitor’s own invention', async () => {
+    runtime.resolvePage.mockResolvedValue(cart())
+    expectPageFacts('fill-2')
+    sent.headers = new Headers({ 'x-cms-page-facts': 'made-up' })
+    await SitePage(props(['cart']))
+    expect(takePageFacts('made-up')).toBeUndefined()
+    expect(takePageFacts('fill-2')).toBeUndefined()
   })
 })
