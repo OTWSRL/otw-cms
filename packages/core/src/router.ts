@@ -80,10 +80,23 @@ function splitPath(pathname: string): string[] | null {
   }
 }
 
+/** A step of the tree routes are kept in: one per segment, by its text or as "any text". */
+interface RouteNode<T> {
+  statics: Map<string, RouteNode<T>>
+  param: RouteNode<T> | null
+  /** The routes that end here, each with when it was added. */
+  routes: { route: CompiledRoute<T>; added: number }[]
+}
+
+const node = <T>(): RouteNode<T> => ({ statics: new Map(), param: null, routes: [] })
+
 export class Router<T> {
-  readonly #routes: CompiledRoute<T>[] = []
-  /** Whether `#routes` is in matching order: adding a route leaves it for the next match to sort. */
-  #sorted = true
+  /**
+   * Routes by their segments, so a path is matched by walking its own segments, not by trying
+   * every route: what a match costs doesn't grow with the routes plugins add.
+   */
+  readonly #root: RouteNode<T> = node()
+  #added = 0
   readonly #byKey = new Map<string, CompiledRoute<T>>()
   readonly #byShape = new Map<string, string>()
 
@@ -96,11 +109,17 @@ export class Router<T> {
     if (clash) throw new Error(`Route "${key}" (${pattern}) conflicts with "${clash}"`)
 
     const route = { key, pattern, segments, value }
-    // Sorted once, by the first match after the last route is added, not on every add: a site
-    // registers its routes together at boot, and sorting each time made that quadratic. The
-    // sort is stable, so routes of the same specificity keep the order they were added in.
-    this.#routes.push(route)
-    this.#sorted = false
+    let at = this.#root
+    for (const segment of segments) {
+      if (segment.kind === 'param') {
+        at = at.param ??= node()
+      } else {
+        let next = at.statics.get(segment.value)
+        if (!next) at.statics.set(segment.value, (next = node()))
+        at = next
+      }
+    }
+    at.routes.push({ route, added: this.#added++ })
     this.#byKey.set(key, route)
     this.#byShape.set(shapeKey, key)
     return route
@@ -110,16 +129,31 @@ export class Router<T> {
     return this.#byKey.get(key)
   }
 
-  /** Every route matching the path, most specific first. */
+  /** Every route matching the path, most specific first, then in the order they were added. */
   matchAll(pathname: string): RouteMatch<T>[] {
     const parts = splitPath(pathname)
     if (!parts) return []
-    if (!this.#sorted) {
-      this.#routes.sort((a, b) => compareSpecificity(a.segments, b.segments))
-      this.#sorted = true
+    // Every node the path's segments lead to: at each one, the segment's own text and "any".
+    let reached: RouteNode<T>[] = [this.#root]
+    for (const part of parts) {
+      const next: RouteNode<T>[] = []
+      for (const at of reached) {
+        const fixed = at.statics.get(part)
+        if (fixed) next.push(fixed)
+        // A parameter never takes an empty segment.
+        if (at.param && part !== '') next.push(at.param)
+      }
+      if (next.length === 0) return []
+      reached = next
+    }
+    const found = reached.flatMap((at) => at.routes)
+    if (found.length > 1) {
+      found.sort(
+        (a, b) => compareSpecificity(a.route.segments, b.route.segments) || a.added - b.added,
+      )
     }
     const matches: RouteMatch<T>[] = []
-    for (const route of this.#routes) {
+    for (const { route } of found) {
       const params = matchSegments(route.segments, parts)
       if (params) matches.push({ route, params })
     }

@@ -96,6 +96,64 @@ describe('Router', () => {
   })
 })
 
+describe('Router with many routes', () => {
+  it('matches as trying every route would: the same routes, in the same order', () => {
+    const patterns: string[] = []
+    const words = ['shop', 'cart', 'p', 'orders', 'items', 'a', 'b']
+    // Every mix of fixed words and parameters, one to four segments long.
+    const build = (prefix: string[], depth: number) => {
+      if (prefix.length > 0) patterns.push('/' + prefix.join('/'))
+      if (depth === 0) return
+      for (const word of words.slice(0, 3)) build([...prefix, word], depth - 1)
+      build([...prefix, `:p${prefix.length}`], depth - 1)
+    }
+    build([], 4)
+    const router = new Router<number>()
+    patterns.forEach((pattern, i) => router.add(`r${i}`, pattern, i))
+    router.add('root', '/', -1)
+    // The scan: every route, most specific first, then as added.
+    const rank = (pattern: string) =>
+      pattern
+        .split('/')
+        .slice(1)
+        .map((part) => (part.startsWith(':') ? 1 : 0))
+    const scan = (path: string) => {
+      const parts = path === '/' ? [] : path.slice(1).split('/')
+      return patterns
+        .map((pattern, i) => ({ pattern, i, segments: pattern.slice(1).split('/') }))
+        .filter(
+          ({ segments }) =>
+            segments.length === parts.length &&
+            segments.every((segment, n) => segment.startsWith(':') || segment === parts[n]),
+        )
+        .sort((a, b) => {
+          const [x, y] = [rank(a.pattern), rank(b.pattern)]
+          for (let n = 0; n < x.length; n++) if (x[n] !== y[n]) return x[n]! - y[n]!
+          return a.i - b.i
+        })
+        .map(({ i }) => `r${i}`)
+    }
+    for (const path of [
+      '/shop',
+      '/shop/cart',
+      '/shop/7',
+      '/x/y',
+      '/shop/cart/p/9',
+      '/p/p/p/p',
+      '/9/8/7/6',
+      '/shop/cart/p/orders/more',
+      '/nothing/here/at/all/ever',
+    ]) {
+      expect(
+        router.matchAll(path).map((match) => match.route.key),
+        path,
+      ).toEqual(scan(path))
+    }
+    expect(router.match('/')?.route.key).toBe('root')
+    expect(patterns.length).toBeGreaterThan(300)
+  })
+})
+
 describe('parsePattern', () => {
   it.each([
     ['product/:slug', 'must start with "/"'],
