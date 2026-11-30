@@ -3,9 +3,16 @@ import {
   type AccountResolution,
   type ContentResolution,
 } from '@otwdesign/core'
-import { ForbiddenError, PageRedirect, type SearchParams } from '@otwdesign/sdk'
+import {
+  ForbiddenError,
+  isSafeHref,
+  PageRedirect,
+  type PageMetadata,
+  type SearchParams,
+} from '@otwdesign/sdk'
 import type { Metadata } from 'next'
-import { forbidden, notFound, redirect } from 'next/navigation'
+import { forbidden, notFound, permanentRedirect, redirect } from 'next/navigation'
+import type { ReactNode } from 'react'
 import { cache } from 'react'
 import { siteTemplates } from '../site-registry'
 import { getKernel } from '../runtime/kernel'
@@ -39,7 +46,11 @@ async function pluginPage(pathname: string, query: string) {
   try {
     return await loadPage(pathname, query)
   } catch (error) {
-    if (error instanceof PageRedirect) redirect(error.location)
+    if (error instanceof PageRedirect) {
+      // Moved for good is a 308, which browsers and search engines remember; otherwise a 307.
+      if (error.permanent) permanentRedirect(error.location)
+      redirect(error.location)
+    }
     if (error instanceof ForbiddenError) forbidden()
     throw error
   }
@@ -79,14 +90,79 @@ async function resolve({ params, searchParams }: SiteRouteProps) {
 /** The page's title and description, from the plugin page or the content at this path. */
 export async function generateSiteMetadata(props: SiteRouteProps): Promise<Metadata> {
   const { page, account, content } = await resolve(props)
-  if (page) return page.metadata()
+  if (page) return headOf(await page.metadata())
   if (account) {
     const { title, referrer } = account.metadata
     return { title, robots: { index: false, follow: false }, ...(referrer ? { referrer } : {}) }
   }
   if (!content) return {}
-  const { title, description, noindex } = content.metadata
-  return { title, description, robots: noindex ? { index: false, follow: false } : undefined }
+  const { title, description, noindex, canonical } = content.metadata
+  return {
+    title,
+    description,
+    robots: noindex ? { index: false, follow: false } : undefined,
+    ...(canonical ? { alternates: { canonical } } : {}),
+  }
+}
+
+/** A path on this site and nothing else: what a canonical address may be. */
+const isSitePath = (value: unknown): value is string =>
+  typeof value === 'string' &&
+  value.startsWith('/') &&
+  !value.startsWith('//') &&
+  !/[\\\s]/.test(value)
+
+/**
+ * What a plugin's page says of itself, as Next.js writes a page's head. Addresses a plugin got
+ * from somewhere else are held to what's safe to print: a canonical is a path on this site, a
+ * picture a path or an http(s) address.
+ */
+function headOf(page: PageMetadata): Metadata {
+  const { title, description, canonical, robots, openGraph } = page
+  const images = openGraph?.images?.filter(
+    (image) => isSitePath(image.url) || (isSafeHref(image.url) && /^https?:/i.test(image.url)),
+  )
+  const kind = openGraph?.type
+  return {
+    title,
+    description,
+    ...(isSitePath(canonical) ? { alternates: { canonical } } : {}),
+    ...(robots ? { robots: { index: robots.index ?? true, follow: robots.follow ?? true } } : {}),
+    ...(openGraph
+      ? {
+          openGraph: {
+            title: openGraph.title,
+            description: openGraph.description,
+            ...(kind === 'website' || kind === 'article' ? { type: kind } : {}),
+            ...(images?.length
+              ? {
+                  images: images.map(({ url, width, height, alt }) => ({
+                    url,
+                    width,
+                    height,
+                    alt,
+                  })),
+                }
+              : {}),
+          },
+        }
+      : {}),
+  }
+}
+
+/**
+ * A page's structured data, one script per object. `<` is written as an escape, so nothing in
+ * the data (a product's name, a review's text) can end the script and start markup of its own.
+ */
+function StructuredData({ data }: { data: PageMetadata['jsonLd'] }) {
+  const items = data === undefined ? [] : Array.isArray(data) ? data : [data]
+  return items.map((item, index) => (
+    <script
+      key={index}
+      type="application/ld+json"
+      dangerouslySetInnerHTML={{ __html: JSON.stringify(item).replace(/</g, '\\u003c') }}
+    />
+  ))
 }
 
 /** Every site URL: a plugin's page, the content there, or the default home page. */
@@ -94,7 +170,21 @@ export async function SitePage(props: SiteRouteProps) {
   const { slug, preview, page, account, content } = await resolve(props)
   if (page) {
     const { Component, props: pageProps } = page
-    return <Component {...pageProps} />
+    // The site's own component for this page, if it has one: the plugin's `load` has run either
+    // way, so the data and who may see it are the plugin's; the site decides only the look.
+    const pages = (await siteTemplates())?.pages as
+      Record<string, (props: typeof pageProps) => ReactNode | Promise<ReactNode>> | undefined
+    const Shown = pages?.[page.key] ?? Component
+    const { jsonLd, openGraph } = await page.metadata()
+    return (
+      <>
+        {/* Next.js's metadata has no `product` kind, so the tag is written here; React moves a
+            <meta> to the head wherever it's rendered. */}
+        {openGraph?.type === 'product' && <meta property="og:type" content="product" />}
+        <StructuredData data={jsonLd} />
+        <Shown {...pageProps} />
+      </>
+    )
   }
   if (account) return <Account resolution={account} />
   if (content) return <Content resolution={content} />

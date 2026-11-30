@@ -33,7 +33,8 @@
     "./tracing": "./src/tracing.ts",
     "./uploads": "./src/uploads.ts",
     "./instrumentation": "./src/instrumentation.ts",
-    "./proxy": "./src/proxy.ts"
+    "./proxy": "./src/proxy.ts",
+    "./part": "./src/part.tsx"
   },
   "files": [
     "src",

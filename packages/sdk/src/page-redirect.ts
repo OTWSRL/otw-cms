@@ -6,8 +6,14 @@
  */
 export class PageRedirect extends Error {
   readonly location: string
+  /** Whether the page has moved for good (a 308), which browsers and search engines remember. */
+  readonly permanent: boolean
 
-  constructor(location: string) {
+  /**
+   * @param options `permanent` for an address that has moved for good, such as an old slug's:
+   *   a 308, where the default 307 says "elsewhere for now".
+   */
+  constructor(location: string, options: { permanent?: boolean } = {}) {
     if (
       typeof location !== 'string' ||
       !location.startsWith('/') ||
@@ -21,5 +27,6 @@ export class PageRedirect extends Error {
     super(`Redirect to ${location}`)
     this.name = 'PageRedirect'
     this.location = location
+    this.permanent = options.permanent === true
   }
 }

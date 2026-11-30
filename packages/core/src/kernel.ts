@@ -1263,6 +1263,10 @@ async function boot(
         url: (name, params) => stores.pages.url(name, params),
         apiUrl: (path) => apiPath(plugin.id, path),
         signInUrl: (returnTo) => signInUrl(returnTo),
+        origin: () => {
+          const url = values['site.url']
+          return url && URL.canParse(url) ? new URL(url).origin : null
+        },
       },
       slots: {
         fill: (name, fill) => {
@@ -1559,6 +1563,18 @@ async function boot(
         return db.current
       },
       transaction: (fn) => db.transaction(fn),
+      afterCommit: (fn) =>
+        db.afterCommit(async () => {
+          try {
+            await fn()
+          } catch (error) {
+            // The data is saved; what was to follow it failed, and says so under its plugin.
+            logger.error('What a plugin ran after its transaction threw', {
+              plugin: plugin.id,
+              error,
+            })
+          }
+        }),
       when: async (pluginId, fn) => {
         if (!declared.has(pluginId)) {
           throw new Error(
@@ -1915,13 +1931,17 @@ function buildKernel(input: {
         : undefined
       if (data === null) return null
       const props: PageProps<unknown> = { params: match.params, searchParams, user, data }
+      // Asked for twice in a render, by the page's head and by its body: worked out once.
+      let described: Promise<PageMetadata> | undefined
       return {
         key,
         pluginId,
         props,
         Component: route.component,
-        metadata: async () =>
-          route.metadata ? traced(`metadata ${key}`, span, () => route.metadata!(props)) : {},
+        metadata: () =>
+          (described ??= Promise.resolve(
+            route.metadata ? traced(`metadata ${key}`, span, () => route.metadata!(props)) : {},
+          )),
       }
     },
     slot: (name) => stores.slots.get(name).map((fill) => fill.component) as never,

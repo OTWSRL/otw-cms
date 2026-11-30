@@ -321,6 +321,23 @@ export interface EntryMeta {}
  */
 export interface UserMeta {}
 
+/**
+ * Page name -> what its `load` returns, for the pages a plugin lets a site replace. A site's
+ * `src/cms/templates.tsx` gives `pages: { 'shop.cart': CartPage }`, and its component receives
+ * what the plugin's own would: the plugin's `load` still runs, so what the page shows and who may
+ * see it stay the plugin's. Declare a page here to promise its data's shape to the sites that
+ * replace it: add to it freely, and remove from it as you would from any public type.
+ */
+export interface Pages {}
+
+/**
+ * Part name -> its props, for the pieces of a plugin's pages a site may replace on their own: a
+ * product's price, a cart's totals. The plugin renders each with `<Part name fallback props>`
+ * from `@otwdesign/next/site`; a site's `templates.tsx` gives `parts: { 'shop.price': Price }`.
+ * Props are plain data, never functions, so a part can be a client component.
+ */
+export interface Parts {}
+
 /** Slot name -> the props each fill receives. */
 export interface Slots {
   /** Links in the site's main navigation, which the site's layout renders with `<Slot name="header.nav" />`. */

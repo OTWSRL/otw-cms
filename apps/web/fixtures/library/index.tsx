@@ -1,3 +1,4 @@
+import { Part } from '@otwdesign/next/part'
 import { definePlugin, HttpError, type SettingPair } from '@otwdesign/sdk'
 import { testBucket } from './bucket'
 
@@ -18,6 +19,14 @@ export const LOANS = [
 ]
 
 declare module '@otwdesign/sdk' {
+  interface Pages {
+    /** The opening hours page's data, for a site that shows them its own way. */
+    'library.hours': { opens: string; closes: string }
+  }
+  interface Parts {
+    /** A book's author line. */
+    'library.book.author': { author: string }
+  }
   interface Settings {
     /** Closed, the library page says so. */
     'library.open': boolean
@@ -175,12 +184,35 @@ const library = definePlugin({
       name: 'book',
       path: '/library/:slug',
       load: ({ params }) => BOOKS.find((book) => book.slug === params.slug) ?? null,
-      metadata: ({ data }) => ({ title: data.title }),
+      metadata: ({ data, params }) => ({
+        title: data.title,
+        canonical: cms.routes.url('library.book', { slug: params.slug! }),
+        openGraph: { type: 'product', title: data.title },
+        jsonLd: { '@context': 'https://schema.org', '@type': 'Book', name: data.title },
+      }),
       component: ({ data }) => (
         <>
           <h1>{data.title}</h1>
-          <p>{data.author}</p>
+          {/* A part the site may replace: the test site does. */}
+          <Part
+            name="library.book.author"
+            props={{ author: data.author }}
+            fallback={({ author }) => <p>{author}</p>}
+          />
         </>
+      ),
+    })
+
+    // A page the site replaces whole: the test site shows the same data its own way.
+    cms.routes.page({
+      name: 'hours',
+      path: '/library/hours',
+      load: () => ({ opens: '9:00', closes: '17:00' }),
+      metadata: () => ({ title: 'Opening hours' }),
+      component: ({ data }) => (
+        <p>
+          The plugin’s hours: {data.opens} to {data.closes}
+        </p>
       ),
     })
 

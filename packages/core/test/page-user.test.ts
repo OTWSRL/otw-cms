@@ -118,6 +118,12 @@ describe('a plugin page', () => {
 })
 
 describe('PageRedirect', () => {
+  it('says whether the page moved for good', () => {
+    expect(new PageRedirect('/new').permanent).toBe(false)
+    expect(new PageRedirect('/new', { permanent: true }).permanent).toBe(true)
+    expect(new PageRedirect('/new', {}).permanent).toBe(false)
+  })
+
   it('goes only to paths on this site', () => {
     expect(new PageRedirect('/new').location).toBe('/new')
     for (const location of [

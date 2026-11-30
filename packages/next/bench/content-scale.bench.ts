@@ -5,6 +5,9 @@
 //   BENCH_DATABASE_URL=postgres://postgres:bench@127.0.0.1:55432/postgres \
 //   BENCH_ENTRIES=1000000 pnpm bench:content
 //
+// For the embedded database, name a folder for it: BENCH_DATABASE_URL=pglite:/tmp/cms-bench-data
+// (its memory use is printed at the end, as that is its ceiling).
+//
 // It fills the database up to BENCH_ENTRIES posts (in 2,000 categories, by 40 authors) the first
 // time, which takes a few minutes for a million, then times each case: the median of five runs
 // after one to warm up. BENCH_OUT names a JSON file for the numbers. Use a database made for it:
@@ -15,6 +18,7 @@ import { join } from 'node:path'
 import { createKernel, createMemoryLogger, type Kernel } from '@otwdesign/core'
 import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
+import { drizzle as drizzleEmbedded } from 'drizzle-orm/pglite'
 import pg from 'pg'
 import { expect, it } from 'vitest'
 
@@ -144,12 +148,15 @@ async function seed(kernel: Kernel) {
 it.skipIf(!URL)(
   'content at scale',
   async () => {
-    const pool = new pg.Pool({ connectionString: URL, max: 10 })
+    const embedded = URL!.startsWith('pglite:')
+      ? new (await import('@electric-sql/pglite')).PGlite(URL!.slice('pglite:'.length))
+      : null
+    const pool = embedded ? null : new pg.Pool({ connectionString: URL, max: 10 })
     const uploads = mkdtempSync(join(tmpdir(), 'cms-bench-'))
     const results: Result[] = []
     try {
       const kernel = await createKernel({
-        db: drizzle(pool),
+        db: embedded ? drizzleEmbedded(embedded) : drizzle(pool!),
         plugins: [],
         logger: createMemoryLogger(),
         passwordHashing: 'fast',
@@ -272,7 +279,18 @@ it.skipIf(!URL)(
       if (process.env.BENCH_OUT) {
         writeFileSync(process.env.BENCH_OUT, JSON.stringify({ entries: ENTRIES, results }, null, 1))
       }
-      await pool.end()
+      if (embedded) {
+        const megabytes = Math.round(process.memoryUsage().rss / 1024 / 1024)
+        console.log(`\nMemory in use by this process: ${megabytes} MB`)
+        if (process.env.BENCH_OUT) {
+          writeFileSync(
+            process.env.BENCH_OUT,
+            JSON.stringify({ entries: ENTRIES, memoryMb: megabytes, results }, null, 1),
+          )
+        }
+        await embedded.close()
+      }
+      await pool?.end()
       rmSync(uploads, { recursive: true, force: true })
     }
   },

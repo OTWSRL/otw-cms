@@ -684,10 +684,39 @@ export interface PageProps<TData> extends Omit<PageContext, 'requireUser'> {
   data: TData
 }
 
-/** The page's `<title>` and meta description. */
+/** A picture a page offers to whoever shares it. */
+export interface PageImage {
+  /** A path on this site, or an `https:` address. */
+  url: string
+  width?: number
+  height?: number
+  alt?: string
+}
+
+/** What a page tells browsers, search engines and whoever shares it. */
 export interface PageMetadata {
   title?: string
   description?: string
+  /**
+   * The page's one address, as a path on this site with its query string if it has one: what a
+   * search engine files the page under when filters, sorting or tracking parameters give it
+   * several. Anything that isn't a path on this site is left out.
+   */
+  canonical?: string
+  /** Whether search engines may list the page and follow its links. Both default to yes. */
+  robots?: { index?: boolean; follow?: boolean }
+  /** How the page looks when shared: its Open Graph title, description, kind and pictures. */
+  openGraph?: {
+    type?: 'website' | 'article' | 'product'
+    title?: string
+    description?: string
+    images?: readonly PageImage[]
+  }
+  /**
+   * Structured data about the page (schema.org, as JSON-LD): a product with its price, a
+   * breadcrumb, an article. One object or several; the CMS writes them into the page, escaped.
+   */
+  jsonLd?: Record<string, unknown> | readonly Record<string, unknown>[]
 }
 
 /**
@@ -749,6 +778,12 @@ export interface RoutesApi {
    * `wp_login_url()`: for a "Sign in to save" link. Without it, the account page.
    */
   signInUrl(returnTo?: string): string
+  /**
+   * The site's own address (Settings › General's Site Address), such as `https://example.com`,
+   * for an absolute link made where there is no request: in a job, an email, a payment's return
+   * address. `null` until the site has set one.
+   */
+  origin(): string | null
 }
 
 /** A component that fills a slot: it receives the slot's props. */
@@ -2371,6 +2406,13 @@ export interface PluginContext {
    */
   readonly db: Database
   transaction<T>(fn: (db: Database) => Promise<T>): Promise<T>
+  /**
+   * Runs `fn` once the outermost transaction has committed, or at once outside one; never if it
+   * rolls back. For what the database can't undo and what shouldn't hold a transaction open:
+   * clearing a cache, calling another service, sending a message. What `fn` throws is logged
+   * under the plugin's name and goes no further: the data is already saved.
+   */
+  afterCommit(fn: () => void | Promise<void>): Promise<void>
   /**
    * Runs `fn` only if `pluginId` is active and loaded before this plugin. The dependency must
    * be declared in `requires` or `optional`.

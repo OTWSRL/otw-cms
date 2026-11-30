@@ -33,6 +33,8 @@ export interface ContentMetadata {
   title?: string
   description?: string
   noindex: boolean
+  /** The page's one address, as a path on the site; none for a preview. */
+  canonical?: string
 }
 
 /** Content found at a path: which view, whose, the template's props and the page's metadata. */
@@ -187,6 +189,8 @@ export function createSiteContent(options: SiteContentOptions) {
         title: entry.title || undefined,
         description: entry.excerpt || undefined,
         noindex: preview || entry.status !== 'published',
+        // The entry's one address, whatever query string it was asked for with.
+        canonical: (!preview && links.get(entry.id)) || undefined,
       },
     }
   }
@@ -253,6 +257,8 @@ export function createSiteContent(options: SiteContentOptions) {
         title: input.title || undefined,
         description: input.description || undefined,
         noindex: false,
+        // Each page of an archive is its own; a tracking parameter isn't another page.
+        canonical: input.page > 1 ? `${input.pathname}?page=${input.page}` : input.pathname,
       },
     }
   }

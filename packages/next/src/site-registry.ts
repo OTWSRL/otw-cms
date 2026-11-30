@@ -4,6 +4,9 @@ import type {
   AccountTemplateProps,
   ArchiveTemplateProps,
   EntryTemplateProps,
+  PageProps,
+  Pages,
+  Parts,
   PluginDefinition,
 } from '@otwdesign/sdk'
 import type { ReactNode } from 'react'
@@ -20,6 +23,17 @@ export interface SiteTemplates {
   term?: Readonly<Record<string, Template<ArchiveTemplateProps>>>
   /** The account pages, every view (`props.view` says which). */
   account?: Template<AccountTemplateProps>
+  /**
+   * The site's own components for plugins' pages, by the page's name (`shop.cart`). Each gets
+   * what the plugin's component would: the plugin's `load` still runs, so the data and who may
+   * see the page stay the plugin's, and the site decides only how it looks.
+   */
+  pages?: { readonly [K in keyof Pages]?: Template<PageProps<Pages[K]>> }
+  /**
+   * The site's own components for parts of plugins' pages, by the part's name
+   * (`shop.product.price`): each replaces that part wherever a page renders it.
+   */
+  parts?: { readonly [K in keyof Parts]?: Template<Parts[K]> }
 }
 
 /** What a site gives the CMS. `cms generate` writes it to `src/cms/site.generated.ts`. */
@@ -81,6 +95,11 @@ export function currentSite(): Site {
       ? { ...latest, admin: admin.admin, templates: pages.templates ?? admin.templates }
       : latest
   return combined
+}
+
+/** The same, or none where no site is registered: a plugin's page rendered in a test. */
+export async function siteTemplatesIfAny(): Promise<SiteTemplates | undefined> {
+  return latest ? siteTemplates() : undefined
 }
 
 /** The site's own templates, for its pages, imported on first use when the module gives them so. */
