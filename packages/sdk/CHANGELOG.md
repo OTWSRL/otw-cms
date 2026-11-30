@@ -1,5 +1,27 @@
 # @otwdesign/sdk
 
+## 1.15.0
+
+### Minor Changes
+
+- fa4d36e: A content type and a taxonomy can say where their pages live: `paths: { single: '/product/:slug', archive: '/shop' }` on a type, `path: '/product-category/:slug'` on a taxonomy. Left out, the addresses come from the names as before, and a site's `routes` in cms.config.json still win.
+- fa4d36e: A site has a time zone (Settings › General, `site.timezone`, `SITE_TIMEZONE`), and the SDK reads the clock there: `zonedInput(date, timeZone)` gives what a `datetime-local` input takes, `parseZoned(text, timeZone)` the moment it names, across changes of clocks.
+
+  Money helpers: `moneyInput()` gives an amount as a person types it, `currencySign()` the currency's sign and its side, and `parseMoney()` now reads a locale's own digits (Arabic-Indic, Persian, Bengali) as well as 0 to 9.
+
+  Admin UI: `TabPanels` (tabs down the side of a box, every panel in the form, no script), `MoneyField` (an amount with its currency's sign) and `DateTimeField` (a date and time by the site's clock, which it names), and a style for a field with a problem (`aria-invalid`, `.field-error`).
+
+- 6d9bf27: Money as whole numbers of a currency's smallest unit, formatted and read exactly.
+
+  `formatMoney(minor, currency, locale)`, `parseMoney(text, currency, locale)` and
+  `minorUnits(currency)` from `@otwdesign/sdk`, pure functions for the server and the browser.
+  Formatting is exact for any whole number, a `bigint` included. Parsing reads the locale's own
+  separators, checks that thousands are grouped as the locale groups them, and returns `null` for
+  anything that isn't an amount or has more decimals than the currency: it never rounds one away.
+
+- fa4d36e: `cms.routes.changed(...tags)`: a plugin that keeps what its pages show in tables of its own says when it changes, and a page cache forgets the pages that named those tags with `tag()`. It is heard after the change is committed (the `pages.changed` action), and never for a change that was undone.
+- fa4d36e: A content template can read for itself and say more about its page. `load` reads what the page shows from the plugin's own tables, once for a request, and hands it to the rest as `data`; `metadata` adds to the page's head (structured data, a picture for sharing, a title of its own) over the entry's own title and address; `tags` names what else the page shows, for `cms.routes.changed()`. An archive's or a term's template with `list: false` lists for itself, and the CMS reads no entries for the page. Templates also receive the address's `searchParams`, and an archive its own `path`. A site's own template for the same page replaces the component only and gets the same `data`.
+
 ## 1.14.0
 
 ### Minor Changes

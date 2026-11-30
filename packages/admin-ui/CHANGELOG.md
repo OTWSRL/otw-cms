@@ -1,5 +1,32 @@
 # @otwdesign/admin-ui
 
+## 1.15.0
+
+### Minor Changes
+
+- fa4d36e: A site has a time zone (Settings › General, `site.timezone`, `SITE_TIMEZONE`), and the SDK reads the clock there: `zonedInput(date, timeZone)` gives what a `datetime-local` input takes, `parseZoned(text, timeZone)` the moment it names, across changes of clocks.
+
+  Money helpers: `moneyInput()` gives an amount as a person types it, `currencySign()` the currency's sign and its side, and `parseMoney()` now reads a locale's own digits (Arabic-Indic, Persian, Bengali) as well as 0 to 9.
+
+  Admin UI: `TabPanels` (tabs down the side of a box, every panel in the form, no script), `MoneyField` (an amount with its currency's sign) and `DateTimeField` (a date and time by the site's clock, which it names), and a style for a field with a problem (`aria-invalid`, `.field-error`).
+
+- 6d9bf27: Money as whole numbers of a currency's smallest unit, formatted and read exactly.
+
+  `formatMoney(minor, currency, locale)`, `parseMoney(text, currency, locale)` and
+  `minorUnits(currency)` from `@otwdesign/sdk`, pure functions for the server and the browser.
+  Formatting is exact for any whole number, a `bigint` included. Parsing reads the locale's own
+  separators, checks that thousands are grouped as the locale groups them, and returns `null` for
+  anything that isn't an amount or has more decimals than the currency: it never rounds one away.
+
+### Patch Changes
+
+- Updated dependencies [fa4d36e]
+- Updated dependencies [fa4d36e]
+- Updated dependencies [6d9bf27]
+- Updated dependencies [fa4d36e]
+- Updated dependencies [fa4d36e]
+  - @otwdesign/sdk@1.15.0
+
 ## 1.14.0
 
 ### Minor Changes
