@@ -213,11 +213,14 @@ export function TableNav({
   page = 1,
   pages = 1,
   pageUrl,
+  more = false,
   children,
 }: {
   total: number
   /** Singular and plural, as in `['item', 'items']`. */
   noun: readonly [string, string]
+  /** There are more than `total`: the count stopped there. Shown as "More than 10,000 items". */
+  more?: boolean
   page?: number
   pages?: number
   pageUrl?(page: number): string
@@ -239,7 +242,8 @@ export function TableNav({
       {children && <div className="alignleft actions">{children}</div>}
       <div className={cx('tablenav-pages', pages <= 1 && 'one-page')}>
         <span className="displaying-num">
-          {total} {total === 1 ? noun[0] : noun[1]}
+          {more ? `More than ${total.toLocaleString('en-US')}` : total}{' '}
+          {total === 1 && !more ? noun[0] : noun[1]}
         </span>
         {pages > 1 && (
           <span className="pagination-links">

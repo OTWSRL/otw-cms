@@ -932,11 +932,20 @@ export interface EntryQuery {
   /** 1 to 100. Defaults to 20. */
   limit?: number
   offset?: number
+  /**
+   * How `total` is worked out. `exact` (the default) counts every match: instant when only types,
+   * statuses and an author narrow the list, since a trigger keeps those totals, and otherwise as
+   * slow as the matches are many. `capped` stops counting at `ENTRY_COUNT_CAP` + 1, which says
+   * "more than that" and costs the same on a site of any size: what a screen that shows pages of
+   * a search or a filter wants. `none` doesn't count; `total` is then the entries returned.
+   */
+  count?: 'exact' | 'capped' | 'none'
 }
 
 /** A page of entries, and how many match the query in all. */
 export interface EntryList {
   entries: Entry[]
+  /** Every match, or what the query's `count` says instead. */
   total: number
   /** With `orderBy: 'tree'`: each entry's number of ancestors, in the same order. */
   depths?: number[]
@@ -986,6 +995,12 @@ export interface TermQuery {
   /** 1 to 1000. Defaults to 100. */
   limit?: number
   offset?: number
+  /**
+   * `false` leaves out each term's count of published entries, for a checklist or a dropdown
+   * that doesn't show them: counting is the slow part of a long list on a big site. `counts` is
+   * then empty. It can't be combined with `hideEmpty` or `orderBy: 'count'`, which need them.
+   */
+  counts?: boolean
 }
 
 /** A page of terms, each with its count of published entries, as WordPress counts them. */

@@ -14,6 +14,7 @@ export async function parentTerms(kernel: Kernel, taxonomy: Taxonomy, term: Term
     taxonomy: taxonomy.name,
     orderBy: 'tree',
     limit: MAX_PARENTS,
+    counts: false,
   })
   const choices = terms.map((item, i) => ({ term: item, depth: depths[i] ?? 0 }))
   const self = choices.findIndex((choice) => choice.term.id === term?.id)

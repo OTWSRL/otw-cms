@@ -10,7 +10,7 @@ import type {
   EntryQuery,
   EntryStatus,
 } from '@otwdesign/sdk'
-import { ContentError } from '@otwdesign/sdk'
+import { ContentError, ENTRY_COUNT_CAP } from '@otwdesign/sdk'
 import {
   and,
   asc,
@@ -21,6 +21,7 @@ import {
   inArray,
   isNull,
   lt,
+  ne,
   notInArray,
   sql,
   type SQL,
@@ -30,7 +31,7 @@ import type { MetaStore } from './content-meta'
 import type { ContentRoutes } from './content-routes'
 import { permalinksOf } from './site-content'
 import { inSentence, type ContentTypeStore } from './content-types'
-import { entryTermsCondition, type createTermService } from './terms'
+import { entryTermsCondition, type createTermService, type WantedTerms } from './terms'
 import { entries, media, revisions, users } from './core-schema'
 import type { DatabaseContext } from './database'
 import type { HookBus } from './hooks'
@@ -602,26 +603,78 @@ export function createContentService({
     },
 
     async list(query) {
-      const { where, limit, offset, orderBy, tree } = listQuery(query)
+      const {
+        where,
+        count,
+        kept,
+        narrowed,
+        sort,
+        direction,
+        ascending,
+        limit,
+        offset,
+        orderBy,
+        tree,
+      } = listQuery(query, await terms.branches(query.terms))
       if (where === null)
         return tree ? { entries: [], total: 0, depths: [] } : { entries: [], total: 0 }
       if (tree) return listTree(tree, where, limit, offset)
+      if (narrowed) {
+        // Words, terms or custom fields: the matches are read first, through their own index,
+        // then counted and sorted in one pass, as they always were. With an index that gives
+        // every entry in date order the database may instead walk it looking for the matches,
+        // and it misjudges how soon it will find them: on a big site that took a second to find
+        // the ten entries a rare word is in. The fence (OFFSET 0) makes the matches come before
+        // any order. Only their ids and what they sort by are carried through the count and
+        // the sort; the page's own entries are read whole at the end.
+        const way = ascending ? sql`ASC` : sql`DESC`
+        const page = sql`(
+          SELECT id, sort_key, count(*) OVER () AS total
+            FROM (SELECT id, ${sort} AS sort_key FROM cms_entries WHERE ${where} OFFSET 0) AS found
+           ORDER BY sort_key ${way}, id ${way}
+           LIMIT ${limit} OFFSET ${offset}
+        ) AS page`
+        const rows = await db.current
+          .select({
+            ...getTableColumns(entries),
+            total: sql<number>`page.total`.mapWith(Number),
+          })
+          .from(entries)
+          .innerJoin(page, sql`page.id = ${entries.id}`)
+          .orderBy(direction(sql`page.sort_key`), direction(sql`page.id`))
+        const capped = (total: number) =>
+          count === 'capped' ? Math.min(total, ENTRY_COUNT_CAP + 1) : total
+        if (rows.length === 0 && offset > 0 && count !== 'none') {
+          const [alone] = await db.current
+            .select({ total: totalOf(where, count, null) })
+            .from(sql`(SELECT 1) AS one`)
+          return { entries: [], total: capped(alone?.total ?? 0) }
+        }
+        return {
+          entries: rows.map(({ total: _total, ...entry }) => present(entry)),
+          total: count === 'none' ? rows.length : capped(rows[0]?.total ?? 0),
+        }
+      }
+      // The total rides on the page's rows as a subquery of its own, worked out once. A window
+      // count made the database find every match before it could return the first twenty.
+      const total = totalOf(where, count, kept)
       const rows = await db.current
-        .select({
-          ...getTableColumns(entries),
-          total: sql<number>`count(*) over ()`.mapWith(Number),
-        })
+        .select({ ...getTableColumns(entries), total })
         .from(entries)
         .where(where)
         .orderBy(...orderBy)
         .limit(limit)
         .offset(offset)
+      if (count === 'none') {
+        return {
+          entries: rows.map(({ total: _total, ...entry }) => present(entry)),
+          total: rows.length,
+        }
+      }
       if (rows.length === 0 && offset > 0) {
-        const [count] = await db.current
-          .select({ total: sql<number>`count(*)`.mapWith(Number) })
-          .from(entries)
-          .where(where)
-        return { entries: [], total: count?.total ?? 0 }
+        // Past the last page there is no row for the total to ride on.
+        const [alone] = await db.current.select({ total }).from(sql`(SELECT 1) AS one`)
+        return { entries: [], total: alone?.total ?? 0 }
       }
       return {
         entries: rows.map(({ total: _total, ...entry }) => present(entry)),
@@ -867,7 +920,41 @@ function dateBound(value: unknown, what: string): Date {
   return value
 }
 
-function listQuery(query: EntryQuery) {
+/** What `listQuery()` found the totals a trigger keeps can answer: no other filter is set. */
+interface KeptTotal {
+  types: readonly string[]
+  statuses: readonly EntryStatus[]
+  authorId: string | undefined
+}
+
+/**
+ * A list's total, as a subquery the page's statement works out once: read from the kept totals
+ * (migration 0011) when they answer, which costs the same on a site of any size; otherwise
+ * counted, to the end or to the cap.
+ */
+function totalOf(where: SQL, count: 'exact' | 'capped' | 'none', kept: KeptTotal | null) {
+  const list = (values: readonly string[]) =>
+    sql.join(
+      values.map((value) => sql`${value}`),
+      sql`, `,
+    )
+  if (count === 'none') return sql<number>`0`.mapWith(Number)
+  if (kept) {
+    return sql<number>`(
+      SELECT coalesce(sum(entries), 0) FROM cms_entry_counts
+       WHERE type IN (${list(kept.types)}) AND status IN (${list(kept.statuses)})
+         ${kept.authorId === undefined ? sql`` : sql`AND author_id = ${kept.authorId}::uuid`}
+    )`.mapWith(Number)
+  }
+  if (count === 'capped') {
+    return sql<number>`(
+      SELECT count(*) FROM (SELECT 1 FROM cms_entries WHERE ${where} LIMIT ${ENTRY_COUNT_CAP + 1}) AS capped
+    )`.mapWith(Number)
+  }
+  return sql<number>`(SELECT count(*) FROM cms_entries WHERE ${where})`.mapWith(Number)
+}
+
+function listQuery(query: EntryQuery, wanted: Map<string, WantedTerms> | undefined | null) {
   const typeNames: readonly string[] = typeof query.type === 'string' ? [query.type] : query.type
   if (!Array.isArray(typeNames) || typeNames.length === 0) invalid('Name at least one content type')
   const statuses: readonly EntryStatus[] =
@@ -896,7 +983,8 @@ function listQuery(query: EntryQuery) {
 
   const { authorId, parentId, search, after, before } = query
   if (query.ids !== undefined && !Array.isArray(query.ids)) invalid('ids must be a list')
-  const byTerms = entryTermsCondition(query.terms)
+  // The terms asked for, their descendants included; null when a taxonomy names no real term.
+  const byTerms = wanted && entryTermsCondition(wanted)
   const ids = query.ids?.filter((id) => typeof id === 'string' && UUID.test(id))
   // Ids that can't exist match nothing, as a filter by a stale link would.
   const impossible =
@@ -904,12 +992,16 @@ function listQuery(query: EntryQuery) {
     (authorId !== undefined && !UUID.test(authorId)) ||
     (parentId !== undefined && parentId !== null && !UUID.test(parentId)) ||
     ids?.length === 0 ||
-    byTerms === null
+    wanted === null
   const where = impossible
     ? null
     : and(
         inArray(entries.type, [...typeNames]),
-        inArray(entries.status, [...statuses]),
+        // "Everything but the trash" said as that: what the lists' index is built on, so the
+        // planner matches it whether or not it knows the statuses when it plans.
+        WRITABLE.every((status) => statuses.includes(status)) && !statuses.includes('trash')
+          ? ne(entries.status, 'trash')
+          : inArray(entries.status, [...statuses]),
         authorId === undefined ? undefined : eq(entries.authorId, authorId),
         parentId === undefined
           ? undefined
@@ -924,8 +1016,26 @@ function listQuery(query: EntryQuery) {
         before === undefined ? undefined : lt(SORTS.date, dateBound(before, 'before')),
       )!
   const sort = orderBy === 'tree' ? SORTS.date : SORTS[orderBy]
+  const count = query.count ?? 'exact'
+  if (!['exact', 'capped', 'none'].includes(count)) invalid('Count entries exactly, capped or not')
+  // Only types, statuses and an author narrow it: the totals a trigger keeps answer for it.
+  const kept =
+    parentId === undefined &&
+    ids === undefined &&
+    query.meta === undefined &&
+    query.terms === undefined &&
+    search === undefined &&
+    after === undefined &&
+    before === undefined
   return {
     where,
+    count,
+    kept: kept ? { types: typeNames, statuses, authorId } : null,
+    // Narrowed to what an index of its own finds: words, terms, custom fields.
+    narrowed: search !== undefined || query.terms !== undefined || query.meta !== undefined,
+    sort,
+    direction,
+    ascending,
     limit,
     offset,
     orderBy: [direction(sort), direction(entries.id)],

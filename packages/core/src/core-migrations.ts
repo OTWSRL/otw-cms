@@ -521,4 +521,38 @@ export const coreMigrations: Migration[] = [
       await db.execute(sql`CREATE INDEX cms_identities_user_idx ON cms_identities (user_id)`)
     },
   },
+  {
+    // What a site with a million entries showed (`pnpm bench:content`): a list read and sorted
+    // every entry to show twenty, and a save read every slug of the type to find a free one.
+    id: '0020_content_at_scale',
+    up: async (db) => {
+      // Lists newest first across every status but the trash, which the index by status can't
+      // give in order: the All view, and any view of a status most entries have.
+      await db.execute(sql`
+        CREATE INDEX cms_entries_live_date_idx ON cms_entries
+          (type, (coalesce(published_at, created_at)) DESC, id DESC)
+          WHERE status <> 'trash'
+      `)
+      // The same lists by title.
+      await db.execute(sql`
+        CREATE INDEX cms_entries_live_title_idx ON cms_entries (type, lower(title), id)
+          WHERE status <> 'trash'
+      `)
+      // The slugs in use that start as a new one does (`LIKE 'stem%'`), which an index in the
+      // database's own collation can't narrow: it read every slug the type has. The same unique
+      // index, with its slugs compared byte by byte, finds them directly, and still finds one.
+      await db.execute(sql`DROP INDEX cms_entries_slug_key`)
+      await db.execute(sql`
+        CREATE UNIQUE INDEX cms_entries_slug_key ON cms_entries
+          (type, coalesce(parent_id, '00000000-0000-0000-0000-000000000000'), slug text_pattern_ops)
+          WHERE status IN ('scheduled', 'published', 'private')
+      `)
+      // Emptying the trash looks for what was trashed long enough ago, of every type.
+      await db.execute(sql`
+        CREATE INDEX cms_entries_trashed_idx ON cms_entries (trashed_at) WHERE status = 'trash'
+      `)
+      // The planner takes a new index for cheaper than it is until the table is analyzed.
+      await db.execute(sql`ANALYZE cms_entries`)
+    },
+  },
 ]

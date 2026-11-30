@@ -60,6 +60,7 @@ describe('cms migrate', () => {
         'core/0017_media_uploads',
         'core/0018_media_uploads_abandoned',
         'core/0019_identities',
+        'core/0020_content_at_scale',
         'shop/0001_products',
       ],
       backup: null,

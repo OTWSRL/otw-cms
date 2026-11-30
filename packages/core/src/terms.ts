@@ -50,6 +50,16 @@ const DEFAULT_LIMIT = 100
 const MAX_LIMIT = 1000
 const MAX_ASSIGNED = 200
 const SLUG_ATTEMPTS = 5
+/** How long a taxonomy's tree is kept before it's read again. */
+const TREE_TTL_MS = 30_000
+/** How soon after a read an unknown id may cause another. */
+const TREE_MISS_MS = 1_000
+
+/** A taxonomy's term ids for a query, and whether they're already known to be that taxonomy's. */
+export interface WantedTerms {
+  ids: readonly string[]
+  checked: boolean
+}
 
 /**
  * Published entries with the term, as WordPress counts them (`_update_post_term_count`). The
@@ -105,6 +115,72 @@ function likeTerm(term: string): string {
  * when a list asks, not stored, so they never drift and saving an entry costs nothing more.
  */
 export function createTermService({ db, taxonomies, hooks }: TermServiceOptions) {
+  /**
+   * Each hierarchical taxonomy's terms and their children, read once and kept for `TREE_TTL_MS`:
+   * what `branches()` walks, so a query is given its terms' descendants as plain ids. A change
+   * to a term here forgets its taxonomy's at once. Another server learns of a new term the first
+   * time it's asked for one it doesn't know, and of a moved one within the time, as it learns of
+   * anything a cached page shows.
+   */
+  interface Tree {
+    known: Set<string>
+    children: Map<string, string[]>
+    readAt: number
+  }
+  const trees = new Map<string, Tree>()
+  const forgetTree = (taxonomy: string) => trees.delete(taxonomy)
+  const readTree = async (taxonomy: string): Promise<Tree> => {
+    const rows = await db.current
+      .select({ id: terms.id, parentId: terms.parentId })
+      .from(terms)
+      .where(eq(terms.taxonomy, taxonomy))
+    const tree: Tree = { known: new Set(), children: new Map(), readAt: Date.now() }
+    for (const { id, parentId } of rows) {
+      tree.known.add(id)
+      if (parentId === null) continue
+      const siblings = tree.children.get(parentId)
+      if (siblings) siblings.push(id)
+      else tree.children.set(parentId, [id])
+    }
+    // Inside a transaction it may hold what is never committed: used, not kept.
+    if (!db.inTransaction) trees.set(taxonomy, tree)
+    return tree
+  }
+  const treeOf = async (taxonomy: string, ids: readonly string[]): Promise<Tree> => {
+    const kept = db.inTransaction ? undefined : trees.get(taxonomy)
+    if (!kept || Date.now() - kept.readAt >= TREE_TTL_MS) return readTree(taxonomy)
+    // An id it doesn't know may be a term made since, on another server: worth one more read,
+    // but not one for every unknown id someone sends.
+    const stranger = ids.some((id) => !kept.known.has(id))
+    return stranger && Date.now() - kept.readAt >= TREE_MISS_MS ? readTree(taxonomy) : kept
+  }
+
+  /**
+   * A query's terms with their descendants, as WordPress's category queries include them: what
+   * `entryTermsCondition()` takes. Null when a taxonomy names no term of its own, which matches
+   * nothing. A flat taxonomy's ids pass as given; the query checks they are its own.
+   */
+  const branches = async (
+    filter: EntryQuery['terms'],
+  ): Promise<Map<string, WantedTerms> | undefined | null> => {
+    const wanted = wantedTerms(filter)
+    if (!wanted) return wanted
+    const resolved = new Map<string, WantedTerms>()
+    for (const [taxonomy, ids] of wanted) {
+      if (!taxonomies.get(taxonomy)?.hierarchical) {
+        resolved.set(taxonomy, { ids, checked: false })
+        continue
+      }
+      const tree = await treeOf(taxonomy, ids)
+      const all = new Set(ids.filter((id) => tree.known.has(id)))
+      if (all.size === 0) return null
+      // A set walked as it grows: a loop in the tree, should one ever be stored, ends.
+      for (const id of all) for (const child of tree.children.get(id) ?? []) all.add(child)
+      resolved.set(taxonomy, { ids: [...all], checked: true })
+    }
+    return resolved
+  }
+
   const requireTaxonomy = (name: string): Taxonomy => {
     const taxonomy = taxonomies.get(name)
     if (!taxonomy) {
@@ -286,6 +362,7 @@ export function createTermService({ db, taxonomies, hooks }: TermServiceOptions)
           },
           null,
         )
+        forgetTree(term.taxonomy)
         await hooks.doAction('content.term.saved', { term, previous: null })
         return term
       }),
@@ -323,6 +400,7 @@ export function createTermService({ db, taxonomies, hooks }: TermServiceOptions)
           },
           previous,
         )
+        forgetTree(term.taxonomy)
         await hooks.doAction('content.term.saved', { term, previous })
         return term
       }),
@@ -367,6 +445,7 @@ export function createTermService({ db, taxonomies, hooks }: TermServiceOptions)
           `)
         }
         await db.current.delete(terms).where(eq(terms.id, term.id))
+        forgetTree(term.taxonomy)
         await hooks.doAction('content.term.deleted', { term })
       }),
 
@@ -422,13 +501,18 @@ export function createTermService({ db, taxonomies, hooks }: TermServiceOptions)
         ),
         query.hideEmpty ? sql`${COUNT} > 0` : undefined,
       )!
-      if (orderBy === 'tree') return listTree(query.taxonomy, where, limit, offset)
+      const counted = query.counts !== false
+      if (!counted && (query.hideEmpty || orderBy === 'count')) {
+        invalid('Hiding empty terms and ordering by count need the counts')
+      }
+      if (orderBy === 'tree') return listTree(query.taxonomy, where, limit, offset, counted)
       const direction =
         (query.order ?? (orderBy === 'count' ? 'desc' : 'asc')) === 'asc' ? asc : desc
       const rows = await db.current
         .select({
           ...getTableColumns(terms),
-          count: COUNT,
+          // Counting each term's entries is the slow part of a long list: skipped when unasked.
+          count: counted ? COUNT : sql<number>`0`.mapWith(Number),
           total: sql<number>`count(*) over ()`.mapWith(Number),
         })
         .from(terms)
@@ -441,7 +525,7 @@ export function createTermService({ db, taxonomies, hooks }: TermServiceOptions)
         .offset(offset)
       return {
         terms: rows.map(({ count: _count, total: _total, ...term }) => term),
-        counts: rows.map((row) => row.count),
+        counts: counted ? rows.map((row) => row.count) : [],
         total: rows[0]?.total ?? (offset > 0 ? await countWhere(where) : 0),
       } satisfies TermList
     },
@@ -539,6 +623,7 @@ export function createTermService({ db, taxonomies, hooks }: TermServiceOptions)
     where: SQL,
     limit: number,
     offset: number,
+    counted: boolean,
   ): Promise<TermList> => {
     const result = (await db.current.execute(sql`
       WITH RECURSIVE ranked AS (
@@ -562,7 +647,10 @@ export function createTermService({ db, taxonomies, hooks }: TermServiceOptions)
     if (page.length === 0)
       return { terms: [], counts: [], total: await countWhere(where), depths: [] }
     const rows = await db.current
-      .select({ ...getTableColumns(terms), count: COUNT })
+      .select({
+        ...getTableColumns(terms),
+        count: counted ? COUNT : sql<number>`0`.mapWith(Number),
+      })
       .from(terms)
       .where(
         inArray(
@@ -574,7 +662,7 @@ export function createTermService({ db, taxonomies, hooks }: TermServiceOptions)
     const shown = page.filter((row) => byId.has(row.id))
     return {
       terms: shown.map((row) => byId.get(row.id)!.term),
-      counts: shown.map((row) => byId.get(row.id)!.count),
+      counts: counted ? shown.map((row) => byId.get(row.id)!.count) : [],
       total: Number(page[0]!.total),
       depths: shown.map((row) => Number(row.depth)),
     }
@@ -604,7 +692,7 @@ export function createTermService({ db, taxonomies, hooks }: TermServiceOptions)
     }
   }
 
-  return { service, applyDefaultTerms }
+  return { service, applyDefaultTerms, branches }
 }
 
 /** Names once each, ignoring case, in the first spelling given: "Summer, summer" → "Summer". */
@@ -614,36 +702,46 @@ export function firstSpellings(names: readonly string[]): string[] {
   return [...seen.values()]
 }
 
-/**
- * The `terms` filter of an entry query, like a `tax_query`: per taxonomy, entries with any of
- * the terms or their descendants. `null` when no id is valid, so nothing can match.
- */
-export function entryTermsCondition(filter: EntryQuery['terms']): SQL | undefined | null {
+/** A query's `terms`, checked: each taxonomy's term ids, or null when one names no real id. */
+export function wantedTerms(filter: EntryQuery['terms']): Map<string, string[]> | undefined | null {
   if (filter === undefined) return undefined
   if (typeof filter !== 'object' || filter === null) invalid('terms must name taxonomies')
-  const conditions: SQL[] = []
+  const wanted = new Map<string, string[]>()
   for (const [taxonomy, ids] of Object.entries(filter)) {
     if (!Array.isArray(ids)) invalid(`terms.${taxonomy} must be a list of term ids`)
     const valid = (ids as unknown[]).filter(
       (id): id is string => typeof id === 'string' && UUID.test(id),
     )
     if (valid.length === 0) return null
-    // ANY(ARRAY(…)) finds the terms and their descendants once, for the whole query; with IN,
-    // Postgres may walk the tree again for each entry it checks.
-    conditions.push(sql`EXISTS (
-      SELECT 1 FROM cms_entry_terms et WHERE et.entry_id = cms_entries.id AND et.term_id = ANY(ARRAY(
-        WITH RECURSIVE wanted (id) AS (
-          SELECT id FROM cms_terms
-            WHERE taxonomy = ${taxonomy} AND id IN (${sql.join(
-              valid.map((id) => sql`${id}::uuid`),
-              sql`, `,
-            )})
-          UNION
-          SELECT t.id FROM cms_terms t JOIN wanted ON t.parent_id = wanted.id
-        )
-        SELECT id FROM wanted
-      ))
-    )`)
+    wanted.set(taxonomy, valid)
+  }
+  return wanted
+}
+
+/**
+ * Entries with any of these terms in each taxonomy. The ids are given as they are, descendants
+ * included (`branches()` adds them), not found by a subquery: the planner then knows how many
+ * entries each term has and reads them the right way round, a few hundred through their terms
+ * or the newest of half a million in date order. With the descendants looked up inside the
+ * query it guessed, and on a big site guessed wrong. Ids not yet known to be the taxonomy's own
+ * are checked here, so one from another taxonomy matches nothing.
+ */
+export function entryTermsCondition(wanted: Map<string, WantedTerms>): SQL | undefined {
+  const conditions: SQL[] = []
+  for (const [taxonomy, { ids, checked }] of wanted) {
+    const list = sql`${`{${ids.join(',')}}`}::uuid[]`
+    conditions.push(
+      checked
+        ? sql`EXISTS (
+            SELECT 1 FROM cms_entry_terms et
+             WHERE et.entry_id = cms_entries.id AND et.term_id = ANY(${list})
+          )`
+        : sql`EXISTS (
+            SELECT 1 FROM cms_entry_terms et JOIN cms_terms t ON t.id = et.term_id
+             WHERE et.entry_id = cms_entries.id AND t.taxonomy = ${taxonomy}
+               AND et.term_id = ANY(${list})
+          )`,
+    )
   }
   return conditions.length === 0 ? undefined : and(...conditions)!
 }

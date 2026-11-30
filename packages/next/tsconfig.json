@@ -4,5 +4,5 @@
     "allowJs": true,
     "checkJs": true
   },
-  "include": ["src", "test", "config.js", "config.d.ts"]
+  "include": ["src", "test", "bench", "config.js", "config.d.ts"]
 }

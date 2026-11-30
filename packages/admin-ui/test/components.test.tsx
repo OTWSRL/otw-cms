@@ -186,6 +186,13 @@ describe('ListTable', () => {
 })
 
 describe('TableNav', () => {
+  it('says "more than" when the count stopped at its cap', () => {
+    const fragment = dom(<TableNav total={10000} noun={['item', 'items']} more />)
+    expect(fragment.querySelector('.displaying-num')?.textContent).toBe('More than 10,000 items')
+    const exact = dom(<TableNav total={1} noun={['item', 'items']} />)
+    expect(exact.querySelector('.displaying-num')?.textContent).toBe('1 item')
+  })
+
   it('counts items and links the pages around the current one', () => {
     const fragment = dom(
       <TableNav

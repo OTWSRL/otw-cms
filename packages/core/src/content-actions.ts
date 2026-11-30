@@ -390,6 +390,7 @@ export function contentActions(deps: ContentActionDependencies): InternalAction[
           taxonomy: taxonomy.name as TaxonomyName,
           ids,
           limit: MAX_BULK,
+          counts: false,
         })
         let deleted = 0
         await deps.transaction(async () => {

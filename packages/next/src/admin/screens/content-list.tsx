@@ -1,5 +1,6 @@
 import { Button, ListTable, TableNav, Views, type Column, type View } from '@otwdesign/admin-ui'
 import { inSentence, type Kernel } from '@otwdesign/core'
+import { ENTRY_COUNT_CAP } from '@otwdesign/sdk'
 import type {
   ContentType,
   Entry,
@@ -139,6 +140,9 @@ export async function ContentListScreen({
     limit: PER_PAGE,
     offset: (state.page - 1) * PER_PAGE,
     terms: filterTerms.length > 0 ? byTaxonomy : undefined,
+    // A search or a filter on a big site counts to the cap and says "more than"; a plain view's
+    // total comes from the kept totals either way.
+    count: 'capped',
   }
   const [list, counts, mine, months] = await Promise.all([
     kernel.content.list(query),
@@ -161,7 +165,12 @@ export async function ContentListScreen({
       : new Map<string, Term[]>(),
     Promise.all(
       filterTaxonomies.map((taxonomy) =>
-        kernel.content.listTerms({ taxonomy: taxonomy.name, orderBy: 'tree', limit: 1000 }),
+        kernel.content.listTerms({
+          taxonomy: taxonomy.name,
+          orderBy: 'tree',
+          limit: 1000,
+          counts: false,
+        }),
       ),
     ),
   ])
@@ -377,7 +386,7 @@ export async function ContentListScreen({
       .filter((action) => kernel.can(user, action.capability))
       .map((action) => ({ value: action.key, label: action.label })),
   ]
-  const pages = Math.max(1, Math.ceil(list.total / PER_PAGE))
+  const pages = Math.max(1, Math.ceil(Math.min(list.total, ENTRY_COUNT_CAP) / PER_PAGE))
   const formatMonth = new Intl.DateTimeFormat(kernel.setting('site.locale') ?? 'en-US', {
     month: 'long',
     year: 'numeric',
@@ -410,7 +419,8 @@ export async function ContentListScreen({
       <form method="post" action={kernel.actionUrl('core', 'bulk-entries')}>
         <input type="hidden" name="type" value={type.name} />
         <TableNav
-          total={list.total}
+          total={Math.min(list.total, ENTRY_COUNT_CAP)}
+          more={list.total > ENTRY_COUNT_CAP}
           noun={['item', 'items']}
           page={state.page}
           pages={pages}

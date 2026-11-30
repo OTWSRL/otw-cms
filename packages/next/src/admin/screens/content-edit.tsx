@@ -107,7 +107,12 @@ export async function ContentEditScreen({
     Promise.all(
       taxonomies.map((taxonomy) =>
         taxonomy.hierarchical
-          ? kernel.content.listTerms({ taxonomy: taxonomy.name, orderBy: 'tree', limit: 1000 })
+          ? kernel.content.listTerms({
+              taxonomy: taxonomy.name,
+              orderBy: 'tree',
+              limit: 1000,
+              counts: false,
+            })
           : null,
       ),
     ),

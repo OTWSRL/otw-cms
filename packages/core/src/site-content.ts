@@ -13,6 +13,7 @@ import type {
   User,
   MediaItem,
 } from '@otwdesign/sdk'
+import { ENTRY_COUNT_CAP } from '@otwdesign/sdk'
 import { inArray, sql } from 'drizzle-orm'
 import { imageIds } from './blocks'
 import type { ContentService } from './content'
@@ -205,13 +206,21 @@ export function createSiteContent(options: SiteContentOptions) {
     },
   ): Promise<ContentResolution> => {
     const limit = perPage()
-    const { entries, total } = await content.list({
+    // An archive's pages end at the cap, newest first: counting, and skipping to a page, then
+    // cost the same however many entries there are and whatever page number a crawler asks for.
+    // Older entries are reached by their own addresses, a search or a narrower archive.
+    const offset = (input.page - 1) * limit
+    const past = offset >= ENTRY_COUNT_CAP
+    const found = await content.list({
       type: input.types,
       status: 'published',
       terms: input.term ? { [input.term.taxonomy as TaxonomyName]: [input.term.id] } : undefined,
       limit,
-      offset: (input.page - 1) * limit,
+      offset: past ? 0 : offset,
+      count: 'capped',
     })
+    const entries = past ? [] : found.entries
+    const total = Math.min(found.total, ENTRY_COUNT_CAP)
     const thumbnailIds = entries
       .filter((entry) => content.getType(entry.type)?.supports.includes('thumbnail'))
       .map((entry) => entry.thumbnailId)
