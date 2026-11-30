@@ -9,7 +9,7 @@ import type {
   TaxonomyDefinition,
   User,
 } from '@otwdesign/sdk'
-import { ActionError } from '@otwdesign/sdk'
+import { ActionError, isTimeZone } from '@otwdesign/sdk'
 import { ADMIN_PREFIX, LOGIN_PATH, safeRedirectPath, type InternalAction } from './admin'
 import { ACCOUNT_PATH } from './accounts'
 import { AuthError, type AuthService } from './auth'
@@ -148,6 +148,17 @@ const coreSettings: SettingDefinitions = {
     maxLength: 35,
     validate: validateLocale,
   },
+  'site.timezone': {
+    type: 'text',
+    label: 'Time zone',
+    description:
+      'Where the site is, such as Europe/Rome: the clock that dates and times typed in the admin are read by.',
+    default: 'UTC',
+    env: 'SITE_TIMEZONE',
+    maxLength: 64,
+    validate: (value) =>
+      isTimeZone(value) ? null : 'Use a time zone such as Europe/Rome, America/New_York or UTC',
+  },
 }
 
 /** Core takes part in migrations and settings like a plugin, but always loads first. */
@@ -273,7 +284,7 @@ export function registerCoreSettings(layout: SettingsLayoutStore): void {
     name: 'site',
     page: 'core.general',
     title: 'Site',
-    fields: ['site.title', 'site.url', 'site.locale'],
+    fields: ['site.title', 'site.url', 'site.locale', 'site.timezone'],
   })
   layout.section(CORE, {
     name: 'email',

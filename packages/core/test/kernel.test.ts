@@ -1,6 +1,7 @@
 import type { PluginContext } from '@otwdesign/sdk'
 import { sql } from 'drizzle-orm'
 import { describe, expect, it, vi } from 'vitest'
+import { coreDefinition } from '../src/core-plugin'
 import { PluginBootError } from '../src/errors'
 import { createKernel, type KernelOptions } from '../src/kernel'
 import { createDb, memoryLogger, plugin } from './helpers'
@@ -124,6 +125,21 @@ describe('createKernel', () => {
       plugins: [plugin('a', { setup: (cms) => void (currency = cms.settings.get('site.locale')) })],
     })
     expect(currency).toBe('he-IL')
+  })
+
+  it('has a time zone, UTC until the site says where it is', async () => {
+    const zones: unknown[] = []
+    const reading = plugin('a', {
+      setup: (cms) => void zones.push(cms.settings.get('site.timezone')),
+    })
+    await boot({ plugins: [reading] })
+    await boot({ settings: { 'site.timezone': 'Europe/Rome' }, plugins: [reading] })
+    expect(zones).toEqual(['UTC', 'Europe/Rome'])
+    const field = coreDefinition.settings!['site.timezone']!
+    const check = (field as { validate: (value: string) => string | null }).validate
+    expect(check('America/New_York')).toBeNull()
+    expect(check('Mars/Olympus')).toMatch(/Europe\/Rome/)
+    expect(check('nowhere')).not.toBeNull()
   })
 })
 

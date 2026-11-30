@@ -1,6 +1,7 @@
 import type { ContentResolution } from '../src/site-content'
 import type { User } from '@otwdesign/sdk'
 import { describe, expect, it } from 'vitest'
+import { TemplateStore } from '../src/content-templates'
 import type { Kernel } from '../src/kernel'
 import { bootKernel, plugin, signIn } from './helpers'
 
@@ -236,6 +237,181 @@ describe('site content', () => {
     await expect(
       bootKernel({ plugins: [], routes: { 'core.post.single': '/admin/:slug' } }),
     ).rejects.toThrow('reserved path')
+  })
+
+  it('puts a plugin’s content where the plugin says, unless the site says otherwise', async () => {
+    const shop = (paths: { single?: string; archive?: string }, path?: string) =>
+      plugin('store', {
+        setup(cms) {
+          cms.content.type('item', {
+            labels: { singular: 'Item', plural: 'Items' },
+            public: true,
+            hasArchive: true,
+            paths,
+          })
+          cms.content.taxonomy('item_kind', {
+            labels: { singular: 'Kind', plural: 'Kinds' },
+            types: ['store.item' as never],
+            path,
+          })
+        },
+      })
+    const given = shop({ single: '/product/:slug', archive: '/shop' }, '/product-category/:slug')
+    const { kernel, content } = await site({ plugins: [given] })
+    const item = await content.create('store.item' as never, {
+      title: 'Oak chair',
+      status: 'published',
+    })
+    const kind = await content.createTerm('store.item_kind' as never, { name: 'Chairs' })
+    await content.setEntryTerms(item.id, 'store.item_kind' as never, { ids: [kind.id] })
+    expect(await at(kernel, '/product/oak-chair')).toBe('store.item: Oak chair')
+    expect(await at(kernel, '/item/oak-chair')).toBeNull()
+    expect(await at(kernel, '/shop')).toBe('archive store.item: Oak chair')
+    expect(await at(kernel, '/items')).toBeNull()
+    expect(await at(kernel, '/product-category/chairs')).toBe('term store.item_kind: Oak chair')
+    expect((await content.permalinks([item])).get(item.id)).toBe('/product/oak-chair')
+    expect(content.termUrl(kind)).toBe('/product-category/chairs')
+    expect(content.archiveUrl('store.item' as never)).toBe('/shop')
+
+    // The site's own routes still win.
+    const moved = await site({
+      plugins: [given],
+      routes: { 'store.item.single': '/buy/:slug', 'store.item_kind.term': '/kinds/:slug' },
+    })
+    const again = await moved.content.create('store.item' as never, {
+      title: 'Desk',
+      status: 'published',
+    })
+    expect((await moved.content.permalinks([again])).get(again.id)).toBe('/buy/desk')
+    expect(await at(moved.kernel, '/shop')).toBe('archive store.item: Desk')
+
+    // A plugin's paths are held to the same rules as a site's.
+    await expect(site({ plugins: [shop({ single: '/product/:id' })] })).rejects.toThrow(
+      'must be static segments then /:slug',
+    )
+    await expect(site({ plugins: [shop({ archive: '/admin' })] })).rejects.toThrow('reserved path')
+    await expect(site({ plugins: [shop({ archive: 'shop' })] })).rejects.toThrow('starts with "/"')
+    await expect(site({ plugins: [shop({}, '/api/:slug')] })).rejects.toThrow('reserved path')
+  })
+
+  it('lets a template read its own data, say more about the page, and list for itself', async () => {
+    let listed = 0
+    const shelf = plugin('shelf', {
+      setup(cms) {
+        cms.content.type('book', {
+          labels: { singular: 'Book', plural: 'Books' },
+          public: true,
+          hasArchive: true,
+        })
+        cms.content.template<{ letters: number; size: unknown }>({
+          view: 'single',
+          for: 'shelf.book' as never,
+          load: ({ entry, searchParams }) => ({
+            letters: entry.title.length,
+            size: searchParams.size,
+          }),
+          metadata: ({ entry, data }) => ({
+            title: `${entry.title}, ${data.letters} letters`,
+            robots: { index: true, follow: true },
+            openGraph: { type: 'product' },
+            jsonLd: { '@type': 'Book', name: entry.title },
+          }),
+          tags: ({ entry }) => [`shelf.book:${entry.id}`],
+          component: () => null,
+        })
+        cms.content.template<{ order: unknown }>({
+          view: 'archive',
+          for: 'shelf.book' as never,
+          list: false,
+          load: ({ searchParams, items }) => {
+            listed += items.length
+            return { order: searchParams.orderby }
+          },
+          tags: () => ['shelf.books'],
+          component: () => null,
+        })
+      },
+    })
+    const { kernel, content } = await site({ plugins: [shelf] })
+    const book = await content.create('shelf.book' as never, { title: 'Dune', status: 'published' })
+
+    const page = (await kernel.resolveContent('/book/dune', { size: 'large' }, null))!
+    expect(page.props).toMatchObject({
+      data: { letters: 4, size: 'large' },
+      searchParams: { size: 'large' },
+    })
+    // The entry's own title and address stand where the template says nothing; what it says, it adds.
+    expect(page.metadata).toMatchObject({ title: 'Dune', canonical: '/book/dune', noindex: false })
+    expect(page.page).toEqual({
+      title: 'Dune, 4 letters',
+      robots: { index: true, follow: true },
+      openGraph: { type: 'product' },
+      jsonLd: { '@type': 'Book', name: 'Dune' },
+    })
+    expect(page.tags).toEqual([`entry:${book.id}`, `shelf.book:${book.id}`])
+
+    // The archive reads no entries: its template lists from wherever it keeps them.
+    const archive = (await kernel.resolveContent('/books', { orderby: 'price', page: '3' }, null))!
+    expect(archive.view).toBe('archive')
+    expect(archive.props).toMatchObject({
+      items: [],
+      total: 0,
+      path: '/books',
+      page: 3,
+      data: { order: 'price' },
+      searchParams: { orderby: 'price', page: '3' },
+    })
+    expect(listed).toBe(0)
+    expect(archive.tags).toEqual(['type:shelf.book', 'shelf.books'])
+    expect(archive.page).toBeNull()
+
+    // A draft's preview is the template's too, and stays hidden whatever the template says.
+    const admin = await kernel.auth.createUser({
+      email: 'admin@example.com',
+      name: 'Admin',
+      role: 'administrator',
+      password: 'a strong test password',
+    })
+    const draft = await content.create('shelf.book' as never, { title: 'Draft' })
+    const preview = (await kernel.resolveContent('/', { preview: draft.id }, admin))!
+    expect(preview.props).toMatchObject({ preview: true, data: { letters: 5 } })
+    expect(preview.metadata.noindex).toBe(true)
+  })
+
+  it('leaves a page without a plugin template the CMS’s alone', async () => {
+    const { kernel, content } = await site()
+    await content.create('core.post', { title: 'Hi', status: 'published' })
+    const page = (await kernel.resolveContent('/hi', { utm: 'x' }, null))!
+    expect(page.props).toMatchObject({ data: undefined, searchParams: { utm: 'x' } })
+    expect(page.page).toBeNull()
+    const home = (await kernel.resolveContent('/', {}, null))!
+    expect(home.props).toMatchObject({ path: '/', searchParams: {} })
+  })
+
+  it('holds a template’s tags to its own plugin', async () => {
+    const loose = plugin('loose', {
+      setup(cms) {
+        cms.content.template({
+          view: 'single',
+          for: 'core.post',
+          tags: ({ entry }) => [`entry:${entry.id}`],
+          component: () => null,
+        })
+      },
+    })
+    const { kernel, content } = await site({ plugins: [loose] })
+    await content.create('core.post', { title: 'Hi', status: 'published' })
+    await expect(kernel.resolveContent('/hi', {}, null)).rejects.toThrow('starts with "loose."')
+    // And what it registers is held to being what it says it is.
+    const store = new TemplateStore(() => {})
+    expect(() =>
+      store.register('bad', {
+        view: 'single',
+        for: 'core.post',
+        load: 'not a function' as never,
+        component: () => null,
+      }),
+    ).toThrow('a load that isn’t a function')
   })
 
   it('uses the highest-priority plugin template, registered in setup()', async () => {

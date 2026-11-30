@@ -21,7 +21,8 @@ export { ContentError, type ContentErrorCode } from './content-error'
 export { MediaError, type MediaErrorCode } from './media-error'
 export { isSafeHref } from './links'
 export { ENTRY_COUNT_CAP } from './entry-count'
-export { formatMoney, minorUnits, parseMoney } from './money'
+export { isTimeZone, parseZoned, zonedInput } from './dates'
+export { currencySign, formatMoney, minorUnits, moneyInput, parseMoney } from './money'
 export { ForbiddenError } from './forbidden-error'
 export { PageRedirect } from './page-redirect'
 export { HttpError } from './http-error'
@@ -119,6 +120,11 @@ export interface Actions {
   'media.updated': { item: MediaItem; previous: MediaItem }
   /** A file was deleted: `delete_attachment`. Its files go once the transaction commits. */
   'media.deleted': { item: MediaItem }
+  /**
+   * What these tags name has changed, as a plugin said with `cms.routes.changed()`: pages that
+   * named one of them show something old. For a page cache; it runs after the change is kept.
+   */
+  'pages.changed': { tags: string[] }
   /** An email was handed to the transport: `wp_mail_succeeded`. */
   'mail.sent': { message: OutgoingMail }
   /** An email couldn't be sent, or there's no transport: `wp_mail_failed`. */
@@ -192,6 +198,12 @@ export interface Settings {
   'site.url': string
   /** Formats numbers and prices, such as `en-US` or `de-DE`. `SITE_LOCALE` overrides it. */
   'site.locale': string
+  /**
+   * Where the site is, such as `Europe/Rome`: the clock that dates and times typed in the admin
+   * are read by, with `parseZoned()` and `zonedInput()`. `UTC` until set; `SITE_TIMEZONE`
+   * overrides it.
+   */
+  'site.timezone': string
   /** Settings › Reading: the home page shows the latest `posts`, or a static `page`. */
   'reading.show_on_front': string
   /** The page the home page shows, when `reading.show_on_front` is `page`. */

@@ -91,6 +91,55 @@ describe('cms.routes.origin()', () => {
   })
 })
 
+describe('cms.routes.changed()', () => {
+  function listening() {
+    const heard: string[][] = []
+    const cache = plugin('cache', {
+      setup(cms) {
+        cms.hooks.addAction('pages.changed', ({ tags }) => void heard.push(tags))
+      },
+    })
+    return { cache, heard }
+  }
+
+  it('tells whoever keeps pages, once the change is kept', async () => {
+    const { definition, cms } = shop()
+    const { cache, heard } = listening()
+    await bootKernel({ plugins: [definition, cache] })
+    await cms().routes.changed('shop.product:1')
+    expect(heard).toEqual([['shop.product:1']])
+    await cms().transaction(async () => {
+      await cms().routes.changed('shop.product:2', 'shop.list', 'shop.product:2')
+      expect(heard).toHaveLength(1)
+    })
+    expect(heard[1]).toEqual(['shop.product:2', 'shop.list'])
+  })
+
+  it('says nothing for a change that was undone, or for no tags', async () => {
+    const { definition, cms } = shop()
+    const { cache, heard } = listening()
+    await bootKernel({ plugins: [definition, cache] })
+    await expect(
+      cms().transaction(async () => {
+        await cms().routes.changed('shop.product:1')
+        throw new Error('undone')
+      }),
+    ).rejects.toThrow('undone')
+    await cms().routes.changed()
+    expect(heard).toEqual([])
+  })
+
+  it('takes only its own plugin’s tags, as text', async () => {
+    const { definition, cms } = shop()
+    const { cache, heard } = listening()
+    await bootKernel({ plugins: [definition, cache] })
+    for (const tag of ['entry:1', 'other.product:1', '', 7, null, `shop.${'x'.repeat(200)}`]) {
+      await expect(cms().routes.changed('shop.fine', tag as never)).rejects.toThrow(/shop\./)
+    }
+    expect(heard).toEqual([])
+  })
+})
+
 describe('a plugin page’s metadata', () => {
   it('is worked out once, however often the render asks', async () => {
     const { definition, described } = shop()

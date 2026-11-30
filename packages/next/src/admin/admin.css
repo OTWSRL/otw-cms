@@ -994,6 +994,8 @@ body:has(> .cms-login) {
     input[type='search'],
     input[type='tel'],
     input[type='url'],
+    input[type='date'],
+    input[type='datetime-local'],
     input:not([type]),
     select,
     textarea
@@ -1194,6 +1196,261 @@ body:has(> .cms-login) {
   max-width: 100%;
   margin-top: 20px;
   padding-top: 10px;
+}
+
+/* ── A field with a problem, after a refused save ──────────────────────────── */
+
+.cms-admin :is(input, select, textarea)[aria-invalid='true'] {
+  border-color: var(--wp-danger);
+  box-shadow: 0 0 0 1px var(--wp-danger);
+}
+
+.cms-admin .field-error {
+  margin: 4px 0 0;
+  color: #b32d2e;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+/* ── Money (admin-ui's MoneyField) ─────────────────────────────────────────── */
+
+.cms-admin .money-field {
+  display: inline-flex;
+  align-items: stretch;
+  max-width: 100%;
+  vertical-align: middle;
+}
+
+.cms-admin .money-field-after {
+  flex-direction: row-reverse;
+}
+
+.cms-admin .money-field-sign {
+  display: inline-flex;
+  align-items: center;
+  min-width: 1.5em;
+  justify-content: center;
+  padding: 0 10px;
+  border: 1px solid var(--wp-input-border);
+  border-right: 0;
+  border-radius: 2px 0 0 2px;
+  background: #f6f7f7;
+  color: var(--wp-footer);
+  font-size: 14px;
+  white-space: nowrap;
+}
+
+.cms-admin .money-field input {
+  width: 9em;
+  margin: 0;
+  border-radius: 0 2px 2px 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.cms-admin .money-field-after .money-field-sign {
+  border-right: 1px solid var(--wp-input-border);
+  border-left: 0;
+  border-radius: 0 2px 2px 0;
+}
+
+.cms-admin .money-field-after input {
+  border-radius: 2px 0 0 2px;
+}
+
+/* The outline sits above the sign beside it. */
+.cms-admin .money-field input:focus {
+  position: relative;
+  z-index: 1;
+}
+
+.cms-admin .money-field:has(input:disabled) .money-field-sign {
+  border-color: #dcdcde;
+  color: #a7aaad;
+}
+
+/* ── Date and time (admin-ui's DateTimeField) ──────────────────────────────── */
+
+.cms-admin .date-time-field {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+
+.cms-admin .date-time-field input {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.cms-admin .date-time-field-zone {
+  color: var(--wp-muted);
+  font-size: 13px;
+}
+
+/* ── Tab panels (admin-ui's TabPanels: tabs down the side of a box) ─────────── */
+
+.cms-admin .tab-panels {
+  display: grid;
+  grid-template-columns: minmax(140px, 180px) minmax(0, 1fr);
+  min-height: 220px;
+}
+
+/* In a box, the tabs run edge to edge, as WooCommerce's product data tabs do. */
+.cms-admin .postbox .inside > .tab-panels:only-child {
+  margin: -6px -12px -12px;
+}
+
+.cms-admin .tab-panels-tabs {
+  display: flex;
+  flex-direction: column;
+  grid-row: 1 / span 12;
+  border-right: 1px solid #dcdcde;
+  background: #f6f7f7;
+}
+
+.cms-admin .tab-panels-tab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 12px;
+  border-bottom: 1px solid #dcdcde;
+  color: var(--wp-highlight);
+  font-size: 14px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.cms-admin .tab-panels-tab:hover {
+  color: var(--wp-link-hover);
+  background: #f0f0f1;
+}
+
+/* The radio is the control: out of sight, still focused and moved between by the keyboard. */
+.cms-admin .tab-panels-tab input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  opacity: 0;
+  appearance: none;
+}
+
+.cms-admin .tab-panels-tab:has(input:checked) {
+  /* Covers the tabs' right border, so the tab runs into its panel. */
+  margin-right: -1px;
+  background: #fff;
+  color: var(--wp-heading);
+  font-weight: 600;
+  cursor: default;
+}
+
+.cms-admin .tab-panels-tab:has(input:focus-visible) {
+  z-index: 1;
+  box-shadow: inset var(--wp-focus);
+}
+
+.cms-admin .tab-panels-count {
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--wp-danger);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  text-align: center;
+}
+
+.cms-admin .tab-panels-panel {
+  display: none;
+  grid-column: 2;
+  min-width: 0;
+  padding: 4px 16px 12px;
+}
+
+.cms-admin
+  .tab-panels:has(.tab-panels-tab:nth-child(1) input:checked)
+  > .tab-panels-panel:nth-of-type(2),
+.cms-admin
+  .tab-panels:has(.tab-panels-tab:nth-child(2) input:checked)
+  > .tab-panels-panel:nth-of-type(3),
+.cms-admin
+  .tab-panels:has(.tab-panels-tab:nth-child(3) input:checked)
+  > .tab-panels-panel:nth-of-type(4),
+.cms-admin
+  .tab-panels:has(.tab-panels-tab:nth-child(4) input:checked)
+  > .tab-panels-panel:nth-of-type(5),
+.cms-admin
+  .tab-panels:has(.tab-panels-tab:nth-child(5) input:checked)
+  > .tab-panels-panel:nth-of-type(6),
+.cms-admin
+  .tab-panels:has(.tab-panels-tab:nth-child(6) input:checked)
+  > .tab-panels-panel:nth-of-type(7),
+.cms-admin
+  .tab-panels:has(.tab-panels-tab:nth-child(7) input:checked)
+  > .tab-panels-panel:nth-of-type(8),
+.cms-admin
+  .tab-panels:has(.tab-panels-tab:nth-child(8) input:checked)
+  > .tab-panels-panel:nth-of-type(9),
+.cms-admin
+  .tab-panels:has(.tab-panels-tab:nth-child(9) input:checked)
+  > .tab-panels-panel:nth-of-type(10),
+.cms-admin
+  .tab-panels:has(.tab-panels-tab:nth-child(10) input:checked)
+  > .tab-panels-panel:nth-of-type(11),
+.cms-admin
+  .tab-panels:has(.tab-panels-tab:nth-child(11) input:checked)
+  > .tab-panels-panel:nth-of-type(12),
+.cms-admin
+  .tab-panels:has(.tab-panels-tab:nth-child(12) input:checked)
+  > .tab-panels-panel:nth-of-type(13) {
+  display: block;
+}
+
+.cms-admin .tab-panels-panel .form-table {
+  margin-top: 0;
+}
+
+.cms-admin .tab-panels-panel .form-table th {
+  width: 170px;
+  padding: 16px 10px 16px 0;
+  font-weight: 400;
+}
+
+.cms-admin .tab-panels-panel .form-table td {
+  padding: 10px;
+}
+
+/* Narrow: the tabs go across the top and wrap. */
+@media screen and (max-width: 782px) {
+  .cms-admin .tab-panels {
+    display: block;
+  }
+
+  .cms-admin .tab-panels-tabs {
+    flex-flow: row wrap;
+    border-right: 0;
+    border-bottom: 1px solid #dcdcde;
+  }
+
+  .cms-admin .tab-panels-tab {
+    border-right: 1px solid #dcdcde;
+    border-bottom: 0;
+  }
+
+  .cms-admin .tab-panels-tab:has(input:checked) {
+    margin-right: 0;
+    box-shadow: inset 0 -2px 0 var(--wp-highlight);
+  }
+
+  .cms-admin .tab-panels-tab:has(input:checked):has(input:focus-visible) {
+    box-shadow: inset var(--wp-focus);
+  }
+
+  .cms-admin .tab-panels-panel {
+    padding: 4px 12px 12px;
+  }
 }
 
 /* ── Tabs (admin-ui's Tabs: WordPress's .nav-tab-wrapper) ───────────────────── */

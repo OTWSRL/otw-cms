@@ -1314,6 +1314,23 @@ async function boot(
           const url = values['site.url']
           return url && URL.canParse(url) ? new URL(url).origin : null
         },
+        changed: async (...names) => {
+          for (const name of names) {
+            if (
+              typeof name !== 'string' ||
+              !name.startsWith(`${plugin.id}.`) ||
+              name.length > 200
+            ) {
+              throw new Error(
+                `Plugin "${plugin.id}" names what changed with text that starts with "${plugin.id}.", not "${String(name)}"`,
+              )
+            }
+          }
+          const tags = [...new Set(names)]
+          if (tags.length === 0) return
+          // Heard once the change is kept: a page made again before then would show the old.
+          await db.afterCommit(() => stores.hooks.doAction('pages.changed', { tags }))
+        },
       },
       slots: {
         fill: (name, fill) => {
@@ -1420,7 +1437,7 @@ async function boot(
               `Register templates in setup(): they render the site's pages, where the admin entry isn't loaded`,
             )
           }
-          templates.register(plugin.id, template)
+          templates.register(plugin.id, template as ContentTemplate<unknown>)
         },
         meta: (key, definition) => {
           if (entry === 'admin') {
@@ -1733,6 +1750,7 @@ async function boot(
     },
     getUsers: (ids) => auth.getUsers(ids),
     media: (ids) => media.getMany(ids),
+    template: (view, name) => templates.stored(view, name),
   })
 
   const registrationWarnings = [

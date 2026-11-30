@@ -213,6 +213,15 @@ export class ContentTypeStore {
   }
 }
 
+/** A path a definition gives for its pages: text, checked where the routes are built. */
+export function pathOf(owner: string, option: string, path: unknown): string | null {
+  if (path === undefined) return null
+  if (typeof path !== 'string' || !path.startsWith('/') || path.length > 200) {
+    throw new Error(`"${owner}" needs ${option} to be a path that starts with "/"`)
+  }
+  return path
+}
+
 /** Checks a definition (plugins may be plain JavaScript) and fills in WordPress's defaults. */
 function describeType(
   pluginId: string,
@@ -272,6 +281,10 @@ function describeType(
     showUi,
     showInMenu: showUi && (definition.showInMenu ?? true),
     hasArchive: isPublic && (definition.hasArchive ?? false),
+    paths: {
+      single: pathOf(qualified, 'paths.single', definition.paths?.single),
+      archive: pathOf(qualified, 'paths.archive', definition.paths?.archive),
+    },
     revisions: supports.includes('revisions') ? revisions : 0,
     adminPath: showUi ? `${base}/${plural}` : null,
     capabilities: contentCapabilities(pluginId, name, plural),

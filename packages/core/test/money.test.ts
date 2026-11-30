@@ -1,4 +1,4 @@
-import { formatMoney, minorUnits, parseMoney } from '@otwdesign/sdk'
+import { currencySign, formatMoney, minorUnits, moneyInput, parseMoney } from '@otwdesign/sdk'
 import { describe, expect, it } from 'vitest'
 
 describe('a currency’s smallest unit', () => {
@@ -80,5 +80,61 @@ describe('parseMoney()', () => {
     expect(parseMoney('1234,567', 'EUR', 'en-US')).toBeNull()
     expect(parseMoney('12,34,567.50', 'INR', 'en-IN')).toBe(123456750n)
     expect(parseMoney(12 as never, 'EUR', 'en-US')).toBeNull()
+  })
+})
+
+describe('an amount for a form’s input', () => {
+  it.each([
+    [123456, 'EUR', 'de-DE', '1234,56'],
+    [123456, 'USD', 'en-US', '1234.56'],
+    [5, 'EUR', 'fr-FR', '0,05'],
+    [0, 'EUR', 'en-IE', '0.00'],
+    [1234, 'JPY', 'ja-JP', '1234'],
+    [1234567, 'KWD', 'en', '1234.567'],
+    [123456789012n, 'INR', 'en-IN', '1234567890.12'],
+  ])('%s %s in %s is %s', (minor, currency, locale, text) => {
+    expect(moneyInput(minor, currency, locale)).toBe(text)
+    // And reads back as the same amount.
+    expect(parseMoney(text, currency, locale)).toBe(BigInt(minor))
+  })
+
+  it('keeps a minus the locale’s parser reads back', () => {
+    for (const locale of ['en-US', 'de-DE', 'sv-SE', 'ar-EG', 'fa-IR']) {
+      const text = moneyInput(-1050, 'EUR', locale)
+      expect(parseMoney(text, 'EUR', locale), `${locale}: ${text}`).toBe(-1050n)
+    }
+  })
+})
+
+describe('a currency’s sign', () => {
+  it.each([
+    ['EUR', 'de-DE', '€', true],
+    ['EUR', 'en-IE', '€', false],
+    ['USD', 'en-US', '$', false],
+    ['USD', 'en-CA', 'US$', false],
+    ['GBP', 'en-GB', '£', false],
+    ['SEK', 'sv-SE', 'kr', true],
+    ['JPY', 'ja-JP', '￥', false],
+  ])('%s in %s is %s', (currency, locale, sign, after) => {
+    expect(currencySign(currency, locale)).toEqual({ sign, after })
+  })
+
+  it('refuses what isn’t a currency', () => {
+    expect(() => currencySign('EURO', 'en')).toThrow(TypeError)
+  })
+})
+
+describe('amounts in a locale’s own digits', () => {
+  it('are read, as 0 to 9 are in the same locale', () => {
+    expect(parseMoney('١٢٣٤٫٥٦', 'EGP', 'ar-EG')).toBe(123456n)
+    expect(parseMoney('1234.56', 'EGP', 'ar-EG')).toBe(123456n)
+    expect(parseMoney('1,234.56', 'EGP', 'ar-EG')).toBe(123456n)
+    expect(parseMoney('12,34.56', 'EGP', 'ar-EG')).toBeNull()
+    expect(parseMoney('١٢٣٤.56', 'EGP', 'ar-EG')).toBeNull()
+    expect(parseMoney('۱۲۳۴٫۵۶', 'IRR', 'fa-IR')).toBeNull()
+    expect(parseMoney('۱۲۳۴', 'IRR', 'fa-IR')).toBe(1234n)
+    expect(parseMoney('১২৩৪.৫০', 'BDT', 'bn-BD')).toBe(123450n)
+    // Another script's digits aren't this locale's.
+    expect(parseMoney('١٢٣٤', 'EUR', 'de-DE')).toBeNull()
   })
 })

@@ -3,9 +3,11 @@ import type {
   CapabilityName,
   ContentType,
   ContentTypeName,
+  ContentView,
   Entry,
   EntryTemplateProps,
   MetaCapabilityName,
+  PageMetadata,
   SearchParams,
   Taxonomy,
   TaxonomyName,
@@ -18,6 +20,7 @@ import { inArray, sql } from 'drizzle-orm'
 import { imageIds } from './blocks'
 import type { ContentService } from './content'
 import type { ContentRoutes } from './content-routes'
+import type { StoredTemplate } from './content-templates'
 import { entries as entriesTable } from './core-schema'
 import type { DatabaseContext } from './database'
 
@@ -37,21 +40,45 @@ export interface ContentMetadata {
   canonical?: string
 }
 
-/** Content found at a path: which view, whose, the template's props and the page's metadata. */
-export type ContentResolution = (
-  | { view: 'single'; name: string; props: EntryTemplateProps; metadata: ContentMetadata }
+/** What the CMS itself finds at a path, before the page's template has had its say. */
+type Found = (
+  | {
+      view: 'single'
+      name: string
+      props: Omit<EntryTemplateProps, 'searchParams'>
+      metadata: ContentMetadata
+    }
   | {
       view: 'archive' | 'term'
       name: string
-      props: ArchiveTemplateProps
+      props: Omit<ArchiveTemplateProps, 'searchParams'>
+      metadata: ContentMetadata
+    }
+) & { tags: string[] }
+
+/** Content found at a path: which view, whose, the template's props and the page's metadata. */
+export type ContentResolution = (
+  | {
+      view: 'single'
+      name: string
+      props: EntryTemplateProps & { data: unknown }
+      metadata: ContentMetadata
+    }
+  | {
+      view: 'archive' | 'term'
+      name: string
+      props: ArchiveTemplateProps & { data: unknown }
       metadata: ContentMetadata
     }
 ) & {
   /**
    * What the page shows, for a page cache to forget it by: `entry:<id>` for an entry's own page,
-   * `type:<name>` for a list of a type's entries, `term:<id>` for a term's archive.
+   * `type:<name>` for a list of a type's entries, `term:<id>` for a term's archive, and what the
+   * page's template added of its plugin's own.
    */
   tags: string[]
+  /** What the page's template said for its head, beside `metadata`: structured data, pictures. */
+  page: PageMetadata | null
 }
 
 export interface SiteContentOptions {
@@ -64,6 +91,8 @@ export interface SiteContentOptions {
   getUsers(ids: readonly string[]): Promise<User[]>
   /** The media library's files by id, for featured images and images in bodies. */
   media(ids: readonly string[]): Promise<MediaItem[]>
+  /** The plugin template that wins for a view of a type or taxonomy, with all it registered. */
+  template(view: ContentView, name: string): StoredTemplate | undefined
 }
 
 function first(value: string | string[] | undefined): string | undefined {
@@ -154,11 +183,7 @@ export function createSiteContent(options: SiteContentOptions) {
     return { front: id('reading.page_on_front'), posts: id('reading.page_for_posts') }
   }
 
-  const single = async (
-    type: ContentType,
-    entry: Entry,
-    preview: boolean,
-  ): Promise<ContentResolution> => {
+  const single = async (type: ContentType, entry: Entry, preview: boolean): Promise<Found> => {
     const routes = options.routes()
     const thumbnailId = type.supports.includes('thumbnail') ? entry.thumbnailId : null
     // The featured image and every image in the body, in one query.
@@ -216,21 +241,28 @@ export function createSiteContent(options: SiteContentOptions) {
       pathname: string
       page: number
     },
-  ): Promise<ContentResolution> => {
+  ): Promise<Found> => {
     const limit = perPage()
     // An archive's pages end at the cap, newest first: counting, and skipping to a page, then
     // cost the same however many entries there are and whatever page number a crawler asks for.
     // Older entries are reached by their own addresses, a search or a narrower archive.
     const offset = (input.page - 1) * limit
     const past = offset >= ENTRY_COUNT_CAP
-    const found = await content.list({
-      type: input.types,
-      status: 'published',
-      terms: input.term ? { [input.term.taxonomy as TaxonomyName]: [input.term.id] } : undefined,
-      limit,
-      offset: past ? 0 : offset,
-      count: 'capped',
-    })
+    // A template that lists for itself, from its plugin's own table, is handed no entries.
+    const stored = options.template(view, name)?.template
+    const own = stored !== undefined && stored.view !== 'single' && stored.list === false
+    const found = own
+      ? { entries: [], total: 0 }
+      : await content.list({
+          type: input.types,
+          status: 'published',
+          terms: input.term
+            ? { [input.term.taxonomy as TaxonomyName]: [input.term.id] }
+            : undefined,
+          limit,
+          offset: past ? 0 : offset,
+          count: 'capped',
+        })
     const entries = past ? [] : found.entries
     const total = Math.min(found.total, ENTRY_COUNT_CAP)
     const thumbnailIds = entries
@@ -260,6 +292,7 @@ export function createSiteContent(options: SiteContentOptions) {
         page: input.page,
         pages: Math.max(1, Math.ceil(total / limit)),
         pageUrl: (page) => (page > 1 ? `${input.pathname}?page=${page}` : input.pathname),
+        path: input.pathname,
       },
       metadata: {
         title: input.title || undefined,
@@ -300,11 +333,51 @@ export function createSiteContent(options: SiteContentOptions) {
     return entry
   }
 
+  /**
+   * The page with what its template reads and says for itself: its data, more for the head, and
+   * tags of its plugin's own. Without one, the page is the CMS's alone.
+   */
+  const templated = async (
+    found: Found,
+    searchParams: SearchParams,
+  ): Promise<ContentResolution> => {
+    const props = { ...found.props, searchParams, data: undefined as unknown }
+    const resolution = { ...found, props, page: null } as ContentResolution
+    const stored = options.template(found.view, found.name)
+    if (!stored) return resolution
+    // The registered parts take the props of their own view, which is this one.
+    const template = stored.template as {
+      load?: (props: object) => unknown
+      metadata?: (props: object) => PageMetadata | Promise<PageMetadata>
+      tags?: (props: object) => readonly string[]
+    }
+    if (template.load) props.data = await template.load(props)
+    if (template.metadata) resolution.page = await template.metadata(props)
+    for (const tag of template.tags?.(props) ?? []) {
+      if (typeof tag !== 'string' || !tag.startsWith(`${stored.pluginId}.`) || tag.length > 200) {
+        throw new Error(
+          `The "${found.name}" template's tags must be text that starts with "${stored.pluginId}.", not "${String(tag)}"`,
+        )
+      }
+      resolution.tags.push(tag)
+    }
+    return resolution
+  }
+
   return async function resolveContent(
     pathname: string,
     searchParams: SearchParams,
     user: User | null,
   ): Promise<ContentResolution | null> {
+    const found = await find(pathname, searchParams, user)
+    return found && templated(found, searchParams)
+  }
+
+  async function find(
+    pathname: string,
+    searchParams: SearchParams,
+    user: User | null,
+  ): Promise<Found | null> {
     const pageParam = Number(first(searchParams.page) ?? 1)
     const page = Number.isSafeInteger(pageParam) && pageParam >= 1 ? pageParam : 1
 

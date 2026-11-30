@@ -831,6 +831,13 @@ export interface RoutesApi {
    * address. `null` until the site has set one.
    */
   origin(): string | null
+  /**
+   * Says that what these tags name has changed (`shop.product:42`): a page cache forgets the
+   * pages that named them with their context's `tag()`, and only those. It's heard once the
+   * change is committed, and never if it's undone. Content says its own; this is for what a
+   * plugin keeps in tables of its own. Each tag starts with the plugin's id.
+   */
+  changed(...tags: string[]): Promise<void>
 }
 
 /** A component that fills a slot: it receives the slot's props. */
@@ -1177,6 +1184,12 @@ export interface ContentTypeDefinition {
    */
   hasArchive?: boolean
   /**
+   * Where its pages live unless the site's cms.config.json says otherwise: an entry's as static
+   * segments then `/:slug` (`/product/:slug`), the archive's as a static path (`/shop`). Left
+   * out, `/{name}/:slug` and `/{plural}`.
+   */
+  paths?: { single?: string; archive?: string }
+  /**
    * With the `revisions` feature: how many revisions each entry keeps, the oldest going first.
    * Defaults to 25. WordPress keeps every one unless told otherwise.
    */
@@ -1232,6 +1245,11 @@ export interface TaxonomyDefinition {
   hierarchical?: boolean
   /** Its terms have pages on the site. Defaults to `true`, as in WordPress. */
   public?: boolean
+  /**
+   * Where its terms' pages live unless the site's cms.config.json says otherwise: static
+   * segments then `/:slug` (`/product-category/:slug`). Left out, `/{name}/:slug`.
+   */
+  path?: string
   /** It has a screen in the admin, and boxes on its types' edit screens. Defaults to `public`. */
   showUi?: boolean
   /** A column for it on its types' list screens. Defaults to `false`, as in WordPress. */
@@ -1275,6 +1293,8 @@ export interface Taxonomy {
   types: readonly ContentTypeName[]
   hierarchical: boolean
   public: boolean
+  /** Where the plugin put its terms' pages, if it said: a site's `routes` still win. */
+  path: string | null
   showUi: boolean
   showAdminColumn: boolean
   /** The default term's name and slug. */
@@ -1299,6 +1319,8 @@ export interface ContentType {
   showUi: boolean
   showInMenu: boolean
   hasArchive: boolean
+  /** Where the plugin put its pages, if it said: a site's `routes` still win. */
+  paths: { single: string | null; archive: string | null }
   /** How many revisions each entry keeps; 0 without the `revisions` feature. */
   revisions: number
   /**
@@ -1401,6 +1423,8 @@ export interface EntryTemplateProps {
   thumbnail: MediaItem | null
   /** The images in its body, by id, for `Blocks`; a deleted one is missing, and not shown. */
   media: ReadonlyMap<string, MediaItem>
+  /** The address's query string as the visitor sent it: a chosen size, a tab. */
+  searchParams: SearchParams
 }
 
 /** A list of entries: a type's archive, the latest posts, or a term's entries. */
@@ -1418,6 +1442,10 @@ export interface ArchiveTemplateProps {
   page: number
   pages: number
   pageUrl(page: number): string
+  /** The archive's own address, without a query string: `/shop`. */
+  path: string
+  /** The address's query string as the visitor sent it: for a template's own filters and order. */
+  searchParams: SearchParams
 }
 
 /**
@@ -1506,29 +1534,52 @@ export interface AccountTemplateProps {
 export type ContentView = 'single' | 'archive' | 'term'
 
 /**
+ * What a template reads for itself and says about its page, beside what the CMS hands it. `load`
+ * runs once for a request, before the page's head is written; what it returns is the `data` the
+ * rest receive. A site's own template for the same page (`src/cms/templates.tsx`) replaces only
+ * the component, and gets the same `data`.
+ */
+interface TemplateParts<TProps, TData> {
+  /** Reads what the page shows from the plugin's own tables: a product's price and stock. */
+  load?: (props: TProps) => TData | Promise<TData>
+  /**
+   * More for the page's head than the entry gives: structured data, a picture for sharing, a
+   * title of its own. The entry's title, description and address stand where this says nothing;
+   * a preview stays hidden from search engines whatever it says.
+   */
+  metadata?: (props: TProps & { data: TData }) => PageMetadata | Promise<PageMetadata>
+  /**
+   * What else the page shows, for a page cache to forget it by when the plugin says it changed
+   * (`cms.routes.changed()`): each tag starts with the plugin's id.
+   */
+  tags?: (props: TProps & { data: TData }) => readonly string[]
+  component: (props: TProps & { data: TData }) => ReactNode | Promise<ReactNode>
+  /** The highest wins; of equals, the last registered. Defaults to 10. */
+  priority?: number
+}
+
+/**
  * A plugin's template for its type's or taxonomy's pages, in place of the default, as WordPress's
  * `template_include` lets plugins choose. The highest `priority` wins; a site's own templates
  * (`src/cms/templates.tsx`) win over all.
  */
-export type ContentTemplate =
-  | {
-      view: 'single'
-      for: ContentTypeName
-      component: (props: EntryTemplateProps) => ReactNode | Promise<ReactNode>
-      priority?: number
-    }
-  | {
+export type ContentTemplate<TData = undefined> =
+  | ({ view: 'single'; for: ContentTypeName } & TemplateParts<EntryTemplateProps, TData>)
+  | ({
       view: 'archive'
       for: ContentTypeName
-      component: (props: ArchiveTemplateProps) => ReactNode | Promise<ReactNode>
-      priority?: number
-    }
-  | {
+      /**
+       * `false` when the template lists for itself, from a table of its own: the CMS then reads
+       * no entries for the page, and `items` is empty.
+       */
+      list?: boolean
+    } & TemplateParts<ArchiveTemplateProps, TData>)
+  | ({
       view: 'term'
       for: TaxonomyName
-      component: (props: ArchiveTemplateProps) => ReactNode | Promise<ReactNode>
-      priority?: number
-    }
+      /** As for an archive. */
+      list?: boolean
+    } & TemplateParts<ArchiveTemplateProps, TData>)
 
 /** A registered custom field. */
 export interface MetaField {
@@ -1748,7 +1799,7 @@ export interface ContentApi {
   /** The custom fields registered for a content type, or every one. */
   metaFields(type?: string): MetaField[]
   /** Replaces the default template for a type's or taxonomy's pages. Register it in `setup()`. */
-  template(template: ContentTemplate): void
+  template<TData = undefined>(template: ContentTemplate<TData>): void
   /**
    * Entries' addresses on the site, like `get_permalink()`, for a page of them at once: a page's
    * path takes its ancestors' slugs. `null` for entries that aren't published (or published

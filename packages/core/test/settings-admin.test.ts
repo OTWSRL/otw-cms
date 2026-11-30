@@ -158,7 +158,10 @@ describe('settings pages', () => {
     const { user } = await signIn(kernel)
 
     expect(layout(kernel, 'core.general', user)).toEqual([
-      { title: 'Site', fields: ['site.title', 'site.url', 'site.locale', 'seo.separator'] },
+      {
+        title: 'Site',
+        fields: ['site.title', 'site.url', 'site.locale', 'site.timezone', 'seo.separator'],
+      },
       { title: 'Email', fields: ['mail.from'] },
       { title: 'Membership', fields: ['users.can_register'] },
     ])

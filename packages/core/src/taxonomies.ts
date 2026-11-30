@@ -11,7 +11,7 @@ import type {
   Term,
 } from '@otwdesign/sdk'
 import type { CapabilityStore } from './capabilities'
-import { DEFAULT_CONTENT_ROLES, inSentence } from './content-types'
+import { DEFAULT_CONTENT_ROLES, inSentence, pathOf } from './content-types'
 import { slugify } from './slugs'
 
 const NAME = /^[a-z][a-z0-9_]*$/
@@ -188,6 +188,7 @@ function describeTaxonomy(
     types: [...new Set(types)],
     hierarchical: definition.hierarchical ?? false,
     public: isPublic,
+    path: pathOf(qualified, 'path', definition.path),
     showUi,
     showAdminColumn: definition.showAdminColumn ?? false,
     defaultTerm: defaultTerm

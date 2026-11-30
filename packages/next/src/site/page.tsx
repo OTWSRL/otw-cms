@@ -118,12 +118,15 @@ export async function generateSiteMetadata(props: SiteRouteProps): Promise<Metad
   }
   if (!content) return {}
   const { title, description, noindex, canonical } = content.metadata
-  return {
+  // The entry's own title, description and address, with what its template said over them. A
+  // page that search engines are to skip (a preview, a private entry) stays skipped.
+  return headOf({
     title,
     description,
-    robots: noindex ? { index: false, follow: false } : undefined,
-    ...(canonical ? { alternates: { canonical } } : {}),
-  }
+    canonical,
+    ...content.page,
+    ...(noindex ? { robots: { index: false, follow: false } } : {}),
+  })
 }
 
 /** A path on this site and nothing else: what a canonical address may be. */
@@ -215,7 +218,15 @@ export async function SitePage(props: SiteRouteProps) {
   }
   if (content) {
     await tellProxy({ tags: content.tags, personal: false })
-    return <Content resolution={content} />
+    return (
+      <>
+        {content.page?.openGraph?.type === 'product' && (
+          <meta property="og:type" content="product" />
+        )}
+        <StructuredData data={content.page?.jsonLd} />
+        <Content resolution={content} />
+      </>
+    )
   }
   // A preview this viewer may not see is a 404, wherever it points, not the home page.
   if (!slug?.length && !preview) return <DefaultHome />

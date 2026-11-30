@@ -7,12 +7,16 @@ import {
   AdminIcon,
   Button,
   ButtonLink,
+  DateTimeField,
   FormButton,
   FormField,
   ListTable,
+  MAX_TAB_PANELS,
+  MoneyField,
   Notice,
   Postbox,
   TableNav,
+  TabPanels,
   Tabs,
   Views,
 } from '../src'
@@ -376,5 +380,163 @@ describe('Tabs', () => {
     expect(links.map((link) => link.getAttribute('aria-current'))).toEqual([null, 'page'])
     // The admin's frame opens links with this attribute without loading the page again.
     expect(links.every((link) => link.hasAttribute(ADMIN_LINK))).toBe(true)
+  })
+})
+
+describe('TabPanels', () => {
+  const panels = [
+    { id: 'general', label: 'General', children: <input name="price" /> },
+    { id: 'inventory', label: 'Inventory', count: 2, children: <input name="sku" /> },
+    { id: 'shipping', label: 'Shipping', count: 1, children: <input name="weight" /> },
+  ]
+
+  it('is a radio group of tabs with every panel in the page, so a save keeps them all', () => {
+    const root = dom(<TabPanels name="shop.tab" label="Product data" panels={panels} />)
+    const group = root.querySelector('[role="radiogroup"]')!
+    expect(group.getAttribute('aria-label')).toBe('Product data')
+    const radios = [...group.querySelectorAll<HTMLInputElement>('input[type="radio"]')]
+    expect(radios.map((radio) => [radio.name, radio.value])).toEqual([
+      ['shop.tab', 'general'],
+      ['shop.tab', 'inventory'],
+      ['shop.tab', 'shipping'],
+    ])
+    expect(radios.map((radio) => radio.hasAttribute('checked'))).toEqual([true, false, false])
+    const shown = [...root.querySelectorAll('.tab-panels-panel')]
+    expect(shown.map((panel) => panel.getAttribute('aria-label'))).toEqual([
+      'General',
+      'Inventory',
+      'Shipping',
+    ])
+    expect(shown.map((panel) => panel.querySelector('input')!.name)).toEqual([
+      'price',
+      'sku',
+      'weight',
+    ])
+    // The styles pair the nth tab with the nth panel: tabs first, then the panels, in order.
+    expect(
+      [...root.querySelector('.tab-panels')!.children].map((child) => child.className),
+    ).toEqual(['tab-panels-tabs', 'tab-panels-panel', 'tab-panels-panel', 'tab-panels-panel'])
+  })
+
+  it('opens on the tab it’s told, or the first for one it doesn’t have', () => {
+    const checked = (current?: string) =>
+      dom(
+        <TabPanels name="t" label="Data" panels={panels} current={current} />,
+      ).querySelector<HTMLInputElement>('input[checked]')!.value
+    expect(checked('shipping')).toBe('shipping')
+    expect(checked('nowhere')).toBe('general')
+    expect(checked()).toBe('general')
+  })
+
+  it('says how many fields a tab has to correct', () => {
+    const tabs = [
+      ...dom(<TabPanels name="t" label="Data" panels={panels} />).querySelectorAll(
+        '.tab-panels-tab',
+      ),
+    ]
+    expect(tabs.map((tab) => tab.textContent)).toEqual([
+      'General',
+      'Inventory2 fields to correct',
+      'Shipping1 field to correct',
+    ])
+  })
+
+  it('refuses more tabs than the styles tell apart', () => {
+    const many = Array.from({ length: MAX_TAB_PANELS + 1 }, (_, n) => ({
+      id: `t${n}`,
+      label: `Tab ${n}`,
+      children: null,
+    }))
+    expect(() => html(<TabPanels name="t" label="Data" panels={many} />)).toThrow('up to 12 tabs')
+    expect(() =>
+      html(<TabPanels name="t" label="Data" panels={many.slice(0, MAX_TAB_PANELS)} />),
+    ).not.toThrow()
+  })
+})
+
+describe('MoneyField', () => {
+  const field = (props: Partial<Parameters<typeof MoneyField>[0]> = {}) =>
+    dom(
+      <MoneyField
+        id="price"
+        name="shop.price"
+        amount={123456}
+        currency="EUR"
+        locale="en-IE"
+        {...props}
+      />,
+    )
+
+  it('shows the amount as it’s typed in the locale, the sign on the locale’s side', () => {
+    const irish = field()
+    expect(irish.querySelector('input')!.getAttribute('value')).toBe('1234.56')
+    expect(irish.querySelector('.money-field')!.className).toBe('money-field')
+    expect(irish.querySelector('.money-field-sign')!.textContent).toBe('€')
+    const german = field({ locale: 'de-DE' })
+    expect(german.querySelector('input')!.getAttribute('value')).toBe('1234,56')
+    expect(german.querySelector('.money-field')!.className).toBe('money-field money-field-after')
+    expect(
+      field({ currency: 'JPY', locale: 'ja-JP', amount: 500 })
+        .querySelector('input')!
+        .getAttribute('value'),
+    ).toBe('500')
+  })
+
+  it('is a text input with a decimal keyboard, named for the form', () => {
+    const input = field().querySelector('input')!
+    expect(input.type).toBe('text')
+    expect(input.getAttribute('inputmode')).toBe('decimal')
+    expect(input.name).toBe('shop.price')
+    expect(input.id).toBe('price')
+    expect(input.hasAttribute('aria-invalid')).toBe(false)
+  })
+
+  it('is empty without an amount, and shows what was typed after a refused save', () => {
+    expect(field({ amount: null }).querySelector('input')!.getAttribute('value')).toBe('')
+    const refused = field({ typed: 'twelve', invalid: true, describedBy: 'price-error' })
+    const input = refused.querySelector('input')!
+    expect(input.getAttribute('value')).toBe('twelve')
+    expect(input.getAttribute('aria-invalid')).toBe('true')
+    expect(input.getAttribute('aria-describedby')).toBe('price-error')
+    // Typed and cleared is cleared, not the stored amount again.
+    expect(field({ typed: '' }).querySelector('input')!.getAttribute('value')).toBe('')
+  })
+
+  it('takes amounts too large for a float', () => {
+    expect(
+      field({ amount: 12345678901234567890n }).querySelector('input')!.getAttribute('value'),
+    ).toBe('123456789012345678.90')
+  })
+})
+
+describe('DateTimeField', () => {
+  const at = new Date('2026-12-24T17:30:00Z')
+  const field = (props: Partial<Parameters<typeof DateTimeField>[0]> = {}) =>
+    dom(<DateTimeField id="from" name="shop.from" at={at} timeZone="Europe/Rome" {...props} />)
+
+  it('shows the moment by the site’s clock, and says whose clock', () => {
+    const root = field()
+    const input = root.querySelector('input')!
+    expect(input.type).toBe('datetime-local')
+    expect(input.getAttribute('value')).toBe('2026-12-24T18:30')
+    expect(input.name).toBe('shop.from')
+    const zone = root.querySelector('.date-time-field-zone')!
+    expect(zone.textContent).toBe('Europe/Rome time')
+    expect(input.getAttribute('aria-describedby')).toBe(zone.id)
+    expect(
+      field({ timeZone: 'America/New_York' }).querySelector('.date-time-field-zone')!.textContent,
+    ).toBe('America/New York time')
+  })
+
+  it('is empty without a moment, and shows what was sent after a refused save', () => {
+    expect(field({ at: null }).querySelector('input')!.getAttribute('value')).toBe('')
+    const input = field({
+      typed: '2026-02-30T10:00',
+      invalid: true,
+      describedBy: 'from-error',
+    }).querySelector('input')!
+    expect(input.getAttribute('value')).toBe('2026-02-30T10:00')
+    expect(input.getAttribute('aria-invalid')).toBe('true')
+    expect(input.getAttribute('aria-describedby')).toBe('from-error from-zone')
   })
 })

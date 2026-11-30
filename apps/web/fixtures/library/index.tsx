@@ -157,6 +157,30 @@ const library = definePlugin({
       roles: ['librarian'],
     })
 
+    // A post's page with something of the library's own beside the post: how long its title
+    // is, read once, said in the page's head, and named for a page cache. The page itself is the
+    // default template's, so every other post looks as it always did.
+    cms.content.template<{ letters: number; size: string | null }>({
+      view: 'single',
+      for: 'core.post',
+      load: ({ entry, searchParams }) => ({
+        letters: entry.title.length,
+        size: typeof searchParams.size === 'string' ? searchParams.size : null,
+      }),
+      metadata: ({ entry, data }) =>
+        entry.slug === 'shelved'
+          ? {
+              openGraph: { type: 'article', title: `${entry.title} (${data.size ?? 'any size'})` },
+              jsonLd: { '@type': 'Article', headline: entry.title, wordCount: data.letters },
+            }
+          : {},
+      tags: ({ entry }) => [`library.post:${entry.id}`],
+      component: async (props) => {
+        const { EntryTemplate } = await import('@otwdesign/next/site')
+        return <EntryTemplate {...props} />
+      },
+    })
+
     cms.routes.page({
       name: 'shelves',
       path: '/library',

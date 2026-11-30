@@ -67,10 +67,10 @@ function parseOverride(key: string, pattern: string, withSlug: boolean): string[
 /**
  * Where content lives on the site, as WordPress's rewrite rules have it: pages at their path,
  * posts at `/:slug` after pages ("Post name"), a plugin's type at `/{name}/:slug` and its archive
- * at `/{plural}`, a taxonomy's terms at `/{name}/:slug` (`/category/news`). A site moves any of
- * them with `routes` in cms.config.json, under `{type}.single`, `{type}.archive` and
- * `{taxonomy}.term`: `"core.post.single": "/blog/:slug"`. The suffix keeps them apart from a
- * plugin's own page routes, which may share a type's name.
+ * at `/{plural}`, a taxonomy's terms at `/{name}/:slug` (`/category/news`), unless the plugin
+ * gave its own paths. A site moves any of them with `routes` in cms.config.json, under
+ * `{type}.single`, `{type}.archive` and `{taxonomy}.term`: `"core.post.single": "/blog/:slug"`.
+ * The suffix keeps them apart from a plugin's own page routes, which may share a type's name.
  */
 export class ContentRoutes {
   readonly singles: SingleRoute[] = []
@@ -84,24 +84,36 @@ export class ContentRoutes {
     /** Records which overrides were used, for the warning about unused ones. */
     used(key: string): void
   }) {
-    const override = (key: string, withSlug: boolean, fallback: string[]) => {
+    // A site's own path wins, then the path the plugin gave, then the default from the names.
+    const place = (key: string, withSlug: boolean, given: string | null, fallback: string[]) => {
       const pattern = input.overrides[key]
-      if (pattern === undefined) return fallback
-      input.used(key)
-      return parseOverride(key, pattern, withSlug)
+      if (pattern !== undefined) {
+        input.used(key)
+        return parseOverride(key, pattern, withSlug)
+      }
+      return given === null ? fallback : parseOverride(key, given, withSlug)
     }
     for (const type of input.types.filter((t) => t.public)) {
       const name = type.name.slice(type.pluginId.length + 1)
       // Core's posts and pages are at the top, as WordPress has them; a plugin's under its name.
       const prefix = type.pluginId === CORE ? [] : [name]
-      this.singles.push({ type, prefix: override(`${type.name}.single`, true, prefix) })
+      this.singles.push({
+        type,
+        prefix: place(`${type.name}.single`, true, type.paths.single, prefix),
+      })
       if (type.hasArchive) {
-        this.archives.push({ type, path: override(`${type.name}.archive`, false, [type.plural]) })
+        this.archives.push({
+          type,
+          path: place(`${type.name}.archive`, false, type.paths.archive, [type.plural]),
+        })
       }
     }
     for (const taxonomy of input.taxonomies.filter((t) => t.public)) {
       const name = taxonomy.name.slice(taxonomy.pluginId.length + 1)
-      this.terms.push({ taxonomy, prefix: override(`${taxonomy.name}.term`, true, [name]) })
+      this.terms.push({
+        taxonomy,
+        prefix: place(`${taxonomy.name}.term`, true, taxonomy.path, [name]),
+      })
     }
   }
 
