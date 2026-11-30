@@ -2740,6 +2740,11 @@ body:has(> .cms-login) {
   width: 6em;
 }
 
+/* An amount keeps its own width in a box, beside its currency's sign. */
+.cms-admin .entry-form .postbox .inside .money-field input {
+  width: 9em;
+}
+
 .cms-admin .entry-form .postbox .inside label + :is(select, input) {
   display: block;
   margin-top: 4px;
