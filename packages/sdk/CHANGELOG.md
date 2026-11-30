@@ -1,5 +1,89 @@
 # @otwdesign/sdk
 
+## 1.14.0
+
+### Minor Changes
+
+- b498184: A box on the edit screen checks its inputs before anything is saved, and the screen comes back
+  with what was typed.
+
+  - **`ContentMetaBox.validate`** returns what's wrong by name, or `null`. If any box finds
+    something, nothing is written; every box's findings come back together.
+  - **The screen comes back with what was typed**: the title, body, excerpt and slug as they were
+    sent, and each box's component gets the form as `submitted` and the findings as `errors`. The
+    form is kept ten minutes, under an id only that redirect carries, for the person who sent it
+    and the entry it was for. Other refusals (someone else having saved first) go back as before,
+    where the editor offers the person's changes again from the browser.
+  - **`new ActionError(message, { redirect })`** sends the user to a path on the site with the
+    message, instead of back to the form.
+
+  A custom field the CMS renders itself (a box's `fields`) shows its stored value after a failed
+  save; boxes with a component of their own show what was typed.
+
+- 54292b6: A plugin sorts, narrows and searches a content type's list by its own data.
+
+  For a plugin that keeps something about entries in tables of its own, as a shop keeps a product's
+  price, SKU and stock:
+
+  - **`EntryQuery.sort`** orders a list by the plugin's value for each entry
+    (`{ by: sql`sp.price`, join: { table: sql`shop_products AS sp`, on: sql`sp.entry_id = cms_entries.id` } }`),
+    **`where`** narrows it by a condition of the plugin's, and **`searchAlso`** finds entries beside
+    those the search's words are in. Each takes SQL made with Drizzle's `sql` tag; text is refused.
+  - **A column's `sort`** makes its heading on the list screen sort by that value, as WordPress's
+    sortable columns do.
+  - **`cms.admin.listFilter(types, { name, label, options, where })`** adds a dropdown above the
+    list. A value that isn't one of its choices narrows nothing.
+  - **`cms.admin.listSearch(types, { name, find })`** makes the list's search box find by the
+    plugin's data as well: a product by its SKU.
+
+  A list with none of these is asked for exactly as before.
+
+- 6bad2ae: A plugin's page reads the request's cookies, names what it shows, and gets the message a form
+  left for it.
+
+  A page route's `load` context gains:
+
+  - **`cookies.get(name)`**: the request's cookies, to read, such as a cart's token. A page can't set
+    one; an API route or a form's action does.
+  - **`tag(...tags)`**: names what the page shows (`shop.product:42`), each starting with the
+    plugin's id, so a page cache forgets the page when one of those things changes and only then.
+    **`personal()`** says the page is its visitor's own and must never be kept for another.
+  - **`flash`**: the one-time message a form's action left (`?flash=`, signed by this site), or `null`.
+  - **`origin`**: the site's address as this visitor reached it, Settings › General's when set.
+
+  The request is looked at only once a plugin's page matches, so other paths cost what they did.
+  `PageProps`, what a page's component receives, is unchanged.
+
+  Content pages name what they show too: `entry:<id>` for an entry's own page, `type:<name>` for a
+  list of a type's entries, `term:<id>` for a term's archive.
+
+  For a proxy that keeps pages, `@otwdesign/next/proxy` gains `expectPageFacts(id)`,
+  `takePageFacts(id)` and `PAGE_FACTS_HEADER`: the proxy sends its own request for a page under a
+  random id and reads back the page's tags and whether it's personal. Only ids a proxy registered
+  are filled in, so a visitor who sends the header fills nothing, and a site with no such proxy
+  never looks at the request for it.
+
+- f1817d1: A site can replace a plugin's pages and parts of them, and a page says more of itself.
+
+  - **A site's own component for a plugin's page.** `src/cms/templates.tsx` gives
+    `pages: { 'shop.cart': Cart }`, and the site's component receives what the plugin's would. The
+    plugin's `load` still runs, so the data and who may see the page stay the plugin's. A plugin
+    promises a page's data by declaring it in the new `Pages` interface.
+  - **Parts.** A plugin renders a piece a site may replace with
+    `<Part name="shop.product.price" props={…} fallback={Price} />` from `@otwdesign/next/site`, and
+    declares its props in `Parts`; a site gives `parts: { 'shop.product.price': OurPrice }`. Nothing
+    is registered, so a default's code loads only with the pages that render it.
+  - **Page metadata** gains `canonical` (a path on this site; anything else is left out), `robots`,
+    `openGraph` (title, description, `website`, `article` or `product`, and pictures) and `jsonLd`,
+    which the CMS writes into the page with `<` escaped. Content pages now say their canonical
+    address: an entry's permalink, and each page of an archive its own.
+  - **`new PageRedirect(path, { permanent: true })`** answers 308 for an address that moved for good.
+  - **`cms.afterCommit(fn)`** runs `fn` once the outermost transaction commits, or at once outside
+    one, and never after a rollback; what it throws is logged under the plugin and goes no further.
+  - **`cms.routes.origin()`** is the site's own address, for an absolute link made in a job or an
+    email, or `null` until Settings › General has one.
+  - A plugin page's `metadata()` is worked out once per request, however often the render asks.
+
 ## 1.13.0
 
 ### Minor Changes
