@@ -1,5 +1,110 @@
 # @otwdesign/admin-ui
 
+## 1.13.0
+
+### Minor Changes
+
+- 877a5e3: Content lists, archives and saves cost the same on a site with a million entries as on one with
+  a thousand.
+
+  Measured with the new `pnpm bench:content` (PostgreSQL 17 in Docker, 1,000,000 posts in 2,000
+  categories by 40 authors; medians of five runs, before → after):
+
+  | What                                         | 1,500 entries | 1,000,000 entries |
+  | -------------------------------------------- | ------------- | ----------------- |
+  | Admin list, All, page 1                      | 2.4 → 1.0 ms  | 1,153 → 1.0 ms    |
+  | The same, with everything the screen loads   | 35 → 27 ms    | 2,950 → 26 ms     |
+  | Admin list by title                          | 2.1 → 0.9 ms  | 1,301 → 0.9 ms    |
+  | Public archive, page 1                       | 1.4 → 0.7 ms  | 966 → 0.7 ms      |
+  | Public category archive, page 1              | 0.7 → 0.7 ms  | 3.1 → 3.1 ms      |
+  | Categories for a checklist or filter (1,000) | 26 → 23 ms    | 1,593 → 23 ms     |
+  | Saving a new published post                  | 4.6 → 5.2 ms  | 476 → 5.3 ms      |
+  | Search for a word an eighth of titles have   | 0.9 → 1.1 ms  | 267 → 174 ms      |
+  | Search for a rare word                       | 0.6 → 0.7 ms  | 0.8 → 0.9 ms      |
+
+  What changed:
+
+  - **Lists no longer count by reading every match.** A list's total is read from the totals a
+    trigger already keeps whenever only types, statuses and an author narrow it. `EntryQuery` gains
+    `count`: `'exact'` (the default, as before), `'capped'` (stops at `ENTRY_COUNT_CAP` + 1, which
+    says "more than 10,000") and `'none'`.
+  - **Migration `0020_content_at_scale`** adds an index for lists newest first across every status
+    but the trash, one for lists by title, and one for emptying the trash, and rebuilds the unique
+    slug index so the search for a free slug reads only the slugs that start the same. On a table
+    of a million entries each takes about half a second.
+  - **A category's descendants are found before the query, from a tree kept in memory**, so the
+    planner knows how many entries the terms have. The tree is forgotten the moment a term changes
+    on this server and read again after thirty seconds, or at once for a term it doesn't know.
+  - **Term lists can leave their counts out** (`TermQuery.counts: false`): the checklists and
+    dropdowns that don't show them no longer count each term's entries.
+  - **Searches, term filters and custom-field filters read their matches first**, then sort, in one
+    statement, so the new index can't tempt the database into walking every entry for them.
+
+  What you may notice:
+
+  - A public archive ends at its 10,000 newest entries: a page number past that shows no entries.
+    Older ones are reached by their own addresses, a search or a narrower archive.
+  - The admin's lists say "More than 10,000 items" for a search or filter that matches more, and
+    page through the first 10,000.
+  - On several servers, a category moved under another parent shows in its old parent's archive on
+    the other servers for up to thirty seconds.
+  - `TableNav` takes `more` for a count that stopped at its cap.
+
+  Still as slow as its matches are many: a list halfway through a million entries (200 ms; ask for
+  a narrower list), a category with tens of thousands of entries (about 150 ms), and a save whose
+  slug hundreds of thousands of others start with.
+
+- 7860962: Matching a request to its route costs the same however many routes plugins add. Routes are kept
+  in a tree by their segments and a path walks its own, where every match used to try every route:
+  0.9 µs with 50 routes, 3.8 µs with 500 and 13 µs with 2,000 are now 0.7 µs each. The routes
+  found, and their order (most specific first, then as added), are unchanged.
+- e42e348: Managing users is never a way up, and webhooks stay off the site's own network.
+
+  **A ceiling on managing users.** Until now every user screen asked for `core.manage_users` and
+  nothing else, so a role a plugin gave it to (a shop manager) could make itself an administrator,
+  add one, or change an administrator's address and send a reset link. Now:
+
+  - A user gives a role only if their own allows everything it does, and edits, sends a reset link
+    to, signs out or re-roles another user only on the same test. Administrators cover every role.
+    A role whose plugin is inactive is covered by administrators alone.
+  - Nobody changes their own role, administrators included: ask another administrator.
+  - The auth service holds it for whoever calls it (`kernel.auth.acting(user)`), on the roles both
+    users have in the database at that moment, with their rows locked. Edit User's name, address,
+    role and fields now save together or not at all, and the note to the old address goes out once
+    they are.
+  - Add User, Edit User and "Change role to…" offer only the roles the viewer may give
+    (`kernel.rolesToGive()`); a user above the viewer is listed but doesn't open.
+  - Two meta capabilities ask the same question and can be narrowed with
+    `cms.auth.extendCapability()`: `core.edit_user` (target) and `core.promote_user` (target or
+    null, role). A plugin that changes a user for someone else checks `core.edit_user`.
+
+  Only administrators hold `core.manage_users` unless a plugin grants it, so on a site without such
+  a plugin the one change you can meet is the second point.
+
+  **Webhooks and `cms.http.safeFetch()` refuse private addresses.** A delivery address that leads to
+  this machine or a private network (loopback, private and link-local ranges, a cloud's metadata
+  service, carrier-grade NAT, and their IPv6 forms, IPv4-in-IPv6 included) is refused when the
+  webhook is saved and again at delivery, on the address the connection goes to: the name is looked
+  up once and the connection is pinned to what was checked. A refused delivery is recorded as
+  "Refused: the address is on a private network" and isn't retried.
+
+  - `cms.http.safeFetch(url, init)` gives plugins the same guard for any address a person typed or
+    another system sent. It follows no redirect, speaks only http and https, and stops reading an
+    answer past `maxBytes` (1 MB unless said).
+  - `CMS_ALLOW_PRIVATE_ADDRESSES=1` lets a deploy reach its own network: development, an intranet.
+  - Tests: a kernel booted by `@otwdesign/testing` never asks the real resolver; every name leads
+    somewhere public unless the test's `lookup` says where.
+
+  A site that delivers webhooks to an address on its own network must set
+  `CMS_ALLOW_PRIVATE_ADDRESSES=1`, or those deliveries stop.
+
+### Patch Changes
+
+- Updated dependencies [877a5e3]
+- Updated dependencies [7860962]
+- Updated dependencies [e42e348]
+  - @otwdesign/sdk@1.13.0
+
 ## 1.12.0
 
 ### Patch Changes
