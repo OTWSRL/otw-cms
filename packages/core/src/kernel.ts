@@ -36,6 +36,7 @@ import type {
   ServiceName,
   Services,
   SettingName,
+  RequestSummary,
   Settings,
   SettingsPage,
   SettingsValues,
@@ -554,6 +555,7 @@ async function boot(
   const startupReaders = new Map<string, Set<string>>()
   let settingUp: string | undefined
   let tracingRequested = false
+  const traceListeners: ((request: RequestSummary) => void)[] = []
   const requiredCapabilities: { what: string; capability: string }[] = []
   const auth = createAuthService(db, {
     roleExists: (role) => stores.capabilities.hasRole(role),
@@ -1494,6 +1496,20 @@ async function boot(
         keep: (id) => options.traces?.keep(id),
         get: (id) => options.traces?.get(id),
         list: () => options.traces?.list() ?? [],
+        onRequest: (listener) => {
+          assertOpen('a request listener')
+          if (typeof listener !== 'function') {
+            throw new TypeError('cms.traces.onRequest() takes a function')
+          }
+          // A listener that throws must not end the request's trace, or the others' turn.
+          traceListeners.push((request) => {
+            try {
+              listener(request)
+            } catch (error) {
+              logger.error('A plugin’s request listener threw', { plugin: plugin.id, error })
+            }
+          })
+        },
       },
       logger: withContext(logger, { plugin: plugin.id }),
       get db() {
@@ -1539,6 +1555,7 @@ async function boot(
     }
   }
   settingUp = undefined
+  options.traces?.setListeners(traceListeners)
   await options.traces?.setEnabled(tracingRequested)
   sealed = true
   stores.capabilities.seal()

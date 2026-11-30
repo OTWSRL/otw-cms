@@ -2196,6 +2196,30 @@ export interface RequestTrace {
 }
 
 /**
+ * One request in a line, for a plugin that logs every request: what `cms.traces.onRequest()`
+ * hands over when a request ends. It has no spans, so it's cheap to make for every request.
+ */
+export interface RequestSummary {
+  /** The OpenTelemetry trace id. `cms.traces.get(id)` has the whole trace while it's kept. */
+  id: string
+  method: string
+  /**
+   * The path asked for, without its query string: a query string can hold a password-reset
+   * token or a search someone typed, which a log kept for weeks shouldn't.
+   */
+  path: string | null
+  status: number | null
+  /** When the request arrived, in milliseconds since the epoch. */
+  startedAt: number
+  /** Milliseconds from arrival to the end of the response. */
+  duration: number
+  /** How many database queries it ran, and the milliseconds they took together. */
+  queries: { count: number; time: number }
+  /** The server process's heap when the response ended, in bytes. */
+  heapUsed: number
+}
+
+/**
  * `cms.traces`: what each request did on the server, as OpenTelemetry traces. Nothing is
  * recorded until an active plugin calls `enable()`, and the site must load the CMS's
  * instrumentation (`cms generate` writes `instrumentation.ts`).
@@ -2216,6 +2240,13 @@ export interface TracesApi {
   get(id: string): RequestTrace | undefined
   /** Every kept trace, newest first. */
   list(): RequestTrace[]
+  /**
+   * Calls `listener` when each recorded request ends, kept or not, with its summary: for a
+   * plugin that logs every request. Call it in `setup()`, with `enable()`. It runs on the
+   * server's own time after the response, for every request: do next to nothing in it (put the
+   * summary in a list and write the list later), and never wait in it. What it throws is logged.
+   */
+  onRequest(listener: (request: RequestSummary) => void): void
 }
 
 // ── Plugins ──────────────────────────────────────────────────────────────────

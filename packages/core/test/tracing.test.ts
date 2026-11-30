@@ -1,6 +1,6 @@
 import { PGlite } from '@electric-sql/pglite'
 import { context, trace } from '@opentelemetry/api'
-import type { PluginContext, RequestTrace } from '@otwdesign/sdk'
+import type { PluginContext, RequestSummary, RequestTrace } from '@otwdesign/sdk'
 import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { beforeEach, describe, expect, it } from 'vitest'
@@ -225,6 +225,125 @@ describe('request traces', () => {
     )
     expect(ran).toBe(true)
     expect(collector.list().some((entry) => entry.path === '/off')).toBe(false)
+  })
+})
+
+describe('a summary of every request', () => {
+  /** A kernel with a plugin that listens, and what it was told. */
+  async function listening(extra: Partial<KernelOptions> = {}) {
+    const heard: RequestSummary[] = []
+    const kernel = await boot({
+      plugins: [
+        shop,
+        discounts,
+        plugin('log', {
+          setup(cms: PluginContext) {
+            cms.traces.enable()
+            cms.traces.onRequest((request) => heard.push(request))
+          },
+        }),
+      ],
+      ...extra,
+    })
+    return { kernel, heard }
+  }
+
+  it('is handed over when each request ends, kept or not, with its queries counted', async () => {
+    const { kernel, heard } = await listening()
+    const id = await request(
+      '/product/pen',
+      async () => {
+        await kernel.resolvePage('/product/pen')
+      },
+      false,
+    )
+    expect(heard).toHaveLength(1)
+    const [summary] = heard
+    expect(summary).toMatchObject({ id, method: 'GET', path: '/product/pen', status: 200 })
+    // The page's own query, and the one a hook ran.
+    expect(summary!.queries.count).toBe(2)
+    expect(summary!.queries.time).toBeGreaterThan(0)
+    expect(summary!.duration).toBeGreaterThanOrEqual(summary!.queries.time)
+    expect(summary!.startedAt).toBeGreaterThan(Date.now() - 60_000)
+    expect(summary!.heapUsed).toBeGreaterThan(1_000_000)
+    // It wasn't kept: the listener is told all the same, and nothing stays in memory for it.
+    expect(collector.get(id)).toBeUndefined()
+  })
+
+  it('leaves the query string out: a log kept for weeks would hold its tokens', async () => {
+    const { heard } = await listening()
+    await request('/account/reset?token=secret-value&next=%2F', async () => {}, false)
+    await request('/search#results', async () => {}, false)
+    expect(heard.map((summary) => summary.path)).toEqual(['/account/reset', '/search'])
+    expect(JSON.stringify(heard)).not.toContain('secret-value')
+  })
+
+  it('has no summary for a root that isn’t a request', async () => {
+    const { heard } = await listening()
+    await tracer.startActiveSpan('a job', async (root) => {
+      await traced('work', { 'otw.kind': 'other' }, async () => {})
+      root.end()
+    })
+    expect(heard).toEqual([])
+  })
+
+  it('tells every listener, and logs one that throws without stopping the others', async () => {
+    const logger = memoryLogger()
+    const heard: string[] = []
+    await boot({
+      logger,
+      plugins: [
+        plugin('broken', {
+          setup(cms: PluginContext) {
+            cms.traces.enable()
+            cms.traces.onRequest(() => {
+              throw new Error('disk full')
+            })
+          },
+        }),
+        plugin('log', {
+          setup(cms: PluginContext) {
+            cms.traces.onRequest((request) => heard.push(request.path ?? ''))
+          },
+        }),
+      ],
+    })
+    const id = await request('/still-answered', async () => {})
+    expect(heard).toEqual(['/still-answered'])
+    expect(collector.get(id)?.status).toBe(200)
+    expect(logger.entries).toContainEqual(
+      expect.objectContaining({
+        level: 'error',
+        message: 'A plugin’s request listener threw',
+        context: expect.objectContaining({ plugin: 'broken' }),
+      }),
+    )
+  })
+
+  it('belongs to the kernel that is running: one made again doesn’t leave the last one’s', async () => {
+    const first = await listening()
+    const second = await listening()
+    await request('/once', async () => {}, false)
+    expect(first.heard).toEqual([])
+    expect(second.heard).toHaveLength(1)
+    // And a kernel with no listener stops the telling.
+    await boot({ plugins: [tracing] })
+    await request('/nobody-listens', async () => {}, false)
+    expect(second.heard).toHaveLength(1)
+  })
+
+  it('is registered in setup(), not later', async () => {
+    let api: PluginContext['traces'] | undefined
+    await boot({
+      plugins: [
+        plugin('late', {
+          setup(cms: PluginContext) {
+            api = cms.traces
+          },
+        }),
+      ],
+    })
+    expect(() => api!.onRequest(() => {})).toThrow(/after boot/)
   })
 })
 

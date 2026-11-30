@@ -17,7 +17,7 @@ import type {
   Span,
   SpanProcessor,
 } from '@opentelemetry/sdk-trace'
-import type { RequestTrace, TraceSpan, TraceSpanKind } from '@otwdesign/sdk'
+import type { RequestSummary, RequestTrace, TraceSpan, TraceSpanKind } from '@otwdesign/sdk'
 
 // Asked for when a span starts, not when this module loads: a tracer taken before the site's
 // instrumentation registers its provider, from another copy of the API, would never record.
@@ -124,6 +124,9 @@ interface Recorded {
   /** Set when the request's root span ends. */
   ended?: { memory: RequestTrace['memory'] }
   keptAt?: number
+  /** Counted as its queries end, while someone listens for summaries. */
+  queries: number
+  queryTime: number
 }
 
 const toMs = ([seconds, nanos]: HrTime) => seconds * 1e3 + nanos / 1e6
@@ -195,6 +198,34 @@ function attribute(span: Span | ReadableSpan, ...keys: string[]): string | numbe
   return null
 }
 
+/** A request's method: an HTTP server span has one; a root that isn't a request has none. */
+const methodOf = (root: Span | ReadableSpan) =>
+  attribute(root, 'http.method', 'http.request.method')
+
+/** A request's path without its query string, which a log shouldn't hold. */
+function pathOnly(target: string | number | null): string | null {
+  if (typeof target !== 'string') return null
+  const end = target.search(/[?#]/)
+  return end < 0 ? target : target.slice(0, end)
+}
+
+function buildSummary(id: string, root: ReadableSpan, recorded: Recorded): RequestSummary | null {
+  const method = methodOf(root)
+  // Roots that aren't requests (a kernel booting outside one, a job) have no summary.
+  if (typeof method !== 'string') return null
+  const status = attribute(root, 'http.status_code', 'http.response.status_code')
+  return {
+    id,
+    method,
+    path: pathOnly(attribute(root, 'http.target', 'url.path')),
+    status: typeof status === 'number' ? status : status ? Number(status) : null,
+    startedAt: toMs(root.startTime),
+    duration: toMs(root.duration),
+    queries: { count: recorded.queries, time: recorded.queryTime },
+    heapUsed: process.memoryUsage().heapUsed,
+  }
+}
+
 function buildTrace(id: string, recorded: Recorded): RequestTrace {
   const { root } = recorded
   const start = toMs(root.startTime)
@@ -233,7 +264,7 @@ function buildTrace(id: string, recorded: Recorded): RequestTrace {
         ...(error ? { error } : {}),
       }
     })
-  const method = attribute(root, 'http.method', 'http.request.method')
+  const method = methodOf(root)
   const status = attribute(root, 'http.status_code', 'http.response.status_code')
   return {
     id,
@@ -259,6 +290,7 @@ export class TraceCollector implements SpanProcessor {
   #installed?: Promise<void>
   readonly #recording = new Map<string, Recorded>()
   readonly #kept = new Map<string, Recorded>()
+  #listeners: readonly ((request: RequestSummary) => void)[] = []
 
   /**
    * Records a request only while tracing is enabled; spans inside it follow their request, as
@@ -298,6 +330,15 @@ export class TraceCollector implements SpanProcessor {
     if (recorded) recorded.kept = true
   }
 
+  /**
+   * Who is told when each recorded request ends, with its summary. Set whole, by the kernel
+   * once its plugins have set up, so a kernel made again doesn't leave the last one's listeners.
+   * With none, a request ending costs what it did.
+   */
+  setListeners(listeners: readonly ((request: RequestSummary) => void)[]): void {
+    this.#listeners = listeners
+  }
+
   get(id: string): RequestTrace | undefined {
     this.#expire()
     const recorded = this.#kept.get(id) ?? this.#recording.get(id)
@@ -318,7 +359,14 @@ export class TraceCollector implements SpanProcessor {
       const oldest = this.#recording.keys().next().value
       if (oldest !== undefined) this.#recording.delete(oldest)
     }
-    this.#recording.set(traceId, { root: span, spans: [], dropped: 0, kept: false })
+    this.#recording.set(traceId, {
+      root: span,
+      spans: [],
+      dropped: 0,
+      kept: false,
+      queries: 0,
+      queryTime: 0,
+    })
   }
 
   onEnd(span: ReadableSpan): void {
@@ -327,10 +375,20 @@ export class TraceCollector implements SpanProcessor {
     if (!recorded) return
     if (recorded.spans.length < MAX_SPANS) recorded.spans.push(span)
     else recorded.dropped++
-    if (spanId !== recorded.root.spanContext().spanId) return
+    if (spanId !== recorded.root.spanContext().spanId) {
+      if (this.#listeners.length > 0 && span.attributes['otw.kind'] === 'query') {
+        recorded.queries++
+        recorded.queryTime += toMs(span.duration)
+      }
+      return
+    }
 
     this.#recording.delete(traceId)
     recorded.root = span
+    if (this.#listeners.length > 0) {
+      const summary = buildSummary(traceId, span, recorded)
+      if (summary) for (const listener of this.#listeners) listener(summary)
+    }
     if (!recorded.kept) return
     const { heapUsed, rss } = process.memoryUsage()
     recorded.ended = { memory: { heapUsed, rss } }
