@@ -1,5 +1,14 @@
 # @otwdesign/next
 
+## 1.12.0
+
+### Patch Changes
+
+- Updated dependencies
+  - @otwdesign/sdk@1.12.0
+  - @otwdesign/core@1.12.0
+  - @otwdesign/admin-ui@1.12.0
+
 ## 1.11.0
 
 ### Minor Changes

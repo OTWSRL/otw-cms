@@ -1,5 +1,28 @@
 # @otwdesign/core
 
+## 1.12.0
+
+### Minor Changes
+
+- `cms.traces.onRequest()`: a plugin can be told when each recorded request ends, with a summary of
+  it, to log every request.
+
+  Until now a plugin saw only the requests it kept, the ones someone who may inspect them made, and
+  those stay in the server's memory for ten minutes. A plugin that keeps a log of every request needs
+  the others too. The summary (`RequestSummary`) is one line: the trace id, method, path, status,
+  when it started, how long it took, how many queries it ran and how long they took, and the heap.
+  It has no spans, so making it costs about a microsecond a request; with no listener, a request
+  ending costs what it did.
+
+  The path comes without its query string, which can hold a password-reset token or what someone
+  searched for. A listener registers in `setup()`, with `enable()`; what it throws is logged with
+  the plugin's name and doesn't reach the request or the other listeners.
+
+### Patch Changes
+
+- Updated dependencies
+  - @otwdesign/sdk@1.12.0
+
 ## 1.11.0
 
 ### Minor Changes
