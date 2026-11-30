@@ -84,6 +84,7 @@ import { registerCoreJobs } from './core-jobs'
 import { createJobService, cronHandler, JobStore, type JobService } from './jobs'
 import { createMailService, type MailService } from './mail'
 import { createWebhookService, EventStore, type WebhookService } from './webhooks'
+import { createSafeFetch } from './safe-fetch'
 import { accountActions } from './account-actions'
 import { createAccountPages, type AccountCookies, type AccountResolution } from './account-pages'
 import { createAccountService, signInUrl, type AccountService } from './accounts'
@@ -201,8 +202,19 @@ export interface KernelOptions {
    * the app can wake what runs its jobs (`kernel.jobs.runDue()`).
    */
   onJobQueued?: (dueAt: Date) => void
-  /** What sends webhook deliveries. Defaults to the global `fetch`; tests give their own. */
+  /**
+   * What sends webhook deliveries and plugins' guarded requests (`cms.http.safeFetch`), once
+   * their address has been checked. Defaults to a connection pinned to that address; tests give
+   * their own.
+   */
   fetch?: typeof fetch
+  /** Every address a name leads to, for that check. Defaults to the system's resolver. */
+  lookup?: (host: string) => Promise<readonly string[]>
+  /**
+   * Lets webhooks and guarded requests reach this machine and private networks: development and
+   * intranets. `CMS_ALLOW_PRIVATE_ADDRESSES=1` sets it for a deploy.
+   */
+  allowPrivateAddresses?: boolean
   /**
    * This server's cached values (`createMemoryCache()`), for the app to share between its
    * kernels, so what one deletes is gone for the others. Without it, the kernel has its own.
@@ -341,6 +353,11 @@ export interface Kernel {
     ...args: CapabilityArgs<C>
   ): boolean
   roles(): RoleInfo[]
+  /**
+   * The roles `user` may give: to `target`, or to a new user without one. None for themselves,
+   * for someone whose role allows more than theirs, or without `core.manage_users`.
+   */
+  rolesToGive(user: User, target?: User): RoleInfo[]
   capabilities(): CapabilityInfo[]
   plugins(): PluginStatus[]
   /** A settings page by qualified name, such as `core.general`, for this user. */
@@ -565,6 +582,7 @@ async function boot(
   const requiredCapabilities: { what: string; capability: string }[] = []
   const auth = createAuthService(db, {
     roleExists: (role) => stores.capabilities.hasRole(role),
+    roleCovers: (by, role) => stores.capabilities.covers(by, role),
     hashCost: options.passwordHashing,
   })
   let signInStep: { pluginId: string; step: SignInStep } | null = null
@@ -929,12 +947,27 @@ async function boot(
 
   registerCoreContent({ register: registerContentType, taxonomy: registerTaxonomy })
   const eventStore = new EventStore(assertOpen)
+  const testFetch = options.fetch
+  const safeFetch = createSafeFetch({
+    allowPrivate: options.allowPrivateAddresses,
+    lookup: options.lookup,
+    transport: testFetch
+      ? (url, _addresses, init) =>
+          testFetch(url, {
+            method: init.method,
+            headers: init.headers,
+            body: init.body as BodyInit | undefined,
+            signal: init.signal,
+            redirect: 'manual',
+          })
+      : undefined,
+  })
   const webhooks = createWebhookService({
     db,
     logger,
     store: eventStore,
     jobs,
-    fetch: options.fetch,
+    safeFetch,
     userAgent: `cms-webhooks/${coreVersion}`,
     subscriptions: prepared.webhookTopics,
     changed: () => changed(),
@@ -969,6 +1002,8 @@ async function boot(
     jobs,
     webhooks,
     canUseAdmin: (user) => stores.capabilities.can(user, 'core.access_admin'),
+    can: (user, capability, ...args) => stores.capabilities.can(user, capability, ...args),
+    roleExists: (role) => stores.capabilities.hasRole(role),
     canManagePlugins: (user) => stores.capabilities.can(user, 'core.manage_plugins'),
     async activate(id) {
       if (options.active) throw new ActionError(PINNED)
@@ -1114,7 +1149,7 @@ async function boot(
     auth,
     accounts,
     users,
-    can: (user, capability) => stores.capabilities.can(user, capability),
+    can: (user, capability, ...args) => stores.capabilities.can(user, capability, ...args),
   })
   for (const action of userForms) registerAction(CORE, action)
   // user-edit.php; the router sends someone editing themselves to their Profile.
@@ -1491,6 +1526,7 @@ async function boot(
           contentScreens.bulkAction(plugin.id, types, action)
         },
       },
+      http: { safeFetch: (input, init) => safeFetch(input, init) },
       traces: {
         enable: () => {
           tracingRequested = true
@@ -1920,6 +1956,10 @@ function buildKernel(input: {
     serveUpload: (request, key) => serveUpload(input.mediaStorage(), key, request),
     can: (user, capability, ...args) => capabilities.can(user, capability, ...args),
     roles: () => capabilities.roles(),
+    rolesToGive: (user, target) =>
+      capabilities
+        .roles()
+        .filter((role) => capabilities.can(user, 'core.promote_user', target ?? null, role.id)),
     capabilities: () => capabilities.capabilities(),
 
     plugins: () =>
@@ -1961,7 +2001,10 @@ function buildKernel(input: {
           return { kind: 'forbidden' }
         }
         const target = await input.users.get(match.params.id ?? '')
-        return target ? { kind: 'user-edit', target } : { kind: 'not-found' }
+        if (!target) return { kind: 'not-found' }
+        // Someone above the viewer isn't theirs to open, let alone change.
+        if (!capabilities.can(user, 'core.edit_user', target)) return { kind: 'forbidden' }
+        return { kind: 'user-edit', target }
       }
       const { pluginId, page } = entry
       if (

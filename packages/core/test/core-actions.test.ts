@@ -199,7 +199,7 @@ describe('users', () => {
     )
     expect(redirectOf(kernel, demoteSelf).flash).toEqual({
       kind: 'error',
-      message: 'The site needs at least one administrator.',
+      message: 'You can’t change your own role.',
     })
   })
 

@@ -79,6 +79,8 @@ export function bootKernel(options: Partial<KernelOptions> & Pick<KernelOptions,
     strict: true,
     passwordHashing: 'fast',
     uploads: { dir: tempDir() },
+    // No test asks the real resolver: every name leads somewhere public unless the test says.
+    lookup: async () => ['93.184.216.34'],
     ...options,
   })
 }

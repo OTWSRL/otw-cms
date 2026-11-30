@@ -105,6 +105,9 @@ export async function createTestKernel(
     const kernel = await createKernel({
       strict: true,
       passwordHashing: 'fast',
+      // No test asks the real resolver: every name leads somewhere public unless the test says
+      // where (`lookup`), so webhooks and `cms.http.safeFetch` work with a test's `fetch`.
+      lookup: async () => ['93.184.216.34'],
       ...kernelOptions,
       db,
       logger,

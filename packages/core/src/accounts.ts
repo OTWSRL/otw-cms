@@ -340,11 +340,15 @@ export function createAccountService(options: AccountServiceOptions): AccountSer
         throw error
       }
       if (!updated) throw new AuthError('not_found', 'That user no longer exists.')
-      await send(user.email, 'Your email address was changed', [
-        `The email address of your account at ${options.siteTitle() || 'this site'} is now ${email}.`,
-        '',
-        'If you didn’t ask for this, contact the site’s administrator.',
-      ])
+      // Told once the change is kept: inside someone's transaction that's after it commits, so a
+      // rolled-back change sends nothing and no transaction waits on a mail server.
+      await db.afterCommit(async () => {
+        await send(user.email, 'Your email address was changed', [
+          `The email address of your account at ${options.siteTitle() || 'this site'} is now ${email}.`,
+          '',
+          'If you didn’t ask for this, contact the site’s administrator.',
+        ])
+      })
       return updated
     },
 

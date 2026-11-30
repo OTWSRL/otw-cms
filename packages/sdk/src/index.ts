@@ -272,6 +272,18 @@ export interface MetaCapabilities {
   'core.edit_media': [MediaItem]
   /** Delete a file: one's own with `core.delete_posts`, others' with `core.delete_others_posts`. */
   'core.delete_media': [MediaItem]
+  /**
+   * Change another user: their name, address and fields, a reset link, ending their sessions.
+   * Needs `core.manage_users`, and a role that allows everything theirs does, so managing users
+   * is never a way up. Extend it to narrow whom a role looks after; check it wherever a plugin
+   * changes a user for someone else.
+   */
+  'core.edit_user': [target: User]
+  /**
+   * Give `role` to `target`, or to a new user when `target` is null. Needs `core.edit_user` for
+   * the target and a role that allows everything `role` does. Nobody changes their own role.
+   */
+  'core.promote_user': [target: User | null, role: string]
 }
 
 /**

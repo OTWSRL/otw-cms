@@ -32,6 +32,7 @@ export {
   type StoredWebhook,
   type WebhookService,
 } from './webhooks'
+export { createSafeFetch, isPublicAddress, PrivateAddressError } from './safe-fetch'
 export type { WebhookStatus } from './core-schema'
 export { ACCOUNT_PATH, signInUrl, type AccountService } from './accounts'
 export type { UsersService } from './users'

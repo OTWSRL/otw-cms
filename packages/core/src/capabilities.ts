@@ -159,6 +159,22 @@ export class CapabilityStore {
     return this.#roles.has(id)
   }
 
+  /**
+   * Whether everything `role` allows, `by` allows too: the ceiling on whom a user may manage and
+   * which roles they may give, so managing users is never a way up. Administrators cover every
+   * role and only they cover theirs. A role no active plugin defines covers nothing and is covered
+   * by administrators alone: what it allows isn't known until its plugin is back.
+   */
+  covers(by: string, role: string): boolean {
+    if (by === ADMINISTRATOR) return true
+    if (role === ADMINISTRATOR) return false
+    const mine = this.#roles.get(by)?.capabilities
+    const theirs = this.#roles.get(role)?.capabilities
+    if (!mine || !theirs) return false
+    for (const capability of theirs) if (!mine.has(capability)) return false
+    return true
+  }
+
   isDefined(capability: string): boolean {
     return this.#capabilities.has(capability) || this.#meta.has(capability)
   }

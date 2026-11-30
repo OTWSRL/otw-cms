@@ -205,6 +205,28 @@ export function registerCoreCapabilities(capabilities: CapabilityStore): void {
     label: 'Media: delete',
     map: mediaChange('core.delete_posts', 'core.delete_others_posts'),
   })
+  // The ceiling on managing users. The auth service holds the same one for whoever calls it;
+  // these are how screens ask, and what a plugin extends to narrow it further.
+  const isUser = (value: unknown): value is User =>
+    typeof value === 'object' && value !== null && typeof (value as User).role === 'string'
+  capabilities.metaCapability(CORE, 'core.edit_user', {
+    label: 'Users: change another user',
+    map: (user, ...args) => {
+      const target = args[0]
+      if (!isUser(target) || !capabilities.covers(user.role, target.role)) return false
+      return ['core.manage_users']
+    },
+  })
+  capabilities.metaCapability(CORE, 'core.promote_user', {
+    label: 'Users: give a role',
+    map: (user, ...args) => {
+      const [target, role] = args
+      if (typeof role !== 'string' || !capabilities.covers(user.role, role)) return false
+      if (target === null) return ['core.manage_users']
+      if (!isUser(target) || target.id === user.id) return false
+      return capabilities.can(user, 'core.edit_user', target) ? ['core.manage_users'] : false
+    },
+  })
 }
 
 /** WordPress's posts and pages. Authors and contributors write posts; pages are editors'. */
@@ -321,6 +343,9 @@ export interface CoreActionDependencies {
   auth: AuthService
   /** Whether the user may use the admin; others sign in to their account on the site instead. */
   canUseAdmin(user: User): boolean
+  /** A capability check, meta capabilities and their arguments included. */
+  can(user: User, capability: string, ...args: unknown[]): boolean
+  roleExists(role: string): boolean
   /** Whether the user may activate, deactivate and delete the data of plugins. */
   canManagePlugins(user: User): boolean
   /** Each returns the notice to show. */
@@ -489,12 +514,17 @@ export function coreActions(deps: CoreActionDependencies): InternalAction[] {
     {
       name: 'create-user',
       capability: 'core.manage_users',
-      async handler({ form }) {
+      async handler({ form, user: by }) {
+        const role = field(form, 'role')
+        // A plugin's narrowing is asked first; the service holds the ceiling whatever it says.
+        if (deps.roleExists(role) && !deps.can(by!, 'core.promote_user', null, role)) {
+          throw new ActionError('You can’t give a role that allows more than your own.')
+        }
         const user = await asActionError(() =>
-          auth.createUser({
+          auth.acting(by!).createUser({
             email: field(form, 'email'),
             name: field(form, 'name'),
-            role: field(form, 'role'),
+            role,
             password: field(form, 'password'),
           }),
         )
@@ -566,11 +596,22 @@ export function coreActions(deps: CoreActionDependencies): InternalAction[] {
     {
       name: 'set-role',
       capability: 'core.manage_users',
-      async handler({ form }) {
+      async handler({ form, user: by }) {
         const ids = form.getAll('users').filter((value) => typeof value === 'string')
+        const role = field(form, 'role')
         if (ids.length === 0) throw new ActionError('Select the users to change.')
-        if (!field(form, 'role')) throw new ActionError('Choose the role to change them to.')
-        const updated = await asActionError(() => auth.setRoles(ids, field(form, 'role')))
+        if (!role) throw new ActionError('Choose the role to change them to.')
+        // A plugin's narrowing is asked first; the service holds the ceiling whatever it says.
+        if (deps.roleExists(role)) {
+          for (const target of await auth.getUsers(ids)) {
+            if (target.id !== by!.id && !deps.can(by!, 'core.promote_user', target, role)) {
+              throw new ActionError(
+                `You can’t change ${target.email}: that needs a role that allows more than yours.`,
+              )
+            }
+          }
+        }
+        const updated = await asActionError(() => auth.acting(by!).setRoles(ids, role))
         return {
           notice:
             updated.length === 1

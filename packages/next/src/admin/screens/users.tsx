@@ -14,6 +14,8 @@ const PER_PAGE = 20
 export async function UsersScreen({ kernel, user: me, searchParams: params }: ScreenContext) {
   const roles = kernel.roles()
   const roleLabel = new Map(roles.map((role) => [role.id, role.label]))
+  // "Change role to…" offers only the roles this user may give.
+  const givable = kernel.rolesToGive(me)
   const filter = roles.find((role) => role.id === firstParam(params.role))?.id
   const search = (firstParam(params.s) ?? '').trim().slice(0, 100)
   const requested = Number(firstParam(params.paged) ?? 1)
@@ -84,7 +86,7 @@ export async function UsersScreen({ kernel, user: me, searchParams: params }: Sc
             <option value="" disabled>
               Change role to…
             </option>
-            {roles.map((role) => (
+            {givable.map((role) => (
               <option key={role.id} value={role.id}>
                 {role.label}
               </option>
@@ -108,13 +110,18 @@ export async function UsersScreen({ kernel, user: me, searchParams: params }: Sc
                     <AdminIcon icon="users" />
                   </span>
                   <strong>
-                    <a
-                      className="row-title"
-                      href={user.id === me.id ? '/admin/profile' : `/admin/users/${user.id}`}
-                      aria-label={`Edit ${user.email}`}
-                    >
-                      {user.email}
-                    </a>
+                    {user.id === me.id || kernel.can(me, 'core.edit_user', user) ? (
+                      <a
+                        className="row-title"
+                        href={user.id === me.id ? '/admin/profile' : `/admin/users/${user.id}`}
+                        aria-label={`Edit ${user.email}`}
+                      >
+                        {user.email}
+                      </a>
+                    ) : (
+                      // Someone whose role allows more than the viewer's: listed, not theirs to open.
+                      user.email
+                    )}
                   </strong>
                   {user.id === me.id && <span className="description"> (you)</span>}
                 </span>

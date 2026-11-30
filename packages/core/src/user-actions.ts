@@ -1,4 +1,4 @@
-import type { CapabilityName, User } from '@otwdesign/sdk'
+import type { CapabilityName, MetaCapabilityName, User } from '@otwdesign/sdk'
 import { ActionError, ContentError, ForbiddenError } from '@otwdesign/sdk'
 import type { InternalAction } from './admin'
 import { metaChanges } from './account-actions'
@@ -28,7 +28,8 @@ export interface UserActionDependencies {
   auth: AuthService
   accounts: AccountService
   users: UsersService
-  can(user: User, capability: CapabilityName): boolean
+  /** A capability check, meta capabilities and their arguments included. */
+  can(user: User, capability: CapabilityName | MetaCapabilityName, ...args: unknown[]): boolean
 }
 
 /**
@@ -49,10 +50,17 @@ export function userActions(deps: UserActionDependencies): InternalAction[] {
     return fields
   }
 
-  const target = async (form: FormData) => {
-    const user = await users.get(field(form, 'user'))
-    if (!user) throw new ActionError('That user no longer exists.')
-    return user
+  /**
+   * Runs `change` on the user the form names, for `by`. `core.edit_user` is asked first, with
+   * whatever a plugin narrowed it to, and refuses as any missing capability does: the screen
+   * that posts here doesn't open for them either. The auth service then holds the ceiling on the
+   * roles both have at that moment, with their rows locked.
+   */
+  const changing = async <T>(form: FormData, by: User, change: (subject: User) => Promise<T>) => {
+    const shown = await users.get(field(form, 'user'))
+    if (!shown) throw new ActionError('That user no longer exists.')
+    if (!can(by, 'core.edit_user', shown)) throw new ForbiddenError()
+    return asActionError(() => auth.acting(by).change(shown.id, change))
   }
 
   return [
@@ -82,14 +90,24 @@ export function userActions(deps: UserActionDependencies): InternalAction[] {
       name: 'user-save',
       capability: 'core.manage_users',
       async handler({ form, user }) {
-        const subject = await target(form)
-        const role = field(form, 'role') || subject.role
-        const fields = shownFields(form, role, user!)
-        await asActionError(async () => {
+        const by = user!
+        // One transaction: the name, address, role and fields are saved together or not at all,
+        // and the note to the old address goes out once they are.
+        const subject = await changing(form, by, async (subject) => {
+          const role = field(form, 'role') || subject.role
+          const fields = shownFields(form, role, by)
+          if (role !== subject.role && !can(by, 'core.promote_user', subject, role)) {
+            throw new ActionError(
+              subject.id === by.id
+                ? 'You can’t change your own role.'
+                : 'You can’t give a role that allows more than your own.',
+            )
+          }
           await accounts.changeName(subject, field(form, 'name'))
           await accounts.setEmail(subject, field(form, 'email'))
-          if (role !== subject.role) await auth.setRole(subject.id, role)
+          if (role !== subject.role) await auth.acting(by).setRoles([subject.id], role)
           if (fields.length > 0) await users.updateMeta(subject.id, metaChanges(fields, form))
+          return subject
         })
         return { redirect: `/admin/users/${subject.id}`, notice: 'User updated.' }
       },
@@ -98,8 +116,10 @@ export function userActions(deps: UserActionDependencies): InternalAction[] {
       // user-edit.php's "Send Reset Link".
       name: 'user-send-reset',
       capability: 'core.manage_users',
-      async handler({ form, origin }) {
-        const subject = await target(form)
+      async handler({ form, origin, user }) {
+        // Checked, then sent outside the transaction: the link goes to the address the user has,
+        // whoever asked, so nothing is gained if their role moves in between.
+        const subject = await changing(form, user!, async (subject) => subject)
         await asActionError(() => accounts.requestPasswordReset(subject.email, origin))
         return {
           redirect: `/admin/users/${subject.id}`,
@@ -111,9 +131,11 @@ export function userActions(deps: UserActionDependencies): InternalAction[] {
       // user-edit.php's "Log Out Everywhere".
       name: 'user-sessions',
       capability: 'core.manage_users',
-      async handler({ form }) {
-        const subject = await target(form)
-        await auth.signOutEverywhere(subject.id)
+      async handler({ form, user }) {
+        const subject = await changing(form, user!, async (subject) => {
+          await auth.signOutEverywhere(subject.id)
+          return subject
+        })
         return {
           redirect: `/admin/users/${subject.id}`,
           notice: `${subject.name || subject.email} is now logged out everywhere.`,

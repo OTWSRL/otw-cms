@@ -466,3 +466,80 @@ describe('Settings › Webhooks’ forms', () => {
     expect(await kernel.webhooks.list()).toEqual([])
   })
 })
+
+describe('an address on a private network', () => {
+  it('is refused when a webhook is saved, in every spelling', async () => {
+    const { boot } = shop()
+    const kernel = await boot({
+      lookup: async (host) => (host === 'inside.example.com' ? ['10.0.0.5'] : ['93.184.216.34']),
+    })
+    for (const url of [
+      'http://127.0.0.1/hooks',
+      'http://127.0.0.1:5432/',
+      'http://169.254.169.254/latest/meta-data/',
+      'http://[::1]/hooks',
+      'http://[::ffff:10.0.0.5]/hooks',
+      'http://2130706433/hooks',
+      'https://inside.example.com/hooks',
+    ]) {
+      await expect(kernel.webhooks.create(endpoint({ url })), url).rejects.toThrow(
+        'private network',
+      )
+    }
+    expect(await kernel.webhooks.list()).toEqual([])
+    // Changing a saved webhook's address is held to the same.
+    const hook = await kernel.webhooks.create(endpoint())
+    await expect(
+      kernel.webhooks.update(hook.id, endpoint({ url: 'http://10.0.0.5/hooks' })),
+    ).rejects.toThrow('private network')
+  })
+
+  it('is refused at delivery too: a name that was public when saved may not be now', async () => {
+    const { boot, cms, sent } = shop()
+    let leadsTo = '93.184.216.34'
+    const kernel = await boot({ lookup: async () => [leadsTo] })
+    await kernel.webhooks.create(endpoint())
+    leadsTo = '169.254.169.254'
+    await cms().events.emit('shop.order.paid', { order: 'A-1', total: 40 })
+    await kernel.jobs.runDue()
+    expect(sent).toEqual([])
+    expect((await kernel.webhooks.list())[0]).toMatchObject({
+      lastResult: 'Refused: the address is on a private network',
+      failures: 1,
+    })
+    // Trying again wouldn't change where the name leads: the delivery isn't retried.
+    expect((await deliveries(kernel))[0]).toMatchObject({ status: 'done', attempts: 1 })
+  })
+
+  it('saves a webhook whose name can’t be looked up yet; delivery is where it must hold', async () => {
+    const { boot } = shop()
+    const kernel = await boot({
+      lookup: async () => {
+        throw new Error('getaddrinfo ENOTFOUND')
+      },
+    })
+    await expect(kernel.webhooks.create(endpoint())).resolves.toMatchObject({ status: 'active' })
+  })
+
+  it('is reached where the deploy allows it: development, an intranet', async () => {
+    const { boot, cms, sent } = shop()
+    const kernel = await boot({ allowPrivateAddresses: true })
+    await kernel.webhooks.create(endpoint({ url: 'http://127.0.0.1:9000/hooks' }))
+    await cms().events.emit('shop.order.paid', { order: 'A-1', total: 40 })
+    await kernel.jobs.runDue()
+    expect(sent.map((request) => request.url)).toEqual(['http://127.0.0.1:9000/hooks'])
+  })
+
+  it('is refused to a plugin’s guarded fetch as well', async () => {
+    const { boot, cms, sent } = shop()
+    await boot()
+    await expect(cms().http.safeFetch('http://169.254.169.254/')).rejects.toThrow('private network')
+    await expect(cms().http.safeFetch('http://[fd00::1]/')).rejects.toThrow('private network')
+    const response = await cms().http.safeFetch('https://api.example.com/rates', {
+      method: 'POST',
+      body: '{}',
+    })
+    expect(response.status).toBe(200)
+    expect(sent.at(-1)).toMatchObject({ url: 'https://api.example.com/rates', redirect: 'manual' })
+  })
+})

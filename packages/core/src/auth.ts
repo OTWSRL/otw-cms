@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
-import type { User } from '@otwdesign/sdk'
+import type { Database, User } from '@otwdesign/sdk'
 import { and, asc, count, eq, gt, ilike, inArray, lt, or, sql, type SQL } from 'drizzle-orm'
 import { ADMINISTRATOR } from './capabilities'
 import { loginFailures, sessions, signIns, users } from './core-schema'
@@ -29,6 +29,8 @@ export type AuthErrorCode =
   | 'already_set_up'
   | 'invalid_token'
   | 'closed'
+  | 'forbidden'
+  | 'own_role'
 
 /** Messages are written for the person filling in the form. */
 export class AuthError extends Error {
@@ -85,6 +87,32 @@ export interface AuthService {
   createSession(userId: string): Promise<string>
   userForSession(token: string | null | undefined): Promise<User | null>
   signOut(token: string | null | undefined): Promise<void>
+  /**
+   * The same changes made by a person, held to what their role covers: every screen, action and
+   * route that changes users for someone goes through this. The functions above are the system's
+   * own (first-run setup, a command, a plugin that has decided for itself) and have no ceiling.
+   */
+  acting(by: User): ActingAuth
+}
+
+/**
+ * What one user may do to others. Each call goes by the role the user has in the database at
+ * that moment, not the one their page was rendered with, and refuses with `forbidden`.
+ */
+export interface ActingAuth {
+  /** A new user with a role this one's covers. */
+  createUser(input: NewUser): Promise<User>
+  /**
+   * All or none. Refuses a role this user's doesn't cover, any user whose role it doesn't cover,
+   * and their own (`own_role`): nobody changes their own role.
+   */
+  setRoles(userIds: readonly string[], role: string): Promise<User[]>
+  /**
+   * Runs `change` on a user whose role this one's covers, in a transaction that holds both
+   * users' rows, so neither role moves until it's done. Keep it to the database: what can't be
+   * undone waits for the commit.
+   */
+  change<T>(userId: string, change: (subject: User) => Promise<T>): Promise<T>
 }
 
 export interface UserQuery {
@@ -104,6 +132,8 @@ function likeTerm(term: string): string {
 
 export interface AuthServiceOptions {
   roleExists(role: string): boolean
+  /** Whether everything `role` allows, the role `by` allows too. See `CapabilityStore.covers`. */
+  roleCovers(by: string, role: string): boolean
   hashCost?: HashCost
   now?: () => Date
 }
@@ -211,7 +241,99 @@ export function createAuthService(db: DatabaseContext, options: AuthServiceOptio
     return row?.total ?? 0
   }
 
+  const FORBIDDEN_ROLE = 'You can’t give a role that allows more than your own.'
+  const FORBIDDEN_USER = 'You can’t change a user whose role allows more than your own.'
+
+  /**
+   * Locks these users' rows, in id order so two changes can't wait on each other, and returns
+   * them as they are now. Their roles can't move until the transaction ends.
+   */
+  const lockUsers = async (tx: Database, ids: readonly string[]) =>
+    tx
+      .select(userColumns)
+      .from(users)
+      .where(inArray(users.id, [...ids]))
+      .orderBy(asc(users.id))
+      .for('update')
+
+  /** All or none; `by` is the person changing them, or null for the system. */
+  const changeRoles = (userIds: readonly string[], role: string, by: User | null) => {
+    const ids = [...new Set(userIds)]
+    if (!options.roleExists(role)) {
+      return Promise.reject(new AuthError('unknown_role', `There is no "${role}" role.`))
+    }
+    if (ids.length === 0 || !ids.every((id) => UUID.test(id))) {
+      return Promise.reject(new AuthError('not_found', 'That user no longer exists.'))
+    }
+    return db.transaction(async (tx) => {
+      // Locking every administrator serialises concurrent demotions of different admins. One
+      // statement locks them, the users changed and the one changing them, in id order.
+      const wanted = by && UUID.test(by.id) ? [...ids, by.id] : ids
+      const locked = await tx
+        .select(userColumns)
+        .from(users)
+        .where(or(eq(users.role, ADMINISTRATOR), inArray(users.id, wanted)))
+        .orderBy(asc(users.id))
+        .for('update')
+      const admins = locked.filter((user) => user.role === ADMINISTRATOR)
+      const targets = locked.filter((user) => ids.includes(user.id))
+      if (targets.length !== ids.length) {
+        throw new AuthError('not_found', 'That user no longer exists.')
+      }
+      if (by) {
+        const actor = locked.find((user) => user.id === by.id)
+        if (!actor) throw new AuthError('forbidden', FORBIDDEN_USER)
+        if (targets.some((user) => user.id === actor.id)) {
+          throw new AuthError('own_role', 'You can’t change your own role.')
+        }
+        if (!options.roleCovers(actor.role, role)) throw new AuthError('forbidden', FORBIDDEN_ROLE)
+        if (!targets.every((user) => options.roleCovers(actor.role, user.role))) {
+          throw new AuthError('forbidden', FORBIDDEN_USER)
+        }
+      }
+      const demoted =
+        role === ADMINISTRATOR ? 0 : targets.filter((user) => user.role === ADMINISTRATOR).length
+      if (demoted > 0 && admins.length - demoted < 1) {
+        throw new AuthError('last_administrator', 'The site needs at least one administrator.')
+      }
+      return tx.update(users).set({ role }).where(inArray(users.id, ids)).returning(userColumns)
+    })
+  }
+
+  const acting = (by: User): ActingAuth => ({
+    async createUser(input) {
+      const values = await validated(input)
+      return db.transaction(async (tx) => {
+        const [actor] = await lockUsers(tx, UUID.test(by.id) ? [by.id] : [])
+        if (!actor || !options.roleCovers(actor.role, values.role)) {
+          throw new AuthError('forbidden', FORBIDDEN_ROLE)
+        }
+        return insertUser(values)
+      })
+    },
+
+    setRoles: (userIds, role) => changeRoles(userIds, role, by),
+
+    change(userId, change) {
+      if (!UUID.test(userId) || !UUID.test(by.id)) {
+        return Promise.reject(new AuthError('not_found', 'That user no longer exists.'))
+      }
+      return db.transaction(async (tx) => {
+        const locked = await lockUsers(tx, [userId, by.id])
+        const subject = locked.find((user) => user.id === userId)
+        if (!subject) throw new AuthError('not_found', 'That user no longer exists.')
+        const actor = locked.find((user) => user.id === by.id)
+        if (!actor || !options.roleCovers(actor.role, subject.role)) {
+          throw new AuthError('forbidden', FORBIDDEN_USER)
+        }
+        return change(subject)
+      })
+    },
+  })
+
   const service: AuthService = {
+    acting,
+
     async createUser(input) {
       return insertUser(await validated(input))
     },
@@ -288,37 +410,7 @@ export function createAuthService(db: DatabaseContext, options: AuthServiceOptio
       return updated!
     },
 
-    setRoles(userIds, role) {
-      const ids = [...new Set(userIds)]
-      if (!options.roleExists(role)) {
-        return Promise.reject(new AuthError('unknown_role', `There is no "${role}" role.`))
-      }
-      if (ids.length === 0 || !ids.every((id) => UUID.test(id))) {
-        return Promise.reject(new AuthError('not_found', 'That user no longer exists.'))
-      }
-      return db.transaction(async (tx) => {
-        // Locking every administrator serialises concurrent demotions of different admins.
-        const admins = await tx
-          .select({ id: users.id })
-          .from(users)
-          .where(eq(users.role, ADMINISTRATOR))
-          .for('update')
-        const targets = await tx
-          .select(userColumns)
-          .from(users)
-          .where(inArray(users.id, ids))
-          .for('update')
-        if (targets.length !== ids.length) {
-          throw new AuthError('not_found', 'That user no longer exists.')
-        }
-        const demoted =
-          role === ADMINISTRATOR ? 0 : targets.filter((user) => user.role === ADMINISTRATOR).length
-        if (demoted > 0 && admins.length - demoted < 1) {
-          throw new AuthError('last_administrator', 'The site needs at least one administrator.')
-        }
-        return tx.update(users).set({ role }).where(inArray(users.id, ids)).returning(userColumns)
-      })
-    },
+    setRoles: (userIds, role) => changeRoles(userIds, role, null),
 
     async identify(rawEmail, password) {
       const row = await verified(rawEmail, password)

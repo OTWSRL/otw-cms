@@ -18,6 +18,7 @@ async function setup(roles = ['administrator', 'customer', 'editor']) {
   const clock = { now: new Date('2026-01-01T00:00:00Z') }
   const auth = createAuthService(db, {
     roleExists: (role) => roles.includes(role),
+    roleCovers: (by, role) => by === 'administrator' || by === role,
     hashCost: 'fast',
     now: () => clock.now,
   })

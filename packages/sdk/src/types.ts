@@ -2297,6 +2297,38 @@ export interface UninstallContext {
   readonly logger: Logger
 }
 
+/** What a guarded request may carry. No redirect is ever followed. */
+export interface SafeFetchInit {
+  /** Defaults to `GET`. */
+  method?: string
+  headers?: Record<string, string> | Headers
+  body?: string | Uint8Array
+  /** When to give up. Defaults to ten seconds. */
+  signal?: AbortSignal
+  /** How much of the answer may be read before its body fails. Defaults to 1 MB. */
+  maxBytes?: number
+}
+
+/** `fetch` for an address someone typed or sent. See `HttpApi.safeFetch`. */
+export type SafeFetch = (input: string | URL, init?: SafeFetchInit) => Promise<Response>
+
+/** `cms.http`: requests to addresses the site doesn't control. */
+export interface HttpApi {
+  /**
+   * `fetch` for an address a person typed or another system sent: a webhook's, a callback's, a
+   * feed's. It refuses anything that leads to this machine or a private network (loopback,
+   * private and link-local ranges, a cloud's metadata service, and IPv6 forms of them), checked
+   * on the address it connects to, so a name can't answer differently in between. It follows no
+   * redirect, speaks only http and https, takes no user name or password in the address, and
+   * stops reading an answer past `maxBytes`. Use it wherever an address comes from a setting, a
+   * form or a request; use the global `fetch` for addresses your own code wrote.
+   *
+   * A deploy that must reach its own network (development, an intranet) sets
+   * `CMS_ALLOW_PRIVATE_ADDRESSES=1`.
+   */
+  safeFetch: SafeFetch
+}
+
 /** What a plugin's `setup(cms)` receives: every API it registers with. */
 export interface PluginContext {
   readonly plugin: { readonly id: string; readonly version: string }
@@ -2316,6 +2348,7 @@ export interface PluginContext {
   readonly cache: CacheApi
   readonly users: UsersApi
   readonly traces: TracesApi
+  readonly http: HttpApi
   readonly logger: Logger
   /**
    * The current transaction when called inside `transaction()`, otherwise the root connection.

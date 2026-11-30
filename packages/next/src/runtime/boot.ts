@@ -37,6 +37,8 @@ export function bootSite(
     trustProxy,
     // Vercel is a proxy in front of every request, and writes the visitor's address itself.
     addressFromProxy: trustProxy || env.VERCEL === '1',
+    // Webhooks and guarded requests stay off this machine and private networks unless told.
+    allowPrivateAddresses: env.CMS_ALLOW_PRIVATE_ADDRESSES === '1',
     updates: updateServiceFromEnv(env),
     routes: site.routes,
     traces: traceCollector(),

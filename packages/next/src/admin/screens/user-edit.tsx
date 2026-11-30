@@ -27,6 +27,13 @@ export async function UserEditScreen({
   ])
   const fields = kernel.users.fields(target.role)
   const who = target.name || target.email
+  // The roles this user may give them, and the one they have, so saving the form as it opened
+  // changes nothing: a role whose plugin is inactive, or one a plugin doesn't let this user give.
+  const givable = kernel.rolesToGive(user, target)
+  const current = kernel.roles().find((role) => role.id === target.role)
+  const roles = givable.some((role) => role.id === target.role)
+    ? givable
+    : [{ id: target.role, label: current?.label ?? `${target.role} (inactive)` }, ...givable]
 
   return (
     <AdminScreen
@@ -42,7 +49,7 @@ export async function UserEditScreen({
         <FormTable>
           <FormField label="Role" htmlFor="user-role">
             <select id="user-role" name="role" defaultValue={target.role}>
-              {kernel.roles().map((role) => (
+              {roles.map((role) => (
                 <option key={role.id} value={role.id}>
                   {role.label}
                 </option>

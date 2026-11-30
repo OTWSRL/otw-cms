@@ -5,6 +5,7 @@ import { webhooks, type WebhookStatus } from './core-schema'
 import type { DatabaseContext } from './database'
 import type { JobService } from './jobs'
 import { saveWebhookTopics, type WebhookTopics } from './options'
+import { PrivateAddressError, type GuardedFetch } from './safe-fetch'
 
 /** The job that sends one event to one webhook. */
 export const DELIVER_JOB = 'core.deliver_webhook'
@@ -110,8 +111,8 @@ export interface WebhookServiceOptions {
   logger: Logger
   store: EventStore
   jobs: Pick<JobService, 'enqueue'>
-  /** Sends deliveries. Tests give their own. */
-  fetch?: typeof fetch
+  /** Sends deliveries, and refuses addresses that lead to a private network. */
+  safeFetch: GuardedFetch
   /** The `User-Agent` deliveries carry. */
   userAgent: string
   /** The active webhooks' ids by event, as the kernel read them at boot. */
@@ -149,7 +150,23 @@ function plainData(name: string, data: unknown): unknown {
 /** `cms.events` and Settings › Webhooks: who is told what happened, and the telling. */
 export function createWebhookService(options: WebhookServiceOptions): WebhookService {
   const { db, logger, store, jobs } = options
-  const send = options.fetch ?? fetch
+  const send = options.safeFetch
+
+  /**
+   * Says so in the form when the address leads to a private network. A name that can't be
+   * looked up now is saved: delivery checks again, on the address it connects to.
+   */
+  const reachable = async (url: string): Promise<void> => {
+    try {
+      await send.check(url)
+    } catch (error) {
+      if (error instanceof PrivateAddressError) {
+        throw new WebhookError(
+          'That address is on a private network, where webhooks aren’t sent. Use one on the internet.',
+        )
+      }
+    }
+  }
 
   // Every query here goes through `db.current`: an event is emitted inside the transaction of
   // what happened, and the embedded database has one connection, which that transaction holds.
@@ -273,9 +290,11 @@ export function createWebhookService(options: WebhookServiceOptions): WebhookSer
     get: find,
 
     async create(input) {
+      const fields = clean(input, null)
+      await reachable(fields.url)
       const [row] = await db.current
         .insert(webhooks)
-        .values({ ...clean(input, null), secret: newSecret() })
+        .values({ ...fields, secret: newSecret() })
         .returning()
       await afterChange()
       return row!
@@ -285,6 +304,7 @@ export function createWebhookService(options: WebhookServiceOptions): WebhookSer
       const previous = await find(id)
       if (!previous) throw new WebhookError('That webhook no longer exists.')
       const fields = clean(input, previous)
+      await reachable(fields.url)
       const [row] = await db.current
         .update(webhooks)
         .set({
@@ -342,11 +362,16 @@ export function createWebhookService(options: WebhookServiceOptions): WebhookSer
             'webhook-signature': signDelivery(hook.secret, args.event, sentAt, body),
           },
           body,
-          // A redirect could lead anywhere, the site's own network included: it isn't followed.
-          redirect: 'manual',
+          // A redirect could lead anywhere, the site's own network included: the guarded fetch
+          // follows none, and connects only to an address it has checked.
           signal: AbortSignal.any([run.signal, AbortSignal.timeout(TIMEOUT_MS)]),
         })
       } catch (error) {
+        if (error instanceof PrivateAddressError) {
+          // Where the name leads won't change by asking again: one failure, no further tries.
+          await record(hook, 'Refused: the address is on a private network', 'failed')
+          return
+        }
         const reason = error instanceof Error ? error.message : String(error)
         await record(hook, `No answer: ${reason}`, last ? 'failed' : 'retry')
         throw new Error(`${hook.url} gave no answer: ${reason}`, { cause: error })
