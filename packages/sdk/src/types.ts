@@ -1601,6 +1601,16 @@ export interface ContentMetaBoxProps {
   entry: Entry | null
   type: ContentType
   user: User
+  /**
+   * After a save that failed: what each box's `validate` found, by the name it gave (an input's
+   * name, usually), every box's together. Empty otherwise.
+   */
+  errors?: Readonly<Record<string, string>>
+  /**
+   * After a save that failed: the form as it was sent, so the box shows what the person typed
+   * rather than what is stored. `null` otherwise.
+   */
+  submitted?: FormData | null
 }
 
 /**
@@ -1621,8 +1631,20 @@ export interface ContentMetaBox {
   fields?: readonly EntryMetaKey[]
   component?: (props: ContentMetaBoxProps) => ReactNode | Promise<ReactNode>
   /**
+   * Checks the box's inputs before anything is saved: return what's wrong by name
+   * (`{ 'shop.price': 'Enter a price of 0 or more.' }`), or `null`. If any box finds something,
+   * nothing is written, and the screen comes back with what was typed and each box's `errors`.
+   * `entry` is `null` for one not saved yet.
+   */
+  validate?: (context: {
+    entry: Entry | null
+    form: FormData
+    user: User
+  }) => Record<string, string> | null | Promise<Record<string, string> | null>
+  /**
    * Saves the box's fields once the entry is written, in the same transaction, as `save_post`
-   * handlers read `$_POST`. Runs only when the user may edit the entry.
+   * handlers read `$_POST`: what it throws undoes the entry's save too. Runs only when the user
+   * may edit the entry.
    */
   save?: (context: { entry: Entry; form: FormData; user: User }) => void | Promise<void>
 }

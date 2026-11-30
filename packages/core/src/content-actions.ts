@@ -28,6 +28,32 @@ export interface ContentActionDependencies {
   transaction<T>(fn: () => Promise<T>): Promise<T>
   /** The site's locale, for the date in "Post scheduled for: …". */
   locale(): string | undefined
+  /** Keeps a form whose save failed, for the screen to show again; `null` if it couldn't. */
+  keepFailedSave(save: FailedSave): Promise<string | null>
+}
+
+/**
+ * A form whose save failed, kept for ten minutes so the edit screen comes back with what was
+ * typed instead of what is stored: whose it was, which entry, its text fields, and what the
+ * boxes' `validate` found.
+ */
+export interface FailedSave {
+  userId: string
+  type: string
+  /** The entry's id, or `null` for one not saved yet. */
+  entryId: string | null
+  fields: [name: string, value: string][]
+  errors: Record<string, string>
+}
+
+/** What the boxes' checks found: nothing was saved. */
+class InvalidEntry extends ActionError {
+  readonly errors: Record<string, string>
+
+  constructor(errors: Record<string, string>) {
+    super('Nothing was saved yet: see what needs fixing below.')
+    this.errors = errors
+  }
 }
 
 /** What the Publish box asks for: Save Draft (or Update), or Publish (or Submit for Review). */
@@ -225,73 +251,104 @@ export function contentActions(deps: ContentActionDependencies): InternalAction[
   const save: InternalAction = {
     name: 'save-entry',
     capability: 'core.access_admin',
-    handler: ({ form, user: signedIn }) => {
+    handler: async ({ form, user: signedIn }) => {
       const user = signedIn!
       const type = screenType(field(form, 'type'))
       const caps = type.capabilities
       const id = field(form, 'id')
-      return deps.transaction(async () => {
-        const previous = id ? await content.get(id) : null
-        if (id && previous?.type !== type.name) {
-          throw new ActionError(`That ${inSentence(type.labels.singular)} no longer exists.`)
-        }
-        if (previous) {
-          if (!can(user, caps.editEntry, previous)) throw new ForbiddenError()
-          if (previous.status === 'trash') {
-            throw new ActionError(
-              `This ${inSentence(type.labels.singular)} is in the Trash. Restore it to edit it.`,
-            )
-          }
-          if (field(form, 'updatedAt') !== previous.updatedAt.toISOString()) {
-            throw new ActionError(STALE_MESSAGE)
-          }
-        } else if (!can(user, caps.edit)) {
-          throw new ForbiddenError()
-        }
-
-        const changes = changesFrom(form, type)
-        changes.meta = metaChangesFrom(form, type, user)
-        const author = previous ? previous.authorId : user.id
-        changes.authorId = form.has('author') ? field(form, 'author') || null : author
-        if (changes.authorId !== author && !can(user, caps.editOthers)) throw new ForbiddenError()
-
-        let status = requestedStatus({
-          intent: field(form, 'intent') === 'publish' ? 'publish' : 'save',
-          status: field(form, 'status'),
-          visibility: field(form, 'visibility'),
-          previous,
+      try {
+        return await saving()
+      } catch (error) {
+        // A box's check found something: the screen comes back with what was typed and what
+        // each box found, since nothing was saved. Other refusals go back as they always did;
+        // for those the editor keeps the person's changes in the browser and offers them again,
+        // beside what is stored, which they need to see when someone else saved first.
+        if (!(error instanceof InvalidEntry)) throw error
+        const kept = await deps.keepFailedSave({
+          userId: user.id,
+          type: type.name,
+          entryId: id || null,
+          fields: [...form.entries()].flatMap(([name, value]) =>
+            typeof value === 'string' ? [[name, value] as [string, string]] : [],
+          ),
+          errors: error.errors,
         })
-        const candidate = { ...(previous ?? draftOf(type, changes, user)), ...changes, status }
-        const mayPublish = can(user, caps.publishEntry, candidate)
-        // Publishing, scheduling, or switching between public and private, takes the publish
-        // capability; without it, Publish submits for review, as in WordPress. A scheduled
-        // entry asks for published, which is no change.
-        const kept =
-          status === previous?.status ||
-          (status === 'published' && previous?.status === 'scheduled')
-        if (isPublished(status) && !kept && !mayPublish) status = 'pending'
-        changes.status = status
-        // The Publish box's date is theirs who may publish, as in WordPress.
-        if (mayPublish && form.has('date')) {
-          const date = publishDate(field(form, 'date'), previous)
-          if (date !== undefined) changes.publishedAt = date
-        }
+        if (!kept) throw error
+        throw new ActionError(error.message, {
+          redirect: `${type.adminPath}/${id || 'new'}?failed=${kept}`,
+        })
+      }
+      function saving() {
+        return deps.transaction(async () => {
+          const previous = id ? await content.get(id) : null
+          if (id && previous?.type !== type.name) {
+            throw new ActionError(`That ${inSentence(type.labels.singular)} no longer exists.`)
+          }
+          if (previous) {
+            if (!can(user, caps.editEntry, previous)) throw new ForbiddenError()
+            if (previous.status === 'trash') {
+              throw new ActionError(
+                `This ${inSentence(type.labels.singular)} is in the Trash. Restore it to edit it.`,
+              )
+            }
+            if (field(form, 'updatedAt') !== previous.updatedAt.toISOString()) {
+              throw new ActionError(STALE_MESSAGE)
+            }
+          } else if (!can(user, caps.edit)) {
+            throw new ForbiddenError()
+          }
 
-        const by = { by: user.id }
-        const entry = await asActionError(() =>
-          previous
-            ? content.update(previous.id, changes, by)
-            : content.create(type.name, changes, by),
-        )
-        await saveTerms(entry, type, form, user)
-        for (const box of deps.screens.for(type.name).metaBoxes) {
-          await box.save?.({ entry, form, user })
-        }
-        return {
-          redirect: `${type.adminPath}/${entry.id}`,
-          notice: savedNotice(type, previous, entry, deps.locale()),
-        }
-      })
+          // Every box's own check, before anything is written: all of what's wrong at once.
+          const errors: Record<string, string> = {}
+          for (const box of deps.screens.for(type.name).metaBoxes) {
+            Object.assign(errors, (await box.validate?.({ entry: previous, form, user })) ?? {})
+          }
+          if (Object.keys(errors).length > 0) throw new InvalidEntry(errors)
+
+          const changes = changesFrom(form, type)
+          changes.meta = metaChangesFrom(form, type, user)
+          const author = previous ? previous.authorId : user.id
+          changes.authorId = form.has('author') ? field(form, 'author') || null : author
+          if (changes.authorId !== author && !can(user, caps.editOthers)) throw new ForbiddenError()
+
+          let status = requestedStatus({
+            intent: field(form, 'intent') === 'publish' ? 'publish' : 'save',
+            status: field(form, 'status'),
+            visibility: field(form, 'visibility'),
+            previous,
+          })
+          const candidate = { ...(previous ?? draftOf(type, changes, user)), ...changes, status }
+          const mayPublish = can(user, caps.publishEntry, candidate)
+          // Publishing, scheduling, or switching between public and private, takes the publish
+          // capability; without it, Publish submits for review, as in WordPress. A scheduled
+          // entry asks for published, which is no change.
+          const kept =
+            status === previous?.status ||
+            (status === 'published' && previous?.status === 'scheduled')
+          if (isPublished(status) && !kept && !mayPublish) status = 'pending'
+          changes.status = status
+          // The Publish box's date is theirs who may publish, as in WordPress.
+          if (mayPublish && form.has('date')) {
+            const date = publishDate(field(form, 'date'), previous)
+            if (date !== undefined) changes.publishedAt = date
+          }
+
+          const by = { by: user.id }
+          const entry = await asActionError(() =>
+            previous
+              ? content.update(previous.id, changes, by)
+              : content.create(type.name, changes, by),
+          )
+          await saveTerms(entry, type, form, user)
+          for (const box of deps.screens.for(type.name).metaBoxes) {
+            await box.save?.({ entry, form, user })
+          }
+          return {
+            redirect: `${type.adminPath}/${entry.id}`,
+            notice: savedNotice(type, previous, entry, deps.locale()),
+          }
+        })
+      }
     },
   }
 

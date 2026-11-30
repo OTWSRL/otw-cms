@@ -13,6 +13,7 @@ import { EditorLoader } from '../editor/editor-loader'
 import { FeaturedImage } from '../featured-image'
 import type { PickedMedia } from '../media-picker'
 import { PublishButton } from '../publish-button'
+import { firstParam } from '../../runtime/search-params'
 import { AdminScreen } from '../screen'
 import { formatDate, schedules } from './content-dates'
 import { MetaFields } from './meta-fields'
@@ -86,6 +87,23 @@ export async function ContentEditScreen({
 
   const supports = (feature: ContentType['supports'][number]) => type.supports.includes(feature)
   const extensions = kernel.contentScreens(type.name)
+  // After a save that failed: the form as it was sent, so the screen shows what the person
+  // typed (not what is stored), and what each box's check found.
+  const failed = searchParams.failed
+    ? await kernel.failedSave(firstParam(searchParams.failed), user, type.name, entry?.id ?? null)
+    : null
+  const typed = (name: string): string | undefined => {
+    const value = failed?.form.get(name)
+    return typeof value === 'string' ? value : undefined
+  }
+  const typedBody = (): Entry['body'] | undefined => {
+    try {
+      const body: unknown = JSON.parse(typed('body') ?? '')
+      return Array.isArray(body) ? (body as Entry['body']) : undefined
+    } catch {
+      return undefined
+    }
+  }
   const published = entry?.status === 'published' || entry?.status === 'private'
   const scheduled = entry?.status === 'scheduled'
   // Past being a draft: WordPress offers Update, and no Save Draft, for both.
@@ -145,7 +163,15 @@ export async function ContentEditScreen({
               }
             />
           ) : (
-            Box && <Box entry={entry} type={type} user={user} />
+            Box && (
+              <Box
+                entry={entry}
+                type={type}
+                user={user}
+                errors={failed?.errors ?? {}}
+                submitted={failed?.form ?? null}
+              />
+            )
           )}
         </Postbox>
       ))
@@ -321,7 +347,7 @@ export async function ContentEditScreen({
           id="title"
           name="title"
           className="entry-title"
-          defaultValue={entry?.title ?? ''}
+          defaultValue={typed('title') ?? entry?.title ?? ''}
           placeholder="Add title"
           maxLength={500}
           autoComplete="off"
@@ -339,11 +365,11 @@ export async function ContentEditScreen({
             type="hidden"
             id="entry-body"
             name="body"
-            defaultValue={JSON.stringify(entry?.body ?? [])}
+            defaultValue={JSON.stringify(typedBody() ?? entry?.body ?? [])}
           />
           <EditorLoader
             inputId="entry-body"
-            initial={entry?.body ?? []}
+            initial={typedBody() ?? entry?.body ?? []}
             backupKey={entry ? entry.id : newKey}
             firstSaveKey={newKey}
             label={`${singular} content`}
@@ -363,7 +389,12 @@ export async function ContentEditScreen({
           <label className="screen-reader-text" htmlFor="excerpt">
             Excerpt
           </label>
-          <textarea id="excerpt" name="excerpt" rows={3} defaultValue={entry?.excerpt ?? ''} />
+          <textarea
+            id="excerpt"
+            name="excerpt"
+            rows={3}
+            defaultValue={typed('excerpt') ?? entry?.excerpt ?? ''}
+          />
           <p className="description">An optional summary, for lists and search results.</p>
         </Postbox>
       )}
@@ -371,7 +402,12 @@ export async function ContentEditScreen({
         <label className="screen-reader-text" htmlFor="slug">
           Slug
         </label>
-        <input type="text" id="slug" name="slug" defaultValue={entry?.slug ?? ''} />
+        <input
+          type="text"
+          id="slug"
+          name="slug"
+          defaultValue={typed('slug') ?? entry?.slug ?? ''}
+        />
         <p className="description">
           Made from the title when the {lower} is published, unless you set one.
         </p>

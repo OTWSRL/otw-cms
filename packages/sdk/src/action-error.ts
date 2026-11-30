@@ -4,8 +4,16 @@
  * shown as a generic error.
  */
 export class ActionError extends Error {
-  constructor(message: string) {
+  /** Where the user is sent with the message, when not back to the form they came from. */
+  readonly redirect: string | undefined
+
+  /**
+   * @param options `redirect` sends the user to a path in the admin or on the site with the
+   *   message, instead of back to where the form was: to a screen that can show what to fix.
+   */
+  constructor(message: string, options: { redirect?: string } = {}) {
     super(message)
     this.name = 'ActionError'
+    this.redirect = options.redirect
   }
 }

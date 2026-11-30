@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import type {
   AdminIconName,
   ActionName,
@@ -92,7 +93,7 @@ import { uninstallPlan, uninstallPlugin, type UninstallPlan } from './uninstall'
 import { createUsersService, UserMetaStore, type UsersService } from './users'
 import { userActions } from './user-actions'
 import { localStorage, UPLOADS_PATH } from './media-storage'
-import { contentActions } from './content-actions'
+import { contentActions, type FailedSave } from './content-actions'
 import { ContentScreenStore, type ContentScreenExtensions } from './content-screens'
 import { MetaStore } from './content-meta'
 import { ContentRoutes } from './content-routes'
@@ -378,6 +379,17 @@ export interface Kernel {
   adminMenu(user: User): AdminMenuSection[]
   /** The columns, meta boxes, row actions and bulk actions plugins add to a content type's screens. */
   contentScreens(type: string): ContentScreenExtensions
+  /**
+   * The form of a save that failed, by the id its redirect carried (`?failed=`), with what the
+   * boxes' checks found: only for the person who sent it and the entry it was for, for ten
+   * minutes. `null` otherwise.
+   */
+  failedSave(
+    id: unknown,
+    user: User,
+    type: string,
+    entryId: string | null,
+  ): Promise<{ form: FormData; errors: Record<string, string> } | null>
   /**
    * The content at a site path, after plugins' routes: a preview, the homepage, an archive, a
    * page, a post. `null` when there's none this user may see.
@@ -700,6 +712,32 @@ async function boot(
     memory: options.cacheMemory ?? createMemoryCache(),
     store: () => cacheStore?.store ?? null,
   })
+  /**
+   * Forms whose save failed, kept ten minutes under an id only their redirect carries, where
+   * every server finds them. Read back only for the person and the entry they were for.
+   */
+  const failedSaves = {
+    async keep(save: FailedSave): Promise<string | null> {
+      const id = randomBytes(16).toString('hex')
+      try {
+        await cache.for(CORE).set(`failed-save:${id}`, save, { ttlSeconds: 600, durable: true })
+        return id
+      } catch {
+        // Too much to keep (a very long body): the form goes back as it always did.
+        return null
+      }
+    },
+    async read(id: unknown, user: User, type: string, entryId: string | null) {
+      if (typeof id !== 'string' || !/^[0-9a-f]{32}$/.test(id)) return null
+      const save = await cache.for(CORE).get<FailedSave>(`failed-save:${id}`, { durable: true })
+      if (!save || save.userId !== user.id || save.type !== type || save.entryId !== entryId) {
+        return null
+      }
+      const form = new FormData()
+      for (const [name, value] of save.fields) form.append(name, value)
+      return { form, errors: save.errors }
+    },
+  }
   /** A plugin's cache store: one, as one object-cache drop-in replaces WordPress's. */
   const provideCacheStore = (pluginId: string, store: CacheStore) => {
     assertOpen(`cache store from "${pluginId}"`)
@@ -1122,6 +1160,7 @@ async function boot(
     can: (user, capability, ...args) => stores.capabilities.can(user, capability, ...args),
     transaction: (fn) => db.transaction(() => fn()),
     locale: () => values['site.locale'],
+    keepFailedSave: (save) => failedSaves.keep(save),
   })
   for (const action of contentForms) registerAction(CORE, action)
   // WordPress's upload.php, media-new.php and the attachment's edit screen.
@@ -1737,6 +1776,7 @@ async function boot(
     content,
     contentTypes,
     contentScreens,
+    failedSave: failedSaves.read,
     templates,
     resolveContent,
     media,
@@ -1801,6 +1841,7 @@ function buildKernel(input: {
   content: ContentService
   contentTypes: ContentTypeStore
   contentScreens: ContentScreenStore
+  failedSave: Kernel['failedSave']
   templates: TemplateStore
   resolveContent: ReturnType<typeof createSiteContent>
   origins: OriginPolicy
@@ -2119,6 +2160,7 @@ function buildKernel(input: {
       stores.menu.build(user, (u, capability) => capabilities.can(u, capability)),
 
     contentScreens: (type) => input.contentScreens.for(type),
+    failedSave: input.failedSave,
     resolveContent: (pathname, searchParams, user) =>
       input.resolveContent(pathname, searchParams, user),
     contentTemplate: (view, name) => input.templates.get(view, name),

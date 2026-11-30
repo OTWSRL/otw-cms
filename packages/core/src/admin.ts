@@ -221,7 +221,9 @@ export function createActionHandler(action: InternalAction, deps: ActionDependen
       return redirect(flashTo(target, notice), result.cookies)
     } catch (error) {
       if (error instanceof ActionError) {
-        return redirect(flashTo(back, { kind: 'error', message: error.message }))
+        // Back to the form, or where the error says: only ever a path on this site.
+        const to = safeRedirectPath(error.redirect) ?? back
+        return redirect(flashTo(to, { kind: 'error', message: error.message }))
       }
       if (error instanceof ForbiddenError) {
         return Response.json({ error: error.message }, { status: 403 })

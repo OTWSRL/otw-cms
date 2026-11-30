@@ -39,6 +39,39 @@ export default defineAdmin(library, (cms) => {
           ? sql`length(cms_entries.title) >= ${12}`
           : null,
   })
+  // A box that checks what it's given before the post is saved, and shows it again with what's
+  // wrong when the check fails.
+  cms.admin.metaBox('core.post', {
+    name: 'shelf',
+    title: 'Shelf',
+    context: 'side',
+    component: ({ errors, submitted }) => {
+      const typed = submitted?.get('library.shelf')
+      return (
+        <p>
+          <label htmlFor="library-shelf">Shelf mark</label>
+          <input
+            id="library-shelf"
+            name="library.shelf"
+            defaultValue={typeof typed === 'string' ? typed : ''}
+            aria-describedby={errors?.['library.shelf'] ? 'library-shelf-error' : undefined}
+          />
+          {errors?.['library.shelf'] && (
+            <span id="library-shelf-error" className="description" role="alert">
+              {errors['library.shelf']}
+            </span>
+          )}
+        </p>
+      )
+    },
+    validate: ({ form }) => {
+      const mark = String(form.get('library.shelf') ?? '')
+      return mark === '' || /^[A-Z]\d+$/.test(mark)
+        ? null
+        : { 'library.shelf': 'A shelf mark is a letter and a number, such as A12.' }
+    },
+  })
+
   cms.admin.listSearch('core.post', {
     name: 'slug',
     // "#a-slug" finds the post with exactly that slug.
