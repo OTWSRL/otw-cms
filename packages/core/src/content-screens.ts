@@ -1,10 +1,14 @@
 import type {
   ContentBulkAction,
   ContentColumn,
+  ContentListFilter,
+  ContentListSearch,
   ContentMetaBox,
   ContentRowAction,
   ContentTypeSelector,
 } from '@otwdesign/sdk'
+
+import { is, SQL } from 'drizzle-orm'
 
 const NAME = /^[a-z][a-z0-9-]*$/
 const DEFAULT_ORDER = 10
@@ -18,6 +22,8 @@ export interface ContentScreenExtensions {
   metaBoxes: Keyed<ContentMetaBox>[]
   rowActions: Keyed<ContentRowAction>[]
   bulkActions: Keyed<ContentBulkAction>[]
+  filters: Keyed<ContentListFilter>[]
+  searches: Keyed<ContentListSearch>[]
 }
 
 interface Registered<T> {
@@ -32,6 +38,8 @@ const WHAT: Record<Kind, string> = {
   metaBoxes: 'meta box',
   rowActions: 'row action',
   bulkActions: 'bulk action',
+  filters: 'list filter',
+  searches: 'list search',
 }
 
 /**
@@ -46,6 +54,8 @@ export class ContentScreenStore {
     metaBoxes: [],
     rowActions: [],
     bulkActions: [],
+    filters: [],
+    searches: [],
   }
 
   constructor(assertOpen: (what: string) => void) {
@@ -55,6 +65,11 @@ export class ContentScreenStore {
   column(pluginId: string, types: ContentTypeSelector, column: ContentColumn<unknown>): void {
     if (typeof column.render !== 'function') {
       throw new TypeError(`Column "${pluginId}.${column.name}" needs a render function`)
+    }
+    if (column.sort !== undefined && !is(column.sort.by, SQL)) {
+      throw new TypeError(
+        `Column "${pluginId}.${column.name}" sorts by SQL made with the sql tag, not by text`,
+      )
     }
     this.#add('columns', pluginId, types, column)
   }
@@ -89,6 +104,23 @@ export class ContentScreenStore {
     this.#add('bulkActions', pluginId, types, action)
   }
 
+  listFilter(pluginId: string, types: ContentTypeSelector, filter: ContentListFilter): void {
+    if (typeof filter.options !== 'function' || typeof filter.where !== 'function') {
+      throw new TypeError(`List filter "${pluginId}.${filter.name}" needs options and where`)
+    }
+    if (typeof filter.label !== 'string' || filter.label === '') {
+      throw new TypeError(`List filter "${pluginId}.${filter.name}" needs a label`)
+    }
+    this.#add('filters', pluginId, types, filter)
+  }
+
+  listSearch(pluginId: string, types: ContentTypeSelector, search: ContentListSearch): void {
+    if (typeof search.find !== 'function') {
+      throw new TypeError(`List search "${pluginId}.${search.name}" needs a find function`)
+    }
+    this.#add('searches', pluginId, types, search)
+  }
+
   /** Every meta box, whichever types it's for. */
   allMetaBoxes(): Keyed<ContentMetaBox>[] {
     return this.#registered.metaBoxes.map(({ item }) => item)
@@ -107,6 +139,8 @@ export class ContentScreenStore {
       ),
       rowActions: pick('rowActions'),
       bulkActions: pick('bulkActions'),
+      filters: pick('filters'),
+      searches: pick('searches'),
     }
   }
 

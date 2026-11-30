@@ -1,5 +1,6 @@
 import { ListTable, Postbox, Tabs } from '@otwdesign/admin-ui'
 import { defineAdmin } from '@otwdesign/sdk'
+import { sql } from 'drizzle-orm'
 import library, { BOOKS, LOANS } from './index'
 
 // The Library's admin: a section of two screens, Settings › Library, and a dashboard widget.
@@ -14,6 +15,35 @@ export default defineAdmin(library, (cms) => {
       ]}
     />
   )
+
+  // What a plugin adds to a content type's list from its own data: a column that sorts, a
+  // dropdown that narrows, and a search of its own. Here the data is the title's length and the
+  // slug, so the fixture needs no table for it.
+  cms.admin.column('core.post', {
+    name: 'length',
+    label: 'Title length',
+    render: (entry) => String(entry.title.length),
+    sort: { by: sql`length(cms_entries.title)`, first: 'desc' },
+  })
+  cms.admin.listFilter('core.post', {
+    name: 'length',
+    label: 'All title lengths',
+    options: () => [
+      { value: 'short', label: 'Short titles' },
+      { value: 'long', label: 'Long titles' },
+    ],
+    where: (value) =>
+      value === 'short'
+        ? sql`length(cms_entries.title) < ${12}`
+        : value === 'long'
+          ? sql`length(cms_entries.title) >= ${12}`
+          : null,
+  })
+  cms.admin.listSearch('core.post', {
+    name: 'slug',
+    // "#a-slug" finds the post with exactly that slug.
+    find: (text) => (text.startsWith('#') ? sql`cms_entries.slug = ${text.slice(1)}` : null),
+  })
 
   cms.admin.page({
     name: 'loans',

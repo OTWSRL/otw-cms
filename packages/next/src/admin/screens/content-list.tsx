@@ -1,6 +1,7 @@
 import { Button, ListTable, TableNav, Views, type Column, type View } from '@otwdesign/admin-ui'
 import { inSentence, type Kernel } from '@otwdesign/core'
 import { ENTRY_COUNT_CAP } from '@otwdesign/sdk'
+import { sql, type SQL } from 'drizzle-orm'
 import type {
   ContentType,
   Entry,
@@ -41,14 +42,23 @@ interface ListState {
   search: string
   /** `YYYYMM`, as WordPress's `m`. */
   month: string | null
-  orderby: 'title' | 'date' | null
+  /** `title`, `date`, or a plugin's sortable column by its key (`shop.price`). */
+  orderby: string | null
   order: 'asc' | 'desc' | null
   page: number
   /** Term ids, from a taxonomy column's link or dropdown: entries with each of them. */
   terms: string[]
+  /** What plugins' own dropdowns are set to, by the filter's key. */
+  filters: Record<string, string>
 }
 
-function readState(params: SearchParams): ListState {
+/** The query parameter of a plugin's list filter: `f.shop.stock`. */
+const filterParam = (key: string) => `f.${key}`
+
+function readState(
+  params: SearchParams,
+  extensions: { sortable: ReadonlySet<string>; filters: readonly string[] },
+): ListState {
   const status = firstParam(params.status)
   const orderby = firstParam(params.orderby)
   const order = firstParam(params.order)
@@ -59,10 +69,18 @@ function readState(params: SearchParams): ListState {
     author: firstParam(params.author) || null,
     search: (firstParam(params.s) ?? '').slice(0, 200),
     month: MONTH.test(month) ? month : null,
-    orderby: orderby === 'title' || orderby === 'date' ? orderby : null,
+    orderby:
+      orderby === 'title' || orderby === 'date' || (orderby && extensions.sortable.has(orderby))
+        ? orderby
+        : null,
     order: order === 'asc' || order === 'desc' ? order : null,
     page: Number.isSafeInteger(page) && page > 0 ? page : 1,
     terms: [params.term].flat().filter((id): id is string => !!id && UUID.test(id)),
+    filters: Object.fromEntries(
+      extensions.filters
+        .map((key) => [key, (firstParam(params[filterParam(key)]) ?? '').slice(0, 200)] as const)
+        .filter(([, value]) => value !== ''),
+    ),
   }
 }
 
@@ -77,6 +95,7 @@ function listUrl(type: ContentType, state: ListState, changes: Partial<ListState
   if (next.orderby) query.set('orderby', next.orderby)
   if (next.order) query.set('order', next.order)
   for (const term of next.terms) query.append('term', term)
+  for (const [key, value] of Object.entries(next.filters)) query.set(filterParam(key), value)
   if (next.page > 1) query.set('paged', String(next.page))
   const search = query.toString()
   return search ? `${type.adminPath}?${search}` : type.adminPath!
@@ -116,9 +135,17 @@ export async function ContentListScreen({
   type: ContentType
   searchParams: SearchParams
 }) {
-  const state = readState(searchParams)
   const caps = type.capabilities
   const extensions = kernel.contentScreens(type.name)
+  const sortable = new Map(
+    extensions.columns.flatMap((column) =>
+      column.sort ? [[column.key, column.sort] as const] : [],
+    ),
+  )
+  const state = readState(searchParams, {
+    sortable: new Set(sortable.keys()),
+    filters: extensions.filters.map((filter) => filter.key),
+  })
   const plural = inSentence(type.labels.plural)
   const trashView = state.status === 'trash'
 
@@ -127,16 +154,46 @@ export async function ContentListScreen({
   ).filter((term): term is Term => term !== null)
   const byTaxonomy: Record<string, string[]> = {}
   for (const term of filterTerms) (byTaxonomy[term.taxonomy] ??= []).push(term.id)
+  // What plugins' dropdowns narrow the list to, and what their own data finds for the search.
+  const allOf = (conditions: (SQL | null)[]) => {
+    const real = conditions.filter((condition) => condition !== null)
+    return real.length > 0 ? sql.join(real, sql` AND `) : undefined
+  }
+  const narrowedBy = allOf(
+    extensions.filters.map((filter) =>
+      state.filters[filter.key] === undefined ? null : filter.where(state.filters[filter.key]!),
+    ),
+  )
+  const alsoFound = state.search
+    ? extensions.searches
+        .map((search) => search.find(state.search))
+        .filter((found) => found !== null)
+    : []
+  const ownSort = state.orderby ? sortable.get(state.orderby) : undefined
   const tree =
-    type.hierarchical && !state.orderby && !state.search && !state.month && !state.terms.length
+    type.hierarchical &&
+    !state.orderby &&
+    !state.search &&
+    !state.month &&
+    !state.terms.length &&
+    !narrowedBy
   const query: EntryQuery = {
     type: type.name,
     status: state.status ?? undefined,
     authorId: state.author ?? undefined,
     search: state.search || undefined,
     ...(state.month ? monthRange(state.month) : {}),
-    orderBy: tree ? 'tree' : (state.orderby ?? 'date'),
-    order: state.order ?? undefined,
+    orderBy: tree ? 'tree' : ownSort ? undefined : ((state.orderby as 'title' | 'date') ?? 'date'),
+    sort: ownSort ? { by: ownSort.by, join: ownSort.join } : undefined,
+    order: state.order ?? ownSort?.first ?? undefined,
+    where: narrowedBy,
+    searchAlso:
+      alsoFound.length > 0
+        ? sql.join(
+            alsoFound.map((found) => sql`(${found})`),
+            sql` OR `,
+          )
+        : undefined,
     limit: PER_PAGE,
     offset: (state.page - 1) * PER_PAGE,
     terms: filterTerms.length > 0 ? byTaxonomy : undefined,
@@ -159,10 +216,12 @@ export async function ContentListScreen({
     .taxonomies(type.name)
     .filter((taxonomy) => taxonomy.showAdminColumn && taxonomy.showUi)
   const filterTaxonomies = columnTaxonomies.filter((taxonomy) => taxonomy.hierarchical)
-  const [assigned, dropdowns] = await Promise.all([
+  const [assigned, filterChoices, dropdowns] = await Promise.all([
     columnTaxonomies.length > 0
       ? kernel.content.entryTerms(list.entries.map((entry) => entry.id))
       : new Map<string, Term[]>(),
+    // Plugins' own dropdowns, each with its choices for this user.
+    Promise.all(extensions.filters.map((filter) => filter.options({ type, user }))),
     Promise.all(
       filterTaxonomies.map((taxonomy) =>
         kernel.content.listTerms({
@@ -216,13 +275,12 @@ export async function ContentListScreen({
   const canDelete = (entry: Entry) => kernel.can(user, caps.deleteEntry, entry)
   const depth = new Map(list.entries.map((entry, i) => [entry.id, list.depths?.[i] ?? 0]))
   const editUrl = (entry: Entry) => `${type.adminPath}/${entry.id}`
-  const sortBy = (column: 'title' | 'date') => {
+  const sortBy = (column: string, first: 'asc' | 'desc' = column === 'date' ? 'desc' : 'asc') => {
     const current =
       state.orderby === column || (!state.orderby && column === 'date' && !tree)
-        ? (state.order ?? (column === 'title' ? 'asc' : 'desc'))
+        ? (state.order ?? first)
         : undefined
-    const next =
-      current === 'asc' ? 'desc' : current === 'desc' ? 'asc' : column === 'title' ? 'asc' : 'desc'
+    const next = current === 'asc' ? 'desc' : current === 'desc' ? 'asc' : first
     return { url: listUrl(type, state, { orderby: column, order: next }), current }
   }
 
@@ -303,6 +361,7 @@ export async function ContentListScreen({
       key: column.key.replace('.', '-'),
       label: column.label,
       after: column.after?.replace('.', '-'),
+      sort: column.sort ? sortBy(column.key, column.sort.first) : undefined,
       render: (entry: Entry) => column.render(entry, columnData.get(column.key)),
     })),
   )
@@ -408,6 +467,13 @@ export async function ContentListScreen({
           .map((term) => (
             <input key={term.id} type="hidden" name="term" value={term.id} />
           ))}
+        {/* A sort by a plugin's column outlives a search or a change of filter, as the others do. */}
+        {state.orderby && sortable.has(state.orderby) && (
+          <>
+            <input type="hidden" name="orderby" value={state.orderby} />
+            {state.order && <input type="hidden" name="order" value={state.order} />}
+          </>
+        )}
         <p className="search-box">
           <label className="screen-reader-text" htmlFor="entry-search">
             Search {plural}
@@ -482,7 +548,30 @@ export async function ContentListScreen({
               </select>
             </>
           )}
-          {(months.length > 0 || filterTaxonomies.length > 0) && (
+          {extensions.filters.map((filter, i) => {
+            const id = `filter-${filter.key.replace('.', '-')}`
+            return (
+              <span key={filter.key}>
+                <label className="screen-reader-text" htmlFor={id}>
+                  {filter.label}
+                </label>
+                <select
+                  id={id}
+                  name={filterParam(filter.key)}
+                  form="entries-filter"
+                  defaultValue={state.filters[filter.key] ?? ''}
+                >
+                  <option value="">{filter.label}</option>
+                  {filterChoices[i]!.map((choice) => (
+                    <option key={choice.value} value={choice.value}>
+                      {choice.label}
+                    </option>
+                  ))}
+                </select>
+              </span>
+            )
+          })}
+          {(months.length > 0 || filterTaxonomies.length > 0 || extensions.filters.length > 0) && (
             <Button type="submit" form="entries-filter">
               Filter
             </Button>

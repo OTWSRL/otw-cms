@@ -1537,6 +1537,14 @@ async function boot(
           })
           contentScreens.bulkAction(plugin.id, types, action)
         },
+        listFilter: (types, filter) => {
+          inAdminEntry(`list filter "${plugin.id}.${filter.name}"`)
+          contentScreens.listFilter(plugin.id, types, filter)
+        },
+        listSearch: (types, search) => {
+          inAdminEntry(`list search "${plugin.id}.${search.name}"`)
+          contentScreens.listSearch(plugin.id, types, search)
+        },
       },
       http: { safeFetch: (input, init) => safeFetch(input, init) },
       traces: {

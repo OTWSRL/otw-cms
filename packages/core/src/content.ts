@@ -20,11 +20,13 @@ import {
   gte,
   inArray,
   isNull,
+  is,
   lt,
   ne,
   notInArray,
+  or,
+  SQL,
   sql,
-  type SQL,
 } from 'drizzle-orm'
 import { cleanBlocks } from './blocks'
 import type { MetaStore } from './content-meta'
@@ -611,6 +613,7 @@ export function createContentService({
         sort,
         direction,
         ascending,
+        join,
         limit,
         offset,
         orderBy,
@@ -630,7 +633,11 @@ export function createContentService({
         const way = ascending ? sql`ASC` : sql`DESC`
         const page = sql`(
           SELECT id, sort_key, count(*) OVER () AS total
-            FROM (SELECT id, ${sort} AS sort_key FROM cms_entries WHERE ${where} OFFSET 0) AS found
+            FROM (
+              SELECT cms_entries.id, ${sort} AS sort_key
+                FROM cms_entries ${join ? sql`LEFT JOIN ${join.table} ON ${join.on}` : sql``}
+               WHERE ${where} OFFSET 0
+            ) AS found
            ORDER BY sort_key ${way}, id ${way}
            LIMIT ${limit} OFFSET ${offset}
         ) AS page`
@@ -658,9 +665,12 @@ export function createContentService({
       // The total rides on the page's rows as a subquery of its own, worked out once. A window
       // count made the database find every match before it could return the first twenty.
       const total = totalOf(where, count, kept)
-      const rows = await db.current
+      const page = db.current
         .select({ ...getTableColumns(entries), total })
         .from(entries)
+        .$dynamic()
+      // A plugin's order comes from its own table: one row an entry at most, so none is doubled.
+      const rows = await (join ? page.leftJoin(join.table, join.on) : page)
         .where(where)
         .orderBy(...orderBy)
         .limit(limit)
@@ -977,14 +987,33 @@ function listQuery(query: EntryQuery, wanted: Map<string, WantedTerms> | undefin
     invalid(`Cannot order entries by "${String(orderBy)}"`)
   }
   if (orderBy === 'tree' && typeNames.length !== 1) invalid('List one content type as a tree')
+  // A plugin's own order, condition and search: SQL made with the sql tag, never text.
+  const custom = query.sort
+  const isSql = (value: unknown): value is SQL => is(value, SQL)
+  if (custom !== undefined) {
+    if (orderBy === 'tree') invalid('A tree has its own order')
+    const { join } = custom
+    if (!isSql(custom.by) || (join !== undefined && !(isSql(join.table) && isSql(join.on)))) {
+      invalid('sort takes SQL made with the sql tag')
+    }
+  }
+  if (query.where !== undefined && !isSql(query.where))
+    invalid('where takes SQL made with the sql tag')
+  if (query.searchAlso !== undefined && !isSql(query.searchAlso)) {
+    invalid('searchAlso takes SQL made with the sql tag')
+  }
   const ascending =
-    (query.order ?? (orderBy === 'title' || orderBy === 'position' ? 'asc' : 'desc')) === 'asc'
+    (query.order ?? (custom || orderBy === 'title' || orderBy === 'position' ? 'asc' : 'desc')) ===
+    'asc'
   const direction = ascending ? asc : desc
 
   const { authorId, parentId, search, after, before } = query
   if (query.ids !== undefined && !Array.isArray(query.ids)) invalid('ids must be a list')
   // The terms asked for, their descendants included; null when a taxonomy names no real term.
   const byTerms = wanted && entryTermsCondition(wanted)
+  // The words, and what a plugin finds for them in its own tables as well.
+  const words = search === undefined ? undefined : searchCondition(search)
+  const found = words && query.searchAlso ? or(words, query.searchAlso) : words
   const ids = query.ids?.filter((id) => typeof id === 'string' && UUID.test(id))
   // Ids that can't exist match nothing, as a filter by a stale link would.
   const impossible =
@@ -1011,11 +1040,12 @@ function listQuery(query: EntryQuery, wanted: Map<string, WantedTerms> | undefin
         ids === undefined ? undefined : inArray(entries.id, ids),
         metaCondition(query.meta),
         byTerms ?? undefined,
-        search === undefined ? undefined : searchCondition(search),
+        found,
+        query.where,
         after === undefined ? undefined : gte(SORTS.date, dateBound(after, 'after')),
         before === undefined ? undefined : lt(SORTS.date, dateBound(before, 'before')),
       )!
-  const sort = orderBy === 'tree' ? SORTS.date : SORTS[orderBy]
+  const sort = custom ? custom.by : orderBy === 'tree' ? SORTS.date : SORTS[orderBy]
   const count = query.count ?? 'exact'
   if (!['exact', 'capped', 'none'].includes(count)) invalid('Count entries exactly, capped or not')
   // Only types, statuses and an author narrow it: the totals a trigger keeps answer for it.
@@ -1025,6 +1055,7 @@ function listQuery(query: EntryQuery, wanted: Map<string, WantedTerms> | undefin
     query.meta === undefined &&
     query.terms === undefined &&
     search === undefined &&
+    query.where === undefined &&
     after === undefined &&
     before === undefined
   return {
@@ -1032,7 +1063,12 @@ function listQuery(query: EntryQuery, wanted: Map<string, WantedTerms> | undefin
     count,
     kept: kept ? { types: typeNames, statuses, authorId } : null,
     // Narrowed to what an index of its own finds: words, terms, custom fields.
-    narrowed: search !== undefined || query.terms !== undefined || query.meta !== undefined,
+    narrowed:
+      search !== undefined ||
+      query.terms !== undefined ||
+      query.meta !== undefined ||
+      query.where !== undefined,
+    join: custom?.join,
     sort,
     direction,
     ascending,

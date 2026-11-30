@@ -1,4 +1,5 @@
 import type { AdminIcon } from './admin-icons'
+import type { SQL } from 'drizzle-orm'
 import type { PgDatabase, PgQueryResultHKT } from 'drizzle-orm/pg-core'
 import type { ReactNode } from 'react'
 import type {
@@ -653,6 +654,22 @@ export interface AdminApi {
   rowAction(types: ContentTypeSelector, action: ContentRowAction): void
   /** Adds a choice to content types' Bulk actions. */
   bulkAction(types: ContentTypeSelector, action: ContentBulkAction): void
+  /** Adds a dropdown that narrows content types' lists by the plugin's own data. */
+  listFilter(types: ContentTypeSelector, filter: ContentListFilter): void
+  /**
+   * Makes the lists' search box find entries by the plugin's own data as well as by their words,
+   * such as a product by its SKU. `find` gets what was typed and returns a condition on
+   * `cms_entries`, made with the `sql` tag with the text as a parameter, or `null` for text it
+   * has nothing for.
+   */
+  listSearch(types: ContentTypeSelector, search: ContentListSearch): void
+}
+
+/** What a plugin's own data finds for a list's search box. */
+export interface ContentListSearch {
+  /** Unique within the plugin. */
+  name: string
+  find: (text: string) => SQL | null
 }
 
 // ── Routes & slots ───────────────────────────────────────────────────────────
@@ -959,6 +976,18 @@ export interface Revision {
   createdAt: Date
 }
 
+/**
+ * An order of a plugin's own for a list of entries: an expression, and the table it comes from.
+ * `{ join: { table: sql`shop_products AS sp`, on: sql`sp.entry_id = cms_entries.id` }, by:
+ * sql`sp.price` }`. An entry the table has no row for sorts as null. Give the table an index
+ * on what it's ordered by, or a long list reads every row to show its first page.
+ */
+export interface EntrySort {
+  by: SQL
+  /** One row for each entry at most: a second would list the entry twice. */
+  join?: { table: SQL; on: SQL }
+}
+
 /** Which entries `list()` returns, and in what order. */
 export interface EntryQuery {
   type: ContentTypeName | readonly ContentTypeName[]
@@ -981,6 +1010,19 @@ export interface EntryQuery {
   meta?: EntryMetaValues
   /** Words in the title, excerpt or body, like WordPress's `s`. Letters' case doesn't matter. */
   search?: string
+  /**
+   * With `search`: entries this holds for are found as well as those the words are in, for what
+   * a plugin keeps about an entry in a table of its own, such as a product's SKU:
+   * ``sql`cms_entries.id IN (SELECT entry_id FROM shop_products WHERE sku = ${text})` ``.
+   */
+  searchAlso?: SQL
+  /**
+   * A condition of a plugin's own on the entries, for what it keeps about them in its own
+   * tables: ``sql`cms_entries.id IN (SELECT entry_id FROM shop_products WHERE stock = 0)` ``.
+   * Written with Drizzle's `sql` tag, values as its parameters, never as text put together; it
+   * names `cms_entries` and its own tables, not a table of `sort`'s.
+   */
+  where?: SQL
   /** Dated (as `orderBy: 'date'` dates them) at or after this. */
   after?: Date
   /** Dated before this. */
@@ -992,6 +1034,11 @@ export interface EntryQuery {
    * pages; `depths` then says how deep each entry is.
    */
   orderBy?: 'date' | 'updated' | 'title' | 'position' | 'tree'
+  /**
+   * Orders by a plugin's own value for each entry instead of `orderBy`, such as a product's
+   * price in the plugin's table. Lowest first unless `order` says otherwise.
+   */
+  sort?: EntrySort
   /** Defaults to newest first for dates, A to Z for `title`, lowest first for `position`. */
   order?: 'asc' | 'desc'
   /** 1 to 100. Defaults to 20. */
@@ -1513,6 +1560,40 @@ export interface ContentColumn<TData = unknown> {
     context: { user: User; type: ContentType },
   ) => TData | Promise<TData>
   render: (entry: Entry, data: TData) => ReactNode
+  /**
+   * Makes the column's heading sort the list by the plugin's own value for each entry, as
+   * `manage_edit-{$post_type}_sortable_columns` does: a product's price, from the plugin's table.
+   * `first` is the order of the first click, lowest first unless it says `desc`.
+   */
+  sort?: EntrySort & { first?: 'asc' | 'desc' }
+}
+
+/**
+ * A dropdown above a content type's list that narrows it by what a plugin keeps about the
+ * entries, like `restrict_manage_posts` with its query: products by stock status.
+ */
+export interface ContentListFilter {
+  /** Unique within the plugin. */
+  name: string
+  /** What the dropdown says when nothing is chosen, such as "All stock statuses". */
+  label: string
+  /** The choices, for this user: fixed, or read from the plugin's data. */
+  options: (context: {
+    type: ContentType
+    user: User
+  }) => readonly ContentListFilterOption[] | Promise<readonly ContentListFilterOption[]>
+  /**
+   * The condition for a chosen value, on `cms_entries` and the plugin's own tables, made with
+   * Drizzle's `sql` tag with the value as a parameter. `null` for a value that isn't one of the
+   * choices, which then narrows nothing: the value comes from the address bar.
+   */
+  where: (value: string) => SQL | null
+}
+
+/** A choice in a list filter's dropdown. */
+export interface ContentListFilterOption {
+  value: string
+  label: string
 }
 
 /** What a meta box's component receives. `entry` is `null` on Add New, before the first save. */
