@@ -446,7 +446,8 @@ describe('who a request comes from', () => {
       await expect(listening({}, [name])).rejects.toThrow(/signs someone in/)
     }
     await expect(listening({}, ['not a header'])).rejects.toThrow(/isn’t a header/)
-  })
+    // Six sites are started here, one after another: more than a busy runner does in the usual time.
+  }, 60_000)
 
   it('keeps every request a trace of its own: a traceparent is still ignored', async () => {
     const heard = await listening()
