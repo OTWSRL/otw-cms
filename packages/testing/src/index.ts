@@ -2,6 +2,7 @@ import {
   ADMINISTRATOR,
   createKernel,
   createMemoryLogger,
+  fromConnection,
   noteConnection,
   registerTracerProvider,
   SESSION_COOKIE,
@@ -63,7 +64,16 @@ export interface TestRequestInit {
   headers?: Record<string, string>
   /** Sent as the `Cookie` header, e.g. from `signIn()`. */
   cookie?: string
+  /**
+   * The address the request's connection comes from, as a route with a rate limit counts its
+   * visitors: `203.0.113.7`. Defaults to `TEST_ADDRESS`; `null` for a request whose address
+   * nothing says.
+   */
+  address?: string | null
 }
+
+/** Where `request()` says its requests come from unless told otherwise. */
+export const TEST_ADDRESS = '203.0.113.1'
 
 /** The site's origin in tests. Requests are sent to it, and unsafe ones carry it as `Origin`. */
 export const TEST_ORIGIN = 'http://cms.test'
@@ -151,12 +161,15 @@ export async function createTestKernel(
       kernel: await boot(),
       db,
       logger,
-      request: async (method, path, init = {}) =>
-        (
+      request: async (method, path, init = {}) => {
+        const answer = () => harness.kernel.handleApi(buildRequest(method, path, init))
+        const address = init.address === undefined ? TEST_ADDRESS : init.address
+        return (
           await inRequest(path, method, () =>
-            harness.kernel.handleApi(buildRequest(method, path, init)),
+            address === null ? answer() : fromConnection(address, answer),
           )
-        ).result,
+        ).result
+      },
       traces,
       inRequest: async (path, fn, from) => (await inRequest(path, 'GET', fn, from)).id,
       async signIn(role = ADMINISTRATOR) {

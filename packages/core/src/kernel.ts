@@ -51,6 +51,7 @@ import {
   ADMIN_PREFIX,
   adminPath,
   createActionHandler,
+  SIGNED_OUT_FORM_BYTES,
   type AdminPageEntry,
   type AdminResolution,
   type ContentScreen,
@@ -60,7 +61,8 @@ import {
 } from './admin'
 import { resolve as resolvePath } from 'node:path'
 import { AdminMenu, type AdminMenuSection, type MenuIcon } from './admin-menu'
-import { apiPath, dispatchApi, HTTP_METHODS, type ApiEntry } from './api'
+import { apiPath, dispatchApi, HTTP_METHODS, type ApiEntry, type LimitCheck } from './api'
+import { clientAddress, clientKey, watchClientAddresses } from './client-address'
 import { imageAddress, imageFile, imageResponse, type ImageFile } from './image-files'
 import { AuthError, createAuthService, type AuthService } from './auth'
 import { createSignInService, type SignInService } from './sign-in'
@@ -116,7 +118,10 @@ import { createFlashCodec, type Flash, type FlashCodec } from './flash'
 import { HookBus } from './hooks'
 import { consoleLogger, withContext } from './logger'
 import { pendingMigrations, runMigrations } from './migrations'
-import type { OriginPolicy } from './origins'
+import { publicOrigin, type OriginPolicy } from './origins'
+import { checkedRateLimit, createRateLimiter } from './rate-limit'
+import { parseCookies } from './session-cookie'
+import { readSiteCookie, siteCookie } from './site-cookies'
 import { DatabaseUpdateRequiredError, migrateSite } from './site-migrations'
 import type { UpdateService } from './updates'
 import {
@@ -567,6 +572,35 @@ async function boot(
   }
   const settingsByKey = new Map(settings.settings.map((setting) => [setting.key, setting]))
 
+  /** Whether the site is reached over https, as this request reached it: for its cookies. */
+  const secureFor = (request: Request) => {
+    const site = origins.siteUrl()
+    const address = site && URL.canParse(site) ? site : publicOrigin(request, origins.trustProxy)
+    return new URL(address).protocol === 'https:'
+  }
+
+  // Routes and form actions with a rate limit count each visitor by the address their request
+  // comes from. A site's instrumentation starts the noting of connections when the server
+  // starts; a site without it starts here, once some route declares a limit.
+  const rateLimits = createRateLimiter(() => db.root)
+  const addressFromProxy = options.addressFromProxy ?? options.trustProxy ?? false
+  let limitsDeclared = false
+  let saidUnknown = 0
+  const limited: LimitCheck = async (request, what, limit) => {
+    const address = clientAddress(request.headers, addressFromProxy)
+    if (address === null && Date.now() - saidUnknown > 60_000) {
+      saidUnknown = Date.now()
+      // Without an address every visitor is counted as one: the limit still holds against a
+      // flood, and one visitor can use up everyone's. Loud, so it's put right.
+      logger.error(
+        'A rate limit could not tell where a request came from, so all visitors share one count. Behind a proxy or on a hosting platform, set CMS_TRUST_PROXY=1 (see Hosting › Reverse proxy).',
+        { route: what },
+      )
+    }
+    const answer = await rateLimits.take(what, clientKey(address), limit)
+    return answer.allowed ? null : answer.retryAfterSeconds
+  }
+
   let sealed = false
   const assertOpen = (what: string) => {
     if (sealed) throw new Error(`Cannot register ${what} after boot; register it in setup()`)
@@ -867,10 +901,15 @@ async function boot(
     if (typeof route.handler !== 'function') {
       throw new TypeError(`API route ${route.path} needs a handler`)
     }
+    const rateLimit =
+      route.rateLimit === undefined
+        ? undefined
+        : checkedRateLimit(route.rateLimit, `API route ${route.method} ${route.path}`)
+    if (rateLimit) limitsDeclared = true
     stores.apis.add(
       `${pluginId} ${route.method} ${route.path}`,
       apiPath(pluginId, route.path),
-      { pluginId, method: route.method, handler: route.handler },
+      { pluginId, method: route.method, handler: route.handler, rateLimit },
       route.method,
     )
   }
@@ -912,6 +951,7 @@ async function boot(
     if (typeof action.handler !== 'function') {
       throw new TypeError(`Admin action "${action.name}" needs a handler`)
     }
+    if (action.rateLimit) limitsDeclared = true
     const path = `/actions/${action.name}`
     stores.apis.add(
       `${pluginId} POST ${path}`,
@@ -926,6 +966,7 @@ async function boot(
           flash: prepared.flash,
           logger: withContext(logger, { plugin: pluginId }),
           origins,
+          limited,
         }),
       },
       'POST',
@@ -1041,6 +1082,7 @@ async function boot(
     webhooks,
     cache,
     uploads: mediaUploads,
+    rateLimits,
   })
   const actions = coreActions({
     auth,
@@ -1307,6 +1349,43 @@ async function boot(
       routes: {
         page: (route) => registerPage(plugin.id, route as PageRoute<unknown>),
         api: (route) => registerApi(plugin.id, route),
+        action: (action) => {
+          const what = `Site action "${plugin.id}.${action.name}"`
+          const maxBytes = action.maxBytes ?? SIGNED_OUT_FORM_BYTES
+          if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 1024 * 1024) {
+            throw new TypeError(`${what} reads a form of up to 1 MB: maxBytes is a whole number`)
+          }
+          registerAction(plugin.id, {
+            name: action.name,
+            // A site's forms are for everyone; who may do what is the handler's to decide.
+            capability: null,
+            site: true,
+            maxForm: { bytes: maxBytes, message: 'That is more than this form takes.' },
+            rateLimit:
+              action.rateLimit === undefined ? undefined : checkedRateLimit(action.rateLimit, what),
+            handler: async ({ user, form, cookie, secure, origin }) => {
+              const get = (name: string) => cookie([name]) ?? undefined
+              const result = await action.handler({
+                user,
+                form,
+                cookies: { get, site: (name) => readSiteCookie(get, name, secure) },
+                origin,
+              })
+              if (!result) return
+              return {
+                redirect: result.redirect,
+                notice: result.notice,
+                cookies: (result.cookies ?? []).map((each) => siteCookie(plugin.id, each, secure)),
+              }
+            },
+          })
+        },
+        actionUrl: (name) => actionPath(plugin.id, name),
+        cookie: (cookie, request) => siteCookie(plugin.id, cookie, secureFor(request)),
+        readCookie: (request, name) => {
+          const cookies = parseCookies(request.headers.get('cookie'))
+          return readSiteCookie((each) => cookies.get(each), name, secureFor(request))
+        },
         url: (name, params) => stores.pages.url(name, params),
         apiUrl: (path) => apiPath(plugin.id, path),
         signInUrl: (returnTo) => signInUrl(returnTo),
@@ -1691,6 +1770,7 @@ async function boot(
     proxied: options.addressFromProxy ?? options.trustProxy ?? false,
   })
   await options.traces?.setEnabled(tracingRequested)
+  if (limitsDeclared) watchClientAddresses()
   sealed = true
   stores.capabilities.seal()
   const label = (pluginId: string) => displayName(installed.get(pluginId), pluginId)
@@ -1809,6 +1889,7 @@ async function boot(
     resolveAccount,
     signInProviders: (screen, next) => signInProviders.links(screen, next),
     users,
+    limited,
   })
 }
 
@@ -1875,6 +1956,7 @@ function buildKernel(input: {
   resolveAccount: ReturnType<typeof createAccountPages>
   signInProviders: Kernel['signInProviders']
   users: UsersService
+  limited: LimitCheck
 }): Kernel {
   const { prepared, stores, values, installed, origins } = input
   const { options, logger, db } = prepared
@@ -2015,7 +2097,15 @@ function buildKernel(input: {
           if (!signedIn) throw new PageRedirect(signInUrl(here))
           return signedIn
         },
-        cookies: { get: (name) => asked?.cookie(name) },
+        cookies: {
+          get: (name) => asked?.cookie(name),
+          site: (name) =>
+            readSiteCookie(
+              (each) => asked?.cookie(each),
+              name,
+              pageOrigin(asked?.headers).startsWith('https:'),
+            ),
+        },
         tag(...names) {
           for (const name of names) {
             if (typeof name !== 'string' || !name.startsWith(`${pluginId}.`) || name.length > 200) {
@@ -2060,6 +2150,7 @@ function buildKernel(input: {
         logger,
         origins,
         userForSession: (token) => input.auth.userForSession(token),
+        limited: input.limited,
       }),
 
     auth: input.auth,

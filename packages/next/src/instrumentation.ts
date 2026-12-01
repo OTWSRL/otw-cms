@@ -1,7 +1,8 @@
 /**
  * What the site's `instrumentation.ts` (written by `cms generate`) exports: Next.js calls it once
  * when the server starts. It installs OpenTelemetry for the CMS, which records requests only
- * while a plugin has enabled tracing.
+ * while a plugin has enabled tracing, and starts noting which address each request's
+ * connection comes from, for the routes that limit how often one visitor may call them.
  */
 export async function register(): Promise<void> {
   // Next.js compiles this file for the Edge runtime too, with NEXT_RUNTIME inlined, so the
@@ -10,5 +11,8 @@ export async function register(): Promise<void> {
   if (process.env.NEXT_RUNTIME === 'nodejs') {
     const { registerTracing } = await import('./runtime/tracing')
     registerTracing()
+    // From the server's start, so the first request is noted like every other.
+    const { watchClientAddresses } = await import('@otwdesign/core')
+    watchClientAddresses()
   }
 }

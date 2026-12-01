@@ -11,10 +11,11 @@ import type {
   Taxonomy,
   Term,
   Logger,
+  RateLimit,
   User,
 } from '@otwdesign/sdk'
 import { ActionError, ForbiddenError } from '@otwdesign/sdk'
-import { apiPath } from './api'
+import { apiPath, type LimitCheck } from './api'
 import { isSiteOrigin, publicOrigin, type OriginPolicy } from './origins'
 import { withFlash, type Flash, type FlashCodec } from './flash'
 import { cookieValue, parseCookies, SESSION_COOKIE_NAMES } from './session-cookie'
@@ -97,7 +98,58 @@ export interface InternalAction {
    * refused with `message` before its body is read.
    */
   maxBody?: { bytes: number; message: string }
+  /**
+   * The largest form it reads, counted as the form arrives: reading stops at the first byte
+   * past it. Every action that works signed out has one, `SIGNED_OUT_FORM_BYTES` unless it says.
+   */
+  maxForm?: { bytes: number; message: string }
+  /** How often one visitor may post it: counted before the form is read. */
+  rateLimit?: RateLimit
+  /** A form on the site's pages, not the admin's: where it falls back to and how it words a failure. */
+  site?: boolean
   handler: (input: ActionInput) => ActionOutput | void | Promise<ActionOutput | void>
+}
+
+/**
+ * The largest form an action reads when anyone may post it and it doesn't say: sign-in,
+ * registration and a site's own forms are a few fields. A form nobody is signed in for is
+ * never read whole just because it was sent.
+ */
+export const SIGNED_OUT_FORM_BYTES = 64 * 1024
+
+/**
+ * A request's form, read no further than `max` bytes: `null` when it's longer. The length a
+ * request declares turns a long one away before any of it is read; the count as it arrives
+ * holds whatever was declared, or nothing.
+ */
+async function boundedForm(request: Request, max: number): Promise<FormData | null> {
+  const declared = Number(request.headers.get('content-length') ?? Number.NaN)
+  if (Number.isFinite(declared) && declared > max) return null
+  const chunks: Uint8Array[] = []
+  let read = 0
+  const reader = request.body?.getReader()
+  for (;;) {
+    const next = await reader?.read()
+    if (!next || next.done) break
+    read += next.value.byteLength
+    if (read > max) {
+      await reader!.cancel()
+      return null
+    }
+    chunks.push(next.value)
+  }
+  return new Response(Buffer.concat(chunks), {
+    headers: { 'content-type': request.headers.get('content-type') ?? '' },
+  }).formData()
+}
+
+/** "Try again in 5 minutes", for a visitor over a form's limit. */
+function waitText(seconds: number): string {
+  if (seconds < 90) return 'Too many attempts. Try again in a minute.'
+  const minutes = Math.ceil(seconds / 60)
+  return minutes < 90
+    ? `Too many attempts. Try again in ${minutes} minutes.`
+    : `Too many attempts. Try again in ${Math.ceil(minutes / 60)} hours.`
 }
 
 export interface ActionDependencies {
@@ -107,6 +159,7 @@ export interface ActionDependencies {
   flash: FlashCodec
   logger: Logger
   origins: OriginPolicy
+  limited: LimitCheck
 }
 
 export function adminPath(pluginId: string, path: string): string {
@@ -173,7 +226,20 @@ export function createActionHandler(action: InternalAction, deps: ActionDependen
       return Response.json({ error: 'Expected a form submission' }, { status: 415 })
     }
 
-    const back = refererPath(request, deps.origins) ?? ADMIN_PREFIX
+    const back = refererPath(request, deps.origins) ?? (action.site ? '/' : ADMIN_PREFIX)
+    const flashTo = (path: string, flash: Flash | null) =>
+      withFlash(path, flash ? deps.flash.encode(flash) : null)
+
+    // Counted at the door: before the session, the capability or the form are looked at.
+    if (action.rateLimit) {
+      const wait = await deps.limited(
+        request,
+        `${deps.pluginId} action ${action.name}`,
+        action.rateLimit,
+      )
+      if (wait !== null) return redirect(flashTo(back, { kind: 'error', message: waitText(wait) }))
+    }
+
     const cookies = parseCookies(request.headers.get('cookie'))
     const sessionToken = cookieValue(cookies, SESSION_COOKIE_NAMES)
     const user = await deps.userForSession(sessionToken)
@@ -184,9 +250,6 @@ export function createActionHandler(action: InternalAction, deps: ActionDependen
       }
     }
 
-    const flashTo = (path: string, flash: Flash | null) =>
-      withFlash(path, flash ? deps.flash.encode(flash) : null)
-
     if (action.maxBody) {
       const length = Number(request.headers.get('content-length') ?? NaN)
       if (!Number.isSafeInteger(length)) {
@@ -196,10 +259,22 @@ export function createActionHandler(action: InternalAction, deps: ActionDependen
         return redirect(flashTo(back, { kind: 'error', message: action.maxBody.message }))
       }
     }
+    // A form anyone may post is never read whole just because it was sent.
+    const maxForm =
+      action.maxForm ??
+      (action.capability === null && !action.maxBody
+        ? { bytes: SIGNED_OUT_FORM_BYTES, message: 'That is more than this form takes.' }
+        : undefined)
 
     let form: FormData
     try {
-      form = await request.formData()
+      if (maxForm) {
+        const read = await boundedForm(request, maxForm.bytes)
+        if (!read) return redirect(flashTo(back, { kind: 'error', message: maxForm.message }))
+        form = read
+      } else {
+        form = await request.formData()
+      }
     } catch {
       return Response.json({ error: 'Malformed form body' }, { status: 400 })
     }
@@ -228,14 +303,19 @@ export function createActionHandler(action: InternalAction, deps: ActionDependen
       if (error instanceof ForbiddenError) {
         return Response.json({ error: error.message }, { status: 403 })
       }
-      deps.logger.error('Admin action failed', {
+      deps.logger.error(action.site ? 'Site action failed' : 'Admin action failed', {
         plugin: deps.pluginId,
         action: action.name,
         user: user?.id,
         error,
       })
       return redirect(
-        flashTo(back, { kind: 'error', message: 'Something went wrong. Check the server log.' }),
+        flashTo(back, {
+          kind: 'error',
+          message: action.site
+            ? 'Something went wrong. Please try again.'
+            : 'Something went wrong. Check the server log.',
+        }),
       )
     }
   }

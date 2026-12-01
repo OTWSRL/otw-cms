@@ -1,5 +1,5 @@
 import { Part } from '@otwdesign/next/part'
-import { definePlugin, HttpError, type SettingPair } from '@otwdesign/sdk'
+import { ActionError, definePlugin, HttpError, type SettingPair } from '@otwdesign/sdk'
 import { testBucket } from './bucket'
 
 // The e2e tests' plugin: what a plugin can add to the site and the admin, without a business of
@@ -238,6 +238,54 @@ const library = definePlugin({
           The plugin’s hours: {data.opens} to {data.closes}
         </p>
       ),
+    })
+
+    // A form a visitor posts without signing in or a script: asking the library to hold a
+    // book. The action checks its own input, leaves a cookie and a message, and may be posted
+    // only so often by one visitor.
+    cms.routes.page({
+      name: 'holds',
+      path: '/library/holds',
+      load: (context) => {
+        context.personal()
+        return { flash: context.flash, held: context.cookies.site('library_hold') ?? null }
+      },
+      metadata: () => ({ title: 'Holds' }),
+      component: ({ data }) => (
+        <>
+          <h1>Holds</h1>
+          {data.flash && (
+            <p role={data.flash.kind === 'error' ? 'alert' : 'status'}>{data.flash.message}</p>
+          )}
+          <p data-held>{data.held ? `Held for you: ${data.held}` : 'Nothing is held for you.'}</p>
+          <form method="post" action={cms.routes.actionUrl('hold')}>
+            <label>
+              Book <input name="book" />
+            </label>
+            <button type="submit">Hold it</button>
+          </form>
+        </>
+      ),
+    })
+    cms.routes.action({
+      name: 'hold',
+      rateLimit: { limit: 4, windowSeconds: 3600 },
+      handler: ({ form }) => {
+        const asked = form.get('book')
+        const book = BOOKS.find((candidate) => candidate.slug === asked)
+        if (!book) throw new ActionError('Choose a book on the shelves.')
+        return {
+          notice: `${book.title} is held for you.`,
+          cookies: [{ name: 'library_hold', value: book.slug, maxAgeSeconds: 3600 }],
+        }
+      },
+    })
+    // Twice an hour for each visitor, whoever they say they are.
+    cms.routes.api({
+      method: 'GET',
+      path: '/twice',
+      rateLimit: { limit: 2, windowSeconds: 3600 },
+      handler: () => Response.json({ ok: true }),
     })
 
     // A JSON API: the kernel blocks cross-site posts before it; it checks its own input.

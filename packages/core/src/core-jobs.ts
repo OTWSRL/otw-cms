@@ -6,6 +6,7 @@ import type { DatabaseContext } from './database'
 import type { CacheService } from './cache'
 import type { JobService, JobStore } from './jobs'
 import { SWEEP_JOB, type MediaUploadService } from './media-uploads'
+import type { RateLimiter } from './rate-limit'
 import { DELIVER_JOB, DELIVERY_ATTEMPTS, type WebhookService } from './webhooks'
 
 const CORE = 'core'
@@ -26,11 +27,12 @@ export interface CoreJobDependencies {
   webhooks: Pick<WebhookService, 'deliver'>
   cache: Pick<CacheService, 'sweep'>
   uploads: Pick<MediaUploadService, 'sweep'>
+  rateLimits: Pick<RateLimiter, 'sweep'>
 }
 
 /** The site's own housekeeping, which WordPress does with WP-Cron. */
 export function registerCoreJobs(deps: CoreJobDependencies): void {
-  const { store, db, logger, content, jobs, webhooks, cache, uploads } = deps
+  const { store, db, logger, content, jobs, webhooks, cache, uploads, rateLimits } = deps
 
   // One event to one webhook. A try that fails waits 1, 4, 16, then 64 minutes for the next.
   store.define(CORE, DELIVER_JOB, {
@@ -54,6 +56,7 @@ export function registerCoreJobs(deps: CoreJobDependencies): void {
       await db.root.delete(signIns).where(lt(signIns.createdAt, sql`now() - interval '1 day'`))
       await jobs.prune(JOB_LOG_DAYS)
       await cache.sweep()
+      await rateLimits.sweep()
     },
   })
 

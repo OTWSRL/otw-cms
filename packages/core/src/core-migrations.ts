@@ -555,4 +555,23 @@ export const coreMigrations: Migration[] = [
       await db.execute(sql`ANALYZE cms_entries`)
     },
   },
+  {
+    // What routes with a rate limit count: one row for each visitor of each such route, used
+    // again window after window. Kept by a hash, so no address is stored. Unlogged: a count
+    // needn't survive a crash, and adding to it skips the write-ahead log.
+    id: '0021_rate_limits',
+    up: async (db) => {
+      await db.execute(sql`
+        CREATE UNLOGGED TABLE cms_rate_limits (
+          key text PRIMARY KEY,
+          window_start timestamptz NOT NULL,
+          count integer NOT NULL,
+          expires_at timestamptz NOT NULL
+        )
+      `)
+      await db.execute(
+        sql`CREATE INDEX cms_rate_limits_expires_idx ON cms_rate_limits (expires_at)`,
+      )
+    },
+  },
 ]

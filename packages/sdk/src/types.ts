@@ -695,7 +695,8 @@ export interface PageContext {
    * The request's cookies, to read: a cart's token, a choice the visitor made. A page can't set
    * one (the page is already on its way); an API route or a form's action does. A page kept for
    * everyone by a page cache is rendered without cookies, so what a page shows from one reaches
-   * only the visitor whose it is.
+   * only the visitor whose it is. A cookie a plugin set as a `SiteCookie` is read with
+   * `cookies.site(name)`.
    */
   cookies: RequestCookies
   /**
@@ -720,7 +721,14 @@ export interface PageContext {
 
 /** A request's cookies, by name. */
 export interface RequestCookies {
+  /** Any cookie the request carries, by the name it was set under. */
   get(name: string): string | undefined
+  /**
+   * A cookie a plugin set as a `SiteCookie`, by its plain name. On a site served over https
+   * only the one kept under `__Host-` counts, so a cookie that another site of the same domain
+   * planted under the plain name is never taken for the visitor's own.
+   */
+  site(name: string): string | undefined
 }
 
 /**
@@ -802,12 +810,92 @@ export interface ApiContext {
 /** Answers an API request with a standard `Response`. */
 export type ApiHandler = (request: Request, context: ApiContext) => Response | Promise<Response>
 
+/**
+ * How often one visitor may do something: `{ limit: 20, windowSeconds: 60 }` is twenty times in
+ * each minute. Counted in whole windows, so the allowance of one's end and the next one's start
+ * can be spent together.
+ */
+export interface RateLimit {
+  /** How many are let through in each window. */
+  limit: number
+  /** The window's length in seconds: a day at most. */
+  windowSeconds: number
+}
+
 /** An HTTP endpoint for the site's pages, other servers, or scripts. */
 export interface ApiRoute {
   method: HttpMethod
   /** Mounted under `/api/p/{pluginId}`. */
   path: string
+  /**
+   * Turns away a visitor who calls this route more often than this, with a 429 and a
+   * `Retry-After`, before the handler runs or the body is read. Each visitor is counted by
+   * the address their request comes from (see Hosting › Reverse proxy for which address that
+   * is), on every server alike. For anything a stranger could guess at or wear the site out
+   * with: a coupon code, a search, a form that sends an email.
+   */
+  rateLimit?: RateLimit
   handler: ApiHandler
+}
+
+/**
+ * A cookie of a plugin's own, as a form's action or an API route sets one. Always for the whole
+ * site and never sent with another site's requests; on a site served over https it is kept
+ * under `__Host-` and its name, which no other site of the same domain can set. Read it back by
+ * its plain name: `context.cookies.site(name)` on a page or in an action,
+ * `cms.routes.readCookie(request, name)` in an API route.
+ */
+export interface SiteCookie {
+  /** Starts with the plugin's id and an underscore: `shop_cart`. Letters, digits, `_`, `.`, `-`. */
+  name: string
+  /** Letters, digits and `-._~%`: encode anything else (`encodeURIComponent`). */
+  value: string
+  /** How long the browser keeps it, in seconds: 400 days at most. 0 takes the cookie away. */
+  maxAgeSeconds: number
+  /**
+   * Whether the page's scripts are kept from reading it. Defaults to `true`: say `false` only
+   * for a cookie that holds nothing secret and that a script needs.
+   */
+  httpOnly?: boolean
+}
+
+/** What a site form's action receives. */
+export interface SiteActionInput {
+  form: FormData
+  /** The signed-in user, or `null`: a site's forms are for signed-out visitors too. */
+  user: User | null
+  /** The request's cookies, to read. */
+  cookies: RequestCookies
+  /** The site's address as this visitor reached it, such as `https://example.com`. */
+  origin: string
+}
+
+/** Where a site form's action sends the visitor next, what it tells them, and what it leaves. */
+export interface SiteActionResult {
+  /** A path on this site to go to next. Defaults to the page that posted the form. */
+  redirect?: string
+  /** Shown once on the next page: its loader reads it as `context.flash`. */
+  notice?: string
+  /** Cookies to set on the way. */
+  cookies?: readonly SiteCookie[]
+}
+
+/**
+ * A form on one of the site's pages posts here: add to cart, a contact form, a vote. It works
+ * for signed-out visitors, with no script. Before the handler runs the CMS checks that the
+ * post comes from this site's own pages (so no other site can post it for a visitor), that it
+ * is a form and not a long one, and that the visitor isn't over the action's rate limit. What
+ * the handler returns becomes a redirect, so a refresh never posts twice. Throw `ActionError`
+ * to send the visitor back with a message.
+ */
+export interface SiteAction {
+  /** Unique among the plugin's actions, its admin ones too. Posted to `cms.routes.actionUrl(name)`. */
+  name: string
+  /** How often one visitor may post it. Give every action a stranger can post one. */
+  rateLimit?: RateLimit
+  /** The largest form it reads, in bytes. Defaults to 64 kB; 1 MB at most. */
+  maxBytes?: number
+  handler: (input: SiteActionInput) => SiteActionResult | void | Promise<SiteActionResult | void>
 }
 
 /** `cms.routes`: this plugin's pages on the site and its API endpoints. */
@@ -816,6 +904,18 @@ export interface RoutesApi {
   page<TData = undefined>(route: PageRoute<TData>): void
   /** Adds an API endpoint under `/api/p/{pluginId}`. */
   api(route: ApiRoute): void
+  /** Adds an action for the forms on the site's pages to post to, signed in or not. */
+  action(action: SiteAction): void
+  /** Where a form posts to reach one of this plugin's actions: its `action` attribute. */
+  actionUrl(name: string): string
+  /**
+   * A cookie as a `Set-Cookie` header's value, for an API route's own `Response`:
+   * `headers.append('set-cookie', cms.routes.cookie(cookie, request))`. The request says
+   * whether the site is reached over https. A form's action returns `cookies` instead.
+   */
+  cookie(cookie: SiteCookie, request: Request): string
+  /** One of this plugin's cookies as a request carries it, or `undefined`: what `cookie()` set. */
+  readCookie(request: Request, name: string): string | undefined
   /** Builds the public URL of any page route by its qualified name, honouring site overrides. */
   url(name: string, params?: Record<string, string>): string
   /** Public URL of one of this plugin's API routes. */

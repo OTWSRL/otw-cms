@@ -1,5 +1,5 @@
 import { isSiteOrigin, type OriginPolicy } from './origins'
-import type { ApiContext, ApiHandler, HttpMethod, Logger, User } from '@otwdesign/sdk'
+import type { ApiContext, ApiHandler, HttpMethod, Logger, RateLimit, User } from '@otwdesign/sdk'
 import { ForbiddenError, HttpError } from '@otwdesign/sdk'
 import type { Router } from './router'
 import { sessionTokenFromHeader } from './session-cookie'
@@ -13,7 +13,16 @@ export interface ApiEntry {
   pluginId: string
   method: HttpMethod
   handler: ApiHandler
+  /** How often one visitor may call it; checked here, before the handler. */
+  rateLimit?: RateLimit
 }
+
+/** Says whether a request is within a route's limit: `null`, or the seconds to wait. */
+export type LimitCheck = (
+  request: Request,
+  what: string,
+  limit: RateLimit,
+) => Promise<number | null>
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 
@@ -25,12 +34,21 @@ export interface ApiDependencies {
   logger: Logger
   origins: OriginPolicy
   userForSession(token: string | null): Promise<User | null>
+  limited: LimitCheck
+}
+
+/** What a visitor over a route's limit is answered: when to come back, and nothing else. */
+export function tooManyRequests(retryAfterSeconds: number): Response {
+  return Response.json(
+    { error: 'Too many requests. Try again later.' },
+    { status: 429, headers: { 'retry-after': String(retryAfterSeconds) } },
+  )
 }
 
 export async function dispatchApi(
   router: Router<ApiEntry>,
   request: Request,
-  { logger, origins, userForSession }: ApiDependencies,
+  { logger, origins, userForSession, limited }: ApiDependencies,
 ): Promise<Response> {
   const url = new URL(request.url)
   const method = request.method.toUpperCase()
@@ -49,6 +67,14 @@ export async function dispatchApi(
   const origin = request.headers.get('origin')
   if (!safe && origin && !isSiteOrigin(origin, request, origins)) {
     return errorResponse(403, 'Cross-origin request blocked')
+  }
+
+  // Counted at the door: before the handler, the session or the body are looked at, so a
+  // request over the limit costs one statement and learns nothing.
+  const { rateLimit } = match.route.value
+  if (rateLimit) {
+    const wait = await limited(request, match.route.key, rateLimit)
+    if (wait !== null) return tooManyRequests(wait)
   }
 
   // Unsafe requests act as the user only with this site's Origin, as admin actions do: a cookie

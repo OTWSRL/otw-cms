@@ -87,6 +87,7 @@ export {
   TraceCollector,
   noteConnection,
 } from './tracing'
+export { fromConnection, watchClientAddresses } from './client-address'
 export {
   DatabaseUpdateRequiredError,
   migrateSite,
