@@ -149,6 +149,7 @@ import {
 import { RegistryStore } from './registries'
 import { resolvePlugins, type Resolution, type SkippedPlugin } from './resolver'
 import { fillPattern, paramNames, parsePattern, Router } from './router'
+import { createSigner } from './signing'
 import { ServiceStore } from './services'
 import {
   declaredSettings,
@@ -1694,6 +1695,7 @@ async function boot(
         },
       },
       http: { safeFetch: (input, init) => safeFetch(input, init) },
+      signing: createSigner(prepared.secret, plugin.id),
       traces: {
         enable: () => {
           tracingRequested = true

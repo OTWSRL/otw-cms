@@ -2673,6 +2673,31 @@ export interface SafeFetchInit {
 /** `fetch` for an address someone typed or sent. See `HttpApi.safeFetch`. */
 export type SafeFetch = (input: string | URL, init?: SafeFetchInit) => Promise<Response>
 
+/** `cms.signing`: signatures only this site, and this plugin on it, can make. */
+export interface SigningApi {
+  /**
+   * A signature of `value`: 43 characters that are safe in an address. For something handed to
+   * a person that must come back as it left: the link to a guest's order in an email, an
+   * unsubscribe link, the state of a form across two steps. `verify()` later says whether a
+   * value and a signature belong together.
+   *
+   * It hides nothing: whoever holds the value reads it. It only shows that this plugin, on
+   * this site, wrote it. Say in the value what it's for (`order-link:<id>`), so a signature
+   * made for one thing can't be used for another, and put a date in it where it should stop
+   * working: a signature has no end of its own.
+   *
+   * The key is the site's own secret together with the plugin's id: no other plugin's
+   * signature passes for this plugin's, and no other site's.
+   */
+  sign(value: string): string
+  /**
+   * Whether `signature` is the one `sign(value)` gives. `false` for anything else, of any
+   * type; it never throws. Compared in constant time, and as written: a signature in another
+   * spelling is another signature.
+   */
+  verify(value: string, signature: unknown): boolean
+}
+
 /** `cms.http`: requests to addresses the site doesn't control. */
 export interface HttpApi {
   /**
@@ -2710,6 +2735,7 @@ export interface PluginContext {
   readonly users: UsersApi
   readonly traces: TracesApi
   readonly http: HttpApi
+  readonly signing: SigningApi
   readonly logger: Logger
   /**
    * The current transaction when called inside `transaction()`, otherwise the root connection.
