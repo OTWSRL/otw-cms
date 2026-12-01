@@ -9,6 +9,7 @@ import type {
 import { ContentError } from '@otwdesign/sdk'
 import { eq, inArray } from 'drizzle-orm'
 import type { AccountService } from './accounts'
+import { AuthError, normalizeEmail } from './auth'
 import type { MetaDefinition } from '@otwdesign/sdk'
 import { MetaStore } from './content-meta'
 import { users } from './core-schema'
@@ -147,5 +148,35 @@ export function createUsersService({ db, fields, accounts }: UsersServiceOptions
       }),
 
     isVerified: (userId) => accounts.isVerified(userId),
+
+    async findByEmail(email) {
+      if (typeof email !== 'string') return null
+      const clean = normalizeEmail(email)
+      if (clean === '' || clean.length > 254) return null
+      const [found] = await db.current
+        .select(userColumns)
+        .from(users)
+        .where(eq(users.email, clean))
+        .limit(1)
+      return found ?? null
+    },
+
+    canRegister: () => accounts.canRegister(),
+
+    async register(input, origin) {
+      if (!accounts.canRegister()) return false
+      // The link in the email is the site's own: an address of the web, and nothing but.
+      if (typeof origin !== 'string' || !URL.canParse(origin)) return false
+      const site = new URL(origin)
+      if (site.protocol !== 'https:' && site.protocol !== 'http:') return false
+      try {
+        await accounts.register({ email: input?.email, name: input?.name }, site.origin)
+        return true
+      } catch (error) {
+        // An address that isn't one, a name too long: nothing was sent.
+        if (error instanceof AuthError) return false
+        throw error
+      }
+    },
   }
 }

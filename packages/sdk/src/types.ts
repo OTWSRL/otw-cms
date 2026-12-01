@@ -2237,6 +2237,26 @@ export interface UsersApi {
   updateMeta(userId: string, changes: UserMetaChanges): Promise<UserMetaValues>
   /** Whether the user has proved their email address, by using a link sent to it. */
   isVerified(userId: string): Promise<boolean>
+  /**
+   * The account with an email address, in any case, or `null`: `get_user_by('email')`. An
+   * account isn't proof its address is its holder's: ask `isVerified()` before showing it
+   * anything that belongs to the address.
+   */
+  findByEmail(email: string): Promise<User | null>
+  /** Whether the site takes sign-ups now: Settings › General's switch, and a way to send email. */
+  canRegister(): boolean
+  /**
+   * Signs someone up as the site's own form does, for a plugin that offers it elsewhere (a
+   * tick-box at checkout): an account with no password is made, and its address is emailed a
+   * link to set one, which proves the address. Nobody is signed in by it. An address that
+   * has an account already is emailed that instead, and nothing changes; the answer is the
+   * same either way, so it never tells who has an account.
+   *
+   * `origin` is the site's address as the visitor reached it (an action's `origin`), for the
+   * link. `false` when no email went: sign-ups are closed, the site can't send email, or the
+   * address isn't one.
+   */
+  register(input: { email: string; name?: string }, origin: string): Promise<boolean>
 }
 
 // ── Mail ─────────────────────────────────────────────────────────────────────
