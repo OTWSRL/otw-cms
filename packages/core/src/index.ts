@@ -36,7 +36,7 @@ export { createSafeFetch, isPublicAddress, PrivateAddressError } from './safe-fe
 export type { WebhookStatus } from './core-schema'
 export { ACCOUNT_PATH, signInUrl, type AccountService } from './accounts'
 export type { UsersService } from './users'
-export type { AccountCookies, AccountResolution } from './account-pages'
+export type { AccountCookies, AccountResolution, ConnectScreen } from './account-pages'
 export { localStorage, UPLOADS_PATH } from './media-storage'
 export { isSafeKey } from './media-files'
 export { kindOf } from './media-types'

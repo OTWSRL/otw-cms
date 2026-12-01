@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { CORE_PACKAGES, withCms } from '../config.js'
+import { CORE_PACKAGES, FRAME_RULES, withCms } from '../config.js'
 
 describe('withCms', () => {
   let dir: string
@@ -33,6 +33,37 @@ describe('withCms', () => {
     expect(config.serverExternalPackages).toEqual(['sharp', '@electric-sql/pglite'])
     expect(config.experimental).toEqual({ typedRoutes: true, authInterrupts: true })
     expect(config.poweredByHeader).toBe(false)
+  })
+
+  it('keeps other sites from framing the account and the admin, beside the site’s own headers', async () => {
+    await write({ plugins: [] })
+    const mine = { source: '/blog/:path*', headers: [{ key: 'X-Mine', value: '1' }] }
+    const config = withCms(
+      { headers: async () => [mine] },
+      { config: join(dir, 'cms.config.json') },
+    )
+    const rules = await config.headers!()
+    expect(rules[0]).toEqual(mine)
+    const of = (source: string) =>
+      Object.fromEntries(
+        rules.find((rule) => rule.source === source)!.headers.map((each) => [each.key, each.value]),
+      )
+    for (const source of ['/account', '/account/:path*']) {
+      expect(of(source)).toEqual({
+        'Content-Security-Policy': "frame-ancestors 'none'",
+        'X-Frame-Options': 'DENY',
+      })
+    }
+    for (const source of ['/admin', '/admin/:path*']) {
+      expect(of(source)).toEqual({
+        'Content-Security-Policy': "frame-ancestors 'self'",
+        'X-Frame-Options': 'SAMEORIGIN',
+      })
+    }
+    // A site with no headers of its own gets the same.
+    expect(await withCms({}, { config: join(dir, 'cms.config.json') }).headers!()).toEqual(
+      FRAME_RULES,
+    )
   })
 
   it('explains a broken plugin list', async () => {

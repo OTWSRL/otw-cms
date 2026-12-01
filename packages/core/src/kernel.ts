@@ -1333,7 +1333,22 @@ async function boot(
     hashCost: options.passwordHashing,
   })
   const users = createUsersService({ db, fields: userFields, accounts })
-  for (const action of accountActions({ auth, signIns, accounts, users })) {
+  // The sites Settings lists for the API, read as they stand at each request.
+  let listed: { text: string; origins: readonly string[] } = { text: '', origins: [] }
+  const listedOrigins = (): readonly string[] => {
+    const text = values['api.origins'] ?? ''
+    if (text !== listed.text) {
+      listed = { text, origins: text.split(/\s+/).filter((line) => isBareOrigin(line)) }
+    }
+    return listed.origins
+  }
+  const connections = createConnectionService({
+    db,
+    listedOrigins,
+    getUser: (id) => users.get(id),
+  })
+  for (const route of connectRoutes(connections)) registerApi(CORE, route)
+  for (const action of accountActions({ auth, signIns, accounts, users, connections })) {
     registerAction(CORE, action)
   }
   for (const action of signInActions(signIns)) registerAction(CORE, action)
@@ -1358,21 +1373,6 @@ async function boot(
   })) {
     registerAction(CORE, action)
   }
-  // The sites Settings lists for the API, read as they stand at each request.
-  let listed: { text: string; origins: readonly string[] } = { text: '', origins: [] }
-  const listedOrigins = (): readonly string[] => {
-    const text = values['api.origins'] ?? ''
-    if (text !== listed.text) {
-      listed = { text, origins: text.split(/\s+/).filter((line) => isBareOrigin(line)) }
-    }
-    return listed.origins
-  }
-  const connections = createConnectionService({
-    db,
-    listedOrigins,
-    getUser: (id) => users.get(id),
-  })
-  for (const route of connectRoutes(connections)) registerApi(CORE, route)
   // A key is counted by itself, however many machines use it; a wrong key, by where it came
   // from, so guessing is slow and locks nobody else out.
   const keyLimited = async (request: Request, keyId: string | null): Promise<number | null> => {
@@ -1416,6 +1416,7 @@ async function boot(
     accounts,
     signIns,
     users,
+    connections,
     providers: (next) => signInProviders.links('account', next),
     canUseAdmin: (user) => stores.capabilities.can(user, 'core.access_admin'),
     actionUrl: (name) => actionPath(CORE, name),

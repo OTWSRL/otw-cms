@@ -87,8 +87,17 @@ export interface ActionInput {
   origin: string
 }
 
+/** Core's own id among plugins: what only its actions may do is asked by it. */
+const CORE_ID = 'core'
+
 export interface ActionOutput extends AdminActionResult {
   cookies?: string[]
+  /**
+   * Another site's address to send the browser to, in place of a path on this one. Core's own
+   * alone, for the one action that sends a customer back to the site that asked for them, to
+   * an address the connections service checked: a plugin's is never followed.
+   */
+  external?: string
 }
 
 /** Core's own actions may run signed out (sign in, first-run setup); plugin actions never do. */
@@ -317,6 +326,9 @@ export function createActionHandler(action: InternalAction, deps: ActionDependen
         await deps.adoptAddress?.(user, new URL(site).origin).catch((error: unknown) => {
           deps.logger.error('The Site address could not be saved', { error })
         })
+      }
+      if (result.external !== undefined && deps.pluginId === CORE_ID) {
+        return redirect(result.external, result.cookies)
       }
       if (result.download) return download(result.download)
       const target = safeRedirectPath(result.redirect) ?? back

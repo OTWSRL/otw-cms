@@ -1723,6 +1723,15 @@ export interface SignInProviderLink {
 }
 
 /** What the account pages' template receives: WooCommerce's My Account, by view. */
+/** A site the customer let into their account, as the account page lists it. */
+export interface AccountConnection {
+  id: string
+  /** The site's address: `https://front.example`. */
+  client: string
+  /** When they said it may. */
+  since: Date
+}
+
 export interface AccountTemplateProps {
   view: AccountView
   /** The signed-in person; `null` signed out. */
@@ -1756,6 +1765,11 @@ export interface AccountTemplateProps {
    */
   providers: readonly SignInProviderLink[]
   /**
+   * The other sites this customer let into their account, on the `account` view: post
+   * `actions.disconnect` with `connection` set to one's `id` to end it.
+   */
+  connections: readonly AccountConnection[]
+  /**
    * On `verify`: the sign-in waiting for a code. `null` once it has run out, after ten minutes
    * or too many wrong codes: say so, and link back to `paths.account`.
    */
@@ -1775,6 +1789,8 @@ export interface AccountTemplateProps {
     email: string
     confirmEmail: string
     signOut: string
+    /** Ends a connected site's way in: a field `connection`, one of `connections`' ids. */
+    disconnect: string
   }
   /** The pages' addresses. `verify` takes `?method=` to switch to another way. */
   paths: { account: string; lostPassword: string; verify: string }

@@ -55,5 +55,29 @@ export function withCms(nextConfig = {}, { config = 'cms.config.json', env = pro
       // forbidden() answers admin pages a user may not open with a real 403.
       authInterrupts: true,
     },
+    // The account's pages hold sign-in forms and the question whether another site may see an
+    // account: no other site shows them inside a frame of its own, where a click can be led.
+    // The admin may frame itself and nothing else may.
+    async headers() {
+      const own = (await nextConfig.headers?.()) ?? []
+      return [...own, ...FRAME_RULES]
+    },
   }
 }
+
+const never = [
+  { key: 'Content-Security-Policy', value: "frame-ancestors 'none'" },
+  { key: 'X-Frame-Options', value: 'DENY' },
+]
+const itself = [
+  { key: 'Content-Security-Policy', value: "frame-ancestors 'self'" },
+  { key: 'X-Frame-Options', value: 'SAMEORIGIN' },
+]
+
+/** Which pages no other site may put in a frame. */
+export const FRAME_RULES = [
+  { source: '/account', headers: never },
+  { source: '/account/:path*', headers: never },
+  { source: '/admin', headers: itself },
+  { source: '/admin/:path*', headers: itself },
+]

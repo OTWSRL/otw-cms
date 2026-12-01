@@ -479,6 +479,29 @@ export function AccountTemplate(props: AccountTemplateProps) {
           hint="At least 10 characters. Your other sessions will be signed out."
         />
       </Form>
+      {props.connections.length > 0 && (
+        <>
+          <h2>Connected sites</h2>
+          <p>These sites can see your account. Disconnect one to end that at once.</p>
+          <ul className="account-connections">
+            {props.connections.map((connection) => (
+              <li key={connection.id}>
+                <form method="post" action={actions.disconnect} className="account-form">
+                  <input type="hidden" name="connection" value={connection.id} />
+                  <strong>{new URL(connection.client).host}</strong>, since{' '}
+                  {connection.since.toISOString().slice(0, 10)}{' '}
+                  <button
+                    type="submit"
+                    aria-label={`Disconnect ${new URL(connection.client).host}`}
+                  >
+                    Disconnect
+                  </button>
+                </form>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
       <Slot name="account.sections" props={{ user }} />
       <form method="post" action={actions.signOut} className="account-sign-out">
         <button type="submit">Sign out</button>

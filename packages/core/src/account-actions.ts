@@ -3,6 +3,7 @@ import { ActionError, ContentError } from '@otwdesign/sdk'
 import { safeRedirectPath, type InternalAction } from './admin'
 import { ACCOUNT_PATH, type AccountService } from './accounts'
 import { AuthError, type AuthService } from './auth'
+import { ConnectError, type ConnectionService, type ConnectRequest } from './connections'
 import { metaFromForm } from './content-actions'
 import type { UsersService } from './users'
 import { clearedSessionCookies, DEVICE_COOKIE_NAMES } from './session-cookie'
@@ -33,6 +34,7 @@ export interface AccountActionDependencies {
   signIns: SignInService
   accounts: AccountService
   users: UsersService
+  connections: Pick<ConnectionService, 'check' | 'grant' | 'refusal' | 'revoke'>
 }
 
 /** A form's user field inputs as changes; an empty one removes the field. */
@@ -51,6 +53,7 @@ export function accountActions({
   signIns,
   accounts,
   users,
+  connections,
 }: AccountActionDependencies): InternalAction[] {
   const signedIn = (user: User | null): User => {
     if (!user) throw new ActionError('Sign in first.')
@@ -171,6 +174,44 @@ export function accountActions({
       async handler({ form }) {
         const user = await asActionError(() => accounts.confirmEmail(field(form, 'token')))
         return { redirect: ACCOUNT_PATH, notice: `Your email address is now ${user.email}.` }
+      },
+    },
+    {
+      // The customer's answer to a site that asked to be let into their account. Their browser
+      // is sent back to that site either way: with a code, or with the word that they said no.
+      name: 'account-connect',
+      capability: null,
+      async handler({ form, user }) {
+        const customer = signedIn(user)
+        let asked: ConnectRequest
+        try {
+          // Checked again as it comes back: nothing a page was sent with is taken on trust.
+          asked = connections.check({
+            client: field(form, 'client'),
+            redirectUri: field(form, 'redirect_uri'),
+            challenge: field(form, 'code_challenge'),
+            method: field(form, 'code_challenge_method'),
+            state: field(form, 'state'),
+          })
+        } catch (error) {
+          if (error instanceof ConnectError) throw new ActionError(error.message)
+          throw error
+        }
+        if (field(form, 'decision') !== 'allow') {
+          return { external: connections.refusal(asked, 'access_denied') }
+        }
+        return { external: (await connections.grant(customer, asked)).redirect }
+      },
+    },
+    {
+      name: 'account-disconnect',
+      capability: null,
+      async handler({ form, user }) {
+        const customer = signedIn(user)
+        if (!(await connections.revoke(customer.id, field(form, 'connection')))) {
+          throw new ActionError('That site was already disconnected.')
+        }
+        return { redirect: ACCOUNT_PATH, notice: 'That site can no longer see your account.' }
       },
     },
     {

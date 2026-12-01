@@ -12,3 +12,9 @@ export declare function withCms(
   nextConfig?: NextConfig,
   options?: { config?: string; env?: Record<string, string | undefined> },
 ): NextConfig
+
+/** The pages no other site may put in a frame: the account's never, the admin only by itself. */
+export declare const FRAME_RULES: readonly {
+  source: string
+  headers: readonly { key: string; value: string }[]
+}[]

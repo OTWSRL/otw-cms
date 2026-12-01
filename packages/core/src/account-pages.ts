@@ -8,6 +8,7 @@ import type {
 } from '@otwdesign/sdk'
 import { safeRedirectPath } from './admin'
 import { ACCOUNT_PATH, type AccountService } from './accounts'
+import { ConnectError, type ConnectionService } from './connections'
 import type { Flash } from './flash'
 import type { SignInService } from './sign-in'
 import type { UsersService } from './users'
@@ -30,10 +31,31 @@ const TITLES: Readonly<Record<AccountView, string>> = {
   'confirm-email': 'Confirm your email address',
 }
 
+/** Where another site sends a customer to let it into their account. */
+export const CONNECT_PATH = `${ACCOUNT_PATH}/connect`
+
+/**
+ * The screen that asks a signed-in customer whether a site may see their account. Core's own,
+ * whatever the site's templates are: what a person agrees to is said the same way everywhere.
+ */
+export interface ConnectScreen {
+  /** The site that asks, as a browser names it; `null` when the request can't be answered. */
+  client: string | null
+  /** Why nothing can be done, when nothing can: nobody is sent anywhere. */
+  problem: string | null
+  /** Who is signed in, to say whose account it is. */
+  user: { email: string; name: string } | null
+  /** Where the answer is posted, and what goes back with it besides `decision`. */
+  action: string
+  fields: Record<string, string>
+}
+
 /** The account page at a path, with what its template needs, for whoever's asking. */
 export interface AccountResolution {
   props: AccountTemplateProps
   metadata: { title: string; noindex: true; referrer: 'same-origin' | null }
+  /** Set on `/account/connect` for someone signed in: shown in the template's place. */
+  connect?: ConnectScreen
 }
 
 /** The cookies an account page reads besides the session's. */
@@ -48,6 +70,7 @@ export interface AccountPagesOptions {
   accounts: AccountService
   signIns: Pick<SignInService, 'held'>
   users: UsersService
+  connections: Pick<ConnectionService, 'check' | 'list'>
   /** The other services people can sign in at, for a sign-in headed to `next`. */
   providers(next: string | null): SignInProviderLink[]
   canUseAdmin(user: User): boolean
@@ -68,9 +91,40 @@ export function createAccountPages(options: AccountPagesOptions) {
     user: User | null,
     cookies: AccountCookies = { signIn: null, device: null },
   ): Promise<AccountResolution | null> {
-    const page = Object.hasOwn(PAGES, pathname) ? PAGES[pathname]! : null
+    // Another site asking to be let in: checked before anything else is said or done.
+    let connect: ConnectScreen | undefined
+    let back: string | null = null
+    if (pathname === CONNECT_PATH) {
+      const action = options.actionUrl('account-connect')
+      const who = user && { email: user.email, name: user.name }
+      try {
+        const asked = options.connections.check({
+          client: first(searchParams.client),
+          redirectUri: first(searchParams.redirect_uri),
+          challenge: first(searchParams.code_challenge),
+          method: first(searchParams.code_challenge_method),
+          state: first(searchParams.state),
+        })
+        const fields = {
+          client: asked.client,
+          redirect_uri: asked.redirectUri,
+          code_challenge: asked.challenge,
+          code_challenge_method: 'S256',
+          state: asked.state,
+        }
+        // Signed out, they sign in first and come back to this same request, as checked.
+        back = `${CONNECT_PATH}?${new URLSearchParams(fields).toString()}`
+        connect = { client: asked.client, problem: null, user: who, action, fields }
+      } catch (error) {
+        if (!(error instanceof ConnectError)) throw error
+        connect = { client: null, problem: error.message, user: who, action, fields: {} }
+      }
+    }
+    const page = connect ? 'account' : Object.hasOwn(PAGES, pathname) ? PAGES[pathname]! : null
     if (!page) return null
     const view: AccountView = page === 'account' && !user ? 'sign-in' : page
+    const next = back ?? safeRedirectPath(first(searchParams.next))
+    const shown = view === 'account' && user && !connect
     const token =
       view === 'reset' || view === 'confirm-email' ? (first(searchParams.token) ?? '') : ''
     const info =
@@ -101,9 +155,15 @@ export function createAccountPages(options: AccountPagesOptions) {
         newEmail: info?.newEmail ?? null,
         notice: flash ? { kind: flash.kind, message: flash.message } : null,
         menu: view === 'account' && user ? options.menu(ACCOUNT_PATH) : [],
-        next: safeRedirectPath(first(searchParams.next)),
-        providers:
-          view === 'sign-in' ? options.providers(safeRedirectPath(first(searchParams.next))) : [],
+        next,
+        providers: view === 'sign-in' ? options.providers(next) : [],
+        connections: shown
+          ? (await options.connections.list(user.id)).map((each) => ({
+              id: each.id,
+              client: each.client,
+              since: each.createdAt,
+            }))
+          : [],
         signIn: held && {
           method: held.methods.find((method) => method.id === asked) ?? held.methods[0]!,
           methods: held.methods,
@@ -121,6 +181,7 @@ export function createAccountPages(options: AccountPagesOptions) {
           email: action('email'),
           confirmEmail: action('confirm-email'),
           signOut: action('sign-out'),
+          disconnect: action('disconnect'),
         },
         paths: {
           account: ACCOUNT_PATH,
@@ -132,10 +193,12 @@ export function createAccountPages(options: AccountPagesOptions) {
       // `no-referrer`: with it, browsers post the page's forms with `Origin: null`, which the
       // actions refuse as cross-site.
       metadata: {
-        title: TITLES[view],
+        title: connect && user ? 'Connect a site' : TITLES[view],
         noindex: true,
         referrer: token ? 'same-origin' : null,
       },
+      // A request that can't be answered is said so to anyone; a good one, to who is signed in.
+      ...(connect && (user || connect.problem) ? { connect } : {}),
     }
   }
 }

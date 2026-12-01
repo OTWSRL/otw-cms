@@ -20,6 +20,7 @@ import { siteTemplates } from '../site-registry'
 import { getKernel } from '../runtime/kernel'
 import { getCurrentUser, signInCookies } from '../runtime/session'
 import { AccountTemplate } from './account'
+import { ConnectScreen } from './connect'
 import { ArchiveTemplate, EntryTemplate } from './templates'
 import {
   parseSearchParams,
@@ -258,6 +259,8 @@ async function Content({ resolution }: { resolution: ContentResolution }) {
 
 /** The account pages in the site's own template, or the default. */
 async function Account({ resolution }: { resolution: AccountResolution }) {
+  // Whether another site may see the account is asked by core's own screen, on every site.
+  if (resolution.connect) return <ConnectScreen {...resolution.connect} />
   const Template = (await siteTemplates())?.account ?? AccountTemplate
   return <Template {...resolution.props} />
 }
