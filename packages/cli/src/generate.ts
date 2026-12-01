@@ -252,7 +252,7 @@ export function managedFiles(
       "export { AdminNotFound as default } from '@otwdesign/next/admin'",
     ]),
     adminRoute('app/(cms)/api/p/[...path]/route.ts', [
-      "export { DELETE, GET, PATCH, POST, PUT } from '@otwdesign/next/api'",
+      "export { DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT } from '@otwdesign/next/api'",
       dynamic,
     ]),
     // The media library's files, as wp-content/uploads. A plugin may keep them elsewhere, so

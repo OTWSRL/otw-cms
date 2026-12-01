@@ -26,6 +26,44 @@ export interface ApiEntry {
   rateLimit?: RateLimit
   /** The scope an API key needs to call it; without one, the route takes no keys. */
   scope?: string
+  /** Which other sites' pages may call it from a browser, and with which headers. */
+  cors?: CorsRule
+}
+
+/** A route's CORS, checked and tidied when the route was registered. */
+export interface CorsRule {
+  origins: 'any' | 'listed'
+  /** Lower case. */
+  headers: readonly string[]
+  expose: readonly string[]
+}
+
+const HEADER_NAME = /^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$/
+/** What no other site's page sets or reads, whatever a route asks. */
+const NEVER = new Set(['cookie', 'set-cookie', 'host', 'origin'])
+
+/** A route's `cors` as it may be declared, or an error naming what's wrong with it. */
+export function checkedCors(cors: unknown, what: string): CorsRule {
+  const fail = (problem: string): never => {
+    throw new Error(`${what} has a "cors" that ${problem}`)
+  }
+  const { origins, headers = [], expose = [] } = (cors ?? {}) as Record<string, unknown>
+  if (typeof cors !== 'object' || cors === null) fail('isn’t an object')
+  if (origins !== 'any' && origins !== 'listed') fail('needs origins: "any" or "listed"')
+  const names = (list: unknown, kind: string): string[] => {
+    if (!Array.isArray(list) || list.length > 10) fail(`lists ${kind} as up to ten names`)
+    return (list as unknown[]).map((name) => {
+      if (typeof name !== 'string' || !HEADER_NAME.test(name) || NEVER.has(name.toLowerCase())) {
+        fail(`names a header no page may ${kind === 'headers' ? 'send' : 'read'}: ${String(name)}`)
+      }
+      return (name as string).toLowerCase()
+    })
+  }
+  return {
+    origins: origins as CorsRule['origins'],
+    headers: names(headers, 'headers'),
+    expose: names(expose, 'expose'),
+  }
 }
 
 /** Says whether a request is within a route's limit: `null`, or the seconds to wait. */
@@ -61,6 +99,10 @@ export interface ApiDependencies {
   ): Promise<{ user: User; key: ApiKey } | { refused: KeyRefusal }>
   /** Whether this key, or this address after a wrong key, may go on: `null`, or seconds to wait. */
   keyLimited(request: Request, keyId: string | null): Promise<number | null>
+  /** The other sites listed in Settings, for routes whose `cors` asks for listed ones. */
+  listedOrigins(): readonly string[]
+  /** The site's own public address, as this request reached it. */
+  siteOrigin(request: Request): string
 }
 
 /** What a visitor over a route's limit is answered: when to come back, and nothing else. */
@@ -71,29 +113,140 @@ export function tooManyRequests(retryAfterSeconds: number): Response {
   )
 }
 
+/** A request without its cookies: what a handler is given when another site's page sent it. */
+function withoutCookies(request: Request): Request {
+  const headers = new Headers(request.headers)
+  headers.delete('cookie')
+  return new Request(request, { headers })
+}
+
 export async function dispatchApi(
   router: Router<ApiEntry>,
-  request: Request,
-  { logger, origins, userForSession, limited, keyFor, keyLimited }: ApiDependencies,
+  incoming: Request,
+  {
+    logger,
+    origins,
+    userForSession,
+    limited,
+    keyFor,
+    keyLimited,
+    listedOrigins,
+    siteOrigin,
+  }: ApiDependencies,
 ): Promise<Response> {
-  const url = new URL(request.url)
-  const method = request.method.toUpperCase()
+  const url = new URL(incoming.url)
+  const method = incoming.method.toUpperCase()
   const matches = router.matchAll(url.pathname)
   if (matches.length === 0) return errorResponse(404, 'Not found')
 
-  const match = matches.find((m) => m.route.value.method === method)
+  // Browsers send Origin on cross-site form posts and fetches; server-to-server calls
+  // (payment webhooks) send none.
+  const origin = incoming.headers.get('origin')
+  const foreign = origin !== null && !isSiteOrigin(origin, incoming, origins)
+  const lets = (cors: CorsRule | undefined): cors is CorsRule =>
+    cors !== undefined && (cors.origins === 'any' || listedOrigins().includes(origin ?? ''))
+
+  // A browser asking, before a request from another site's page, whether it may send it.
+  if (method === 'OPTIONS') {
+    const asked = incoming.headers.get('access-control-request-method')?.toUpperCase()
+    if (!foreign || !asked) {
+      const allow = [...new Set(matches.map((m) => m.route.value.method)), 'OPTIONS'].join(', ')
+      return new Response(null, { status: 204, headers: { Allow: allow } })
+    }
+    const target = matches.find((m) => m.route.value.method === (asked === 'HEAD' ? 'GET' : asked))
+    const cors = target?.route.value.cors
+    if (!lets(cors)) return errorResponse(403, 'Cross-origin request blocked')
+    return new Response(null, {
+      status: 204,
+      headers: {
+        ...corsHeaders(cors, origin!),
+        'access-control-allow-methods': asked,
+        'access-control-allow-headers': ['content-type', 'authorization', ...cors.headers].join(
+          ', ',
+        ),
+        'access-control-max-age': '600',
+      },
+    })
+  }
+
+  // HEAD is GET without the body, as HTTP has it.
+  const head = method === 'HEAD'
+  const match = matches.find((m) => m.route.value.method === (head ? 'GET' : method))
   if (!match) {
     const allow = [...new Set(matches.map((m) => m.route.value.method))].join(', ')
     return errorResponse(405, 'Method not allowed', { Allow: allow })
   }
 
-  // Browsers send Origin on cross-site form posts and fetches; server-to-server calls
-  // (payment webhooks) send none.
   const safe = SAFE_METHODS.has(method)
-  const origin = request.headers.get('origin')
-  if (!safe && origin && !isSiteOrigin(origin, request, origins)) {
+  const { cors } = match.route.value
+  // Another site's page, on a route that lets it in: its answers say so, and it comes as a
+  // stranger. No cookie it carries is read, by this or by the handler.
+  const crossSite = foreign && lets(cors)
+  if (!safe && foreign && !crossSite) {
     return errorResponse(403, 'Cross-origin request blocked')
   }
+  const request = crossSite ? withoutCookies(incoming) : incoming
+  const answer = async (made: Response | Promise<Response>): Promise<Response> => {
+    let response = await made
+    if (crossSite && cors) {
+      const headers = new Headers(response.headers)
+      for (const [name, value] of Object.entries(corsHeaders(cors, origin!))) {
+        if (name === 'vary') headers.append(name, value)
+        else headers.set(name, value)
+      }
+      response = new Response(response.body, {
+        status: response.status,
+        statusText: response.statusText,
+        headers,
+      })
+    }
+    return head
+      ? new Response(null, { status: response.status, headers: response.headers })
+      : response
+  }
+  return answer(
+    handle(
+      match,
+      request,
+      // The site's address is worked out from the request as it came, before anything is
+      // taken off it.
+      { url, method, safe, origin, crossSite, site: siteOrigin(incoming) },
+      { logger, userForSession, limited, keyFor, keyLimited },
+    ),
+  )
+}
+
+/** What a page on `origin` is told it may do, on a route with this rule. */
+function corsHeaders(cors: CorsRule, origin: string): Record<string, string> {
+  return {
+    // One named site's answer isn't another's: caches keep them apart.
+    ...(cors.origins === 'any'
+      ? { 'access-control-allow-origin': '*' }
+      : { 'access-control-allow-origin': origin, vary: 'Origin' }),
+    ...(cors.expose.length > 0 ? { 'access-control-expose-headers': cors.expose.join(', ') } : {}),
+  }
+}
+
+async function handle(
+  match: { route: { key: string; value: ApiEntry }; params: Record<string, string> },
+  request: Request,
+  asked: {
+    url: URL
+    method: string
+    safe: boolean
+    origin: string | null
+    crossSite: boolean
+    site: string
+  },
+  {
+    logger,
+    userForSession,
+    limited,
+    keyFor,
+    keyLimited,
+  }: Pick<ApiDependencies, 'logger' | 'userForSession' | 'limited' | 'keyFor' | 'keyLimited'>,
+): Promise<Response> {
+  const { url, method, safe, origin, crossSite, site } = asked
 
   // Counted at the door: before the handler, the session or the body are looked at, so a
   // request over the limit costs one statement and learns nothing.
@@ -134,10 +287,11 @@ export async function dispatchApi(
     user: () =>
       (user ??= keyed
         ? Promise.resolve(keyed.user)
-        : safe || origin
+        : !crossSite && (safe || origin)
           ? userForSession(sessionTokenFromHeader(request.headers.get('cookie')))
           : Promise.resolve(null)),
     key: keyed ? { id: keyed.key.id, name: keyed.key.name, scopes: keyed.key.scopes } : null,
+    origin: site,
   }
 
   const { pluginId } = match.route.value

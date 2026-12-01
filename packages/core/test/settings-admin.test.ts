@@ -164,6 +164,7 @@ describe('settings pages', () => {
       },
       { title: 'Email', fields: ['mail.from'] },
       { title: 'Membership', fields: ['users.can_register'] },
+      { title: 'API', fields: ['api.origins'] },
     ])
     expect(layout(kernel, 'shop.store', user)).toEqual([
       { title: 'Gateway', fields: ['gateway.enabled', 'gateway.label'] },

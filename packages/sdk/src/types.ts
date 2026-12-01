@@ -853,6 +853,13 @@ export interface ApiContext {
    * request from a signed-in browser or a stranger. With a key, `user()` is the key's owner.
    */
   key: Pick<ApiKey, 'id' | 'name' | 'scopes'> | null
+  /**
+   * The site's own public address, `https://example.com`, for links this request leads to: in
+   * an email, a payment's return address. Settings › General's Site address, or else the
+   * address the request came to. Never the `Origin` header: on a route with `cors`, that is
+   * another site's.
+   */
+  origin: string
 }
 
 /** What an API key can be allowed, as `cms.auth.scope()` defines it. */
@@ -926,7 +933,28 @@ export interface ApiRoute {
    * scope is answered 401 or 403 before the handler runs.
    */
   scope?: ScopeName
+  /**
+   * Lets pages on other sites call the route from a browser (CORS). Without it, a browser
+   * lets no other site's script read the answer, and an unsafe request from one is refused.
+   * A request from another site is always a stranger's as far as cookies go: the session
+   * cookie, and any cookie of a plugin's, is taken off before the handler runs. Who it is must
+   * come in a header (a cart's token, an API key).
+   */
+  cors?: RouteCors
   handler: ApiHandler
+}
+
+/** Which other sites' pages may call a route, and what they may send and read. */
+export interface RouteCors {
+  /**
+   * `'any'`: every site, for what is public anyway (a catalogue) or goes by a token in a
+   * header. `'listed'`: only the sites in Settings › General's "Sites that may use the API".
+   */
+  origins: 'any' | 'listed'
+  /** Request headers the route reads, besides `Content-Type` and `Authorization`. */
+  headers?: readonly string[]
+  /** Response headers a calling page's script may read. */
+  expose?: readonly string[]
 }
 
 /**

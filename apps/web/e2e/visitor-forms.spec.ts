@@ -1,5 +1,6 @@
 import { networkInterfaces } from 'node:os'
 import { expect, request as playwrightRequest, test } from '@playwright/test'
+import { notice, signInAsAdmin } from './helpers'
 
 // The Library fixture's holds page: a form a signed-out visitor posts with no script, and an
 // API route that each visitor may call twice an hour.
@@ -90,4 +91,73 @@ test('a rate limit counts each visitor by where their connection comes from', as
   }
   // At least one of them isn't the address the first three came from.
   expect(statuses).toContain(200)
+})
+
+test('another site’s page reads and posts only where a route lets it, and comes as a stranger', async ({
+  page,
+  baseURL,
+}) => {
+  // The same server at 127.0.0.1 is another site to a browser: a different origin.
+  const port = new URL(baseURL!).port
+  const other = `http://127.0.0.1:${port}`
+  const api = `${baseURL}/api/p/library`
+  /** What a script on the other site's page gets from a fetch: the answer, or that it was blocked. */
+  const from = (url: string, init: { method?: string; headers?: Record<string, string> } = {}) =>
+    page.evaluate(
+      async ([target, options]) => {
+        try {
+          const response = await fetch(target!, { ...options, credentials: 'include' })
+          return {
+            status: response.status,
+            body: (await response.json()) as Record<string, unknown>,
+            ticket: response.headers.get('library-ticket'),
+          }
+        } catch {
+          return 'blocked'
+        }
+      },
+      [url, init] as const,
+    )
+
+  // Signed in on the site itself, so there is a session a careless route could have used.
+  await signInAsAdmin(page)
+  await page.goto(`${other}/`)
+
+  // Any site may read the hours. `credentials: 'include'` is refused by the browser for `*`.
+  expect(
+    await page.evaluate(
+      async (url) => (await (await fetch(url)).json()) as unknown,
+      `${api}/hours`,
+    ),
+  ).toEqual({ opens: '09:00', closes: '18:00' })
+  // A route that lets no site in: the page can't read it, and can't post to it.
+  expect(await from(`${api}/twice`)).toBe('blocked')
+  // Reserving is for listed sites, and this one isn't yet.
+  const reserve = { method: 'POST', headers: { 'Library-Card': 'C-42' } }
+  expect(await from(`${api}/reserve`, reserve)).toBe('blocked')
+
+  await page.goto('/admin/settings')
+  await page.getByLabel('Sites that may use the API').fill(other)
+  await page.getByRole('button', { name: 'Save Changes' }).click()
+  await notice(page, 'Settings saved.')
+  await page.goto(`${other}/`)
+  // Listed: the post goes through with its header, its page reads the answer and the header
+  // the route exposes, and the admin's session cookie counted for nothing.
+  expect(
+    await page.evaluate(
+      async ([url, card]) => {
+        const response = await fetch(url!, { method: 'POST', headers: { 'Library-Card': card! } })
+        return {
+          body: (await response.json()) as unknown,
+          ticket: response.headers.get('library-ticket'),
+        }
+      },
+      [`${api}/reserve`, 'C-42'] as const,
+    ),
+  ).toEqual({ body: { card: 'C-42', signedIn: false, cookies: false }, ticket: 'T-1' })
+
+  await page.goto('/admin/settings')
+  await page.getByLabel('Sites that may use the API').fill('')
+  await page.getByRole('button', { name: 'Save Changes' }).click()
+  await notice(page, 'Settings saved.')
 })

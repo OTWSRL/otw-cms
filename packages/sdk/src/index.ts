@@ -219,6 +219,11 @@ export interface Settings {
    * pages). Empty means the address each request arrives on. `SITE_URL` overrides it.
    */
   'site.url': string
+  /**
+   * The other sites whose pages may call this site's API routes that ask for listed sites:
+   * one origin to a line, such as `https://shop.example`.
+   */
+  'api.origins': string
   /** Formats numbers and prices, such as `en-US` or `de-DE`. `SITE_LOCALE` overrides it. */
   'site.locale': string
   /**

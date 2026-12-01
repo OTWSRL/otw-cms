@@ -63,6 +63,7 @@ import { resolve as resolvePath } from 'node:path'
 import { AdminMenu, type AdminMenuSection, type MenuIcon } from './admin-menu'
 import {
   apiPath,
+  checkedCors,
   dispatchApi,
   HTTP_METHODS,
   type ApiDependencies,
@@ -123,6 +124,7 @@ import {
   CORE,
   coreActions,
   coreDefinition,
+  isBareOrigin,
   registerCoreCapabilities,
   registerCoreContent,
   registerCoreSettings,
@@ -961,7 +963,17 @@ async function boot(
     stores.apis.add(
       `${pluginId} ${route.method} ${route.path}`,
       apiPath(pluginId, route.path),
-      { pluginId, method: route.method, handler: route.handler, rateLimit, scope: route.scope },
+      {
+        pluginId,
+        method: route.method,
+        handler: route.handler,
+        rateLimit,
+        scope: route.scope,
+        cors:
+          route.cors === undefined
+            ? undefined
+            : checkedCors(route.cors, `API route ${route.method} ${route.path}`),
+      },
       route.method,
     )
   }
@@ -1305,6 +1317,15 @@ async function boot(
     can: (user, capability, ...args) => stores.capabilities.can(user, capability, ...args),
   })) {
     registerAction(CORE, action)
+  }
+  // The sites Settings lists for the API, read as they stand at each request.
+  let listed: { text: string; origins: readonly string[] } = { text: '', origins: [] }
+  const listedOrigins = (): readonly string[] => {
+    const text = values['api.origins'] ?? ''
+    if (text !== listed.text) {
+      listed = { text, origins: text.split(/\s+/).filter((line) => isBareOrigin(line)) }
+    }
+    return listed.origins
   }
   // A key is counted by itself, however many machines use it; a wrong key, by where it came
   // from, so guessing is slow and locks nobody else out.
@@ -2029,6 +2050,7 @@ async function boot(
     keyFor: (request, key, scope) =>
       apiKeys.authenticate(key, scope, clientAddress(request.headers, addressFromProxy)),
     keyLimited,
+    listedOrigins,
     limited,
   })
 }
@@ -2104,6 +2126,7 @@ function buildKernel(input: {
   apiKeys: ApiKeyService
   keyFor: ApiDependencies['keyFor']
   keyLimited: ApiDependencies['keyLimited']
+  listedOrigins: ApiDependencies['listedOrigins']
   limited: LimitCheck
 }): Kernel {
   const { prepared, stores, values, installed, origins } = input
@@ -2303,6 +2326,8 @@ function buildKernel(input: {
         limited: input.limited,
         keyFor: input.keyFor,
         keyLimited: input.keyLimited,
+        listedOrigins: input.listedOrigins,
+        siteOrigin: input.siteOrigin,
       }),
 
     auth: input.auth,

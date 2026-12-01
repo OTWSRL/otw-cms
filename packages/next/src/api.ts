@@ -6,4 +6,14 @@ async function handle(request: Request): Promise<Response> {
   return kernel.handleApi(request)
 }
 
-export { handle as DELETE, handle as GET, handle as PATCH, handle as POST, handle as PUT }
+export {
+  handle as DELETE,
+  handle as GET,
+  // HEAD and OPTIONS reach the CMS too: it answers a browser's question before a request from
+  // another site's page, which Next.js would otherwise answer itself, knowing nothing of it.
+  handle as HEAD,
+  handle as OPTIONS,
+  handle as PATCH,
+  handle as POST,
+  handle as PUT,
+}

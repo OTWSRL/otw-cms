@@ -28,6 +28,18 @@ import { CORE_VERSION } from './version'
 
 export const CORE = 'core'
 
+const MAX_API_ORIGINS = 20
+
+/** A site's address and nothing after it, exactly as a browser names it in `Origin`. */
+export function isBareOrigin(value: string): boolean {
+  try {
+    const url = new URL(value)
+    return (url.protocol === 'https:' || url.protocol === 'http:') && url.origin === value
+  } catch {
+    return false
+  }
+}
+
 function validateOrigin(value: string): string | null {
   try {
     const url = new URL(value)
@@ -71,6 +83,23 @@ const coreSettings: SettingDefinitions = {
       'Public origin used in links sent elsewhere, such as payment return pages. Leave empty to use the address each request arrives on.',
     env: 'SITE_URL',
     validate: validateOrigin,
+  },
+  'api.origins': {
+    type: 'text',
+    multiline: true,
+    label: 'Sites that may use the API',
+    description:
+      'Other sites whose pages may call this site’s APIs from a browser, such as a shop’s pages kept on another address: one to a line, as https://shop.example. Scripts and servers need no entry here.',
+    default: '',
+    maxLength: 2000,
+    validate: (value) => {
+      const lines = value.split(/\s+/).filter(Boolean)
+      if (lines.length > MAX_API_ORIGINS) return `List up to ${MAX_API_ORIGINS} sites.`
+      const wrong = lines.find((line) => !isBareOrigin(line))
+      return wrong
+        ? `“${wrong.slice(0, 60)}” isn’t a site’s address, such as https://shop.example`
+        : null
+    },
   },
   'reading.show_on_front': {
     type: 'select',
@@ -311,6 +340,12 @@ export function registerCoreSettings(layout: SettingsLayoutStore): void {
     page: 'core.general',
     title: 'Membership',
     fields: ['users.can_register'],
+  })
+  layout.section(CORE, {
+    name: 'api',
+    page: 'core.general',
+    title: 'API',
+    fields: ['api.origins'],
   })
   // WordPress's Settings › Reading.
   layout.page(

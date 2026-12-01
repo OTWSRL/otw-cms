@@ -363,6 +363,28 @@ const library = definePlugin({
         }
       },
     })
+    // For pages on other sites: the opening hours any site may read, and a reservation the
+    // sites listed in Settings may make, which says who by a header and never by a cookie.
+    cms.routes.api({
+      method: 'GET',
+      path: '/hours',
+      cors: { origins: 'any' },
+      handler: () => Response.json({ opens: '09:00', closes: '18:00' }),
+    })
+    cms.routes.api({
+      method: 'POST',
+      path: '/reserve',
+      cors: { origins: 'listed', headers: ['Library-Card'], expose: ['Library-Ticket'] },
+      handler: async (request, context) =>
+        Response.json(
+          {
+            card: request.headers.get('library-card'),
+            signedIn: (await context.user()) !== null,
+            cookies: request.headers.has('cookie'),
+          },
+          { headers: { 'library-ticket': 'T-1' } },
+        ),
+    })
     // Twice an hour for each visitor, whoever they say they are.
     cms.routes.api({
       method: 'GET',
