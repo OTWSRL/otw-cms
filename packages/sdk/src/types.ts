@@ -11,6 +11,7 @@ import type {
   Actions,
   CapabilityArgs,
   CapabilityName,
+  ScopeName,
   ContentTypeName,
   EntryMeta,
   EntryMetaKey,
@@ -450,6 +451,12 @@ export interface AuthApi {
   /** Declares one of this plugin's capabilities. Names start with the plugin's id. */
   capability(name: CapabilityName, definition: CapabilityDefinition): void
   /**
+   * Declares something an API key can be allowed, such as `shop.orders:read`: the plugin's id,
+   * what it's about, a colon and what may be done. Give routes that take keys the scope they
+   * need (`scope` on the route). In `setup()` only.
+   */
+  scope(name: ScopeName, definition: ScopeDefinition): void
+  /**
    * Gives any role (including other plugins' roles) these capabilities, like `add_cap()`. Applied
    * once every plugin has set up; a grant to a role no active plugin defines is dropped.
    */
@@ -841,6 +848,46 @@ export interface ApiContext {
    * `Origin`, which browsers send, so another site can't act as the user.
    */
   user(): Promise<User | null>
+  /**
+   * The API key the request came with, on a route that takes keys (`scope`), or `null` for a
+   * request from a signed-in browser or a stranger. With a key, `user()` is the key's owner.
+   */
+  key: Pick<ApiKey, 'id' | 'name' | 'scopes'> | null
+}
+
+/** What an API key can be allowed, as `cms.auth.scope()` defines it. */
+export interface ScopeDefinition {
+  /** In the admin's list of what a key may do: "Read orders". */
+  label: string
+  /**
+   * The capability the same routes ask of a signed-in user. Only someone who holds it can give
+   * a key this scope, and a key works only while its owner still holds it.
+   */
+  capability: CapabilityName
+}
+
+/** A defined scope. */
+export interface ApiScope extends ScopeDefinition {
+  name: ScopeName
+  pluginId: string
+}
+
+/** An API key, without the key itself: that is shown once, when it's made. */
+export interface ApiKey {
+  id: string
+  /** Whose it is. It acts as them, within its scopes. */
+  userId: string
+  name: string
+  /** How it starts (`otw_Ab3dEf9h`), to tell keys apart. */
+  prefix: string
+  scopes: string[]
+  /** The addresses or ranges it may be used from; anywhere, when empty. */
+  allowedAddresses: string[]
+  expiresAt: Date | null
+  /** About when it was last used, to a few minutes. */
+  lastUsedAt: Date | null
+  revokedAt: Date | null
+  createdAt: Date
 }
 
 /** Answers an API request with a standard `Response`. */
@@ -871,6 +918,14 @@ export interface ApiRoute {
    * with: a coupon code, a search, a form that sends an email.
    */
   rateLimit?: RateLimit
+  /**
+   * Lets an API key call the route, when the key has this scope: `Authorization: Bearer otw_…`.
+   * The handler then gets the key's owner from `context.user()` and checks their capability as
+   * for anyone signed in. Without a `scope`, a route takes no keys at all. A signed-in browser
+   * still reaches the route as before; a key that is wrong, expired, revoked or without the
+   * scope is answered 401 or 403 before the handler runs.
+   */
+  scope?: ScopeName
   handler: ApiHandler
 }
 

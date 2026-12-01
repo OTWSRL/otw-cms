@@ -61,7 +61,14 @@ import {
 } from './admin'
 import { resolve as resolvePath } from 'node:path'
 import { AdminMenu, type AdminMenuSection, type MenuIcon } from './admin-menu'
-import { apiPath, dispatchApi, HTTP_METHODS, type ApiEntry, type LimitCheck } from './api'
+import {
+  apiPath,
+  dispatchApi,
+  HTTP_METHODS,
+  type ApiDependencies,
+  type ApiEntry,
+  type LimitCheck,
+} from './api'
 import { clientAddress, clientKey, watchClientAddresses } from './client-address'
 import { imageAddress, imageFile, imageResponse, type ImageFile } from './image-files'
 import { AuthError, createAuthService, type AuthService } from './auth'
@@ -127,6 +134,8 @@ import { HookBus } from './hooks'
 import { consoleLogger, withContext } from './logger'
 import { pendingMigrations, runMigrations } from './migrations'
 import { publicOrigin, type OriginPolicy } from './origins'
+import { apiKeyActions } from './api-key-actions'
+import { createApiKeyService, ScopeStore, type ApiKeyService } from './api-keys'
 import { createPrivacyService, PrivacyStore, type PrivacyService } from './privacy'
 import { accountExporter, privacyActions } from './privacy-core'
 import { checkedRateLimit, createRateLimiter } from './rate-limit'
@@ -356,6 +365,8 @@ export interface Kernel {
   readonly users: UsersService
   /** What the site keeps about a person: the export and the erasure of one person's data. */
   readonly privacy: PrivacyService
+  /** API keys: making, listing and ending them. Requests are checked in `handleApi`. */
+  readonly apiKeys: ApiKeyService
   /** The account page at a site path (`/account`, its reset and email pages), or `null`. */
   resolveAccount(
     pathname: string,
@@ -465,6 +476,10 @@ const RESERVED_PATHS = ['/api', '/_next', '/admin', UPLOADS_PATH]
 const DEFAULT_UPLOADS_DIR = '.data/uploads'
 /** The largest upload without `uploads.maxBytes`: 64 MB. */
 const DEFAULT_MAX_UPLOAD = 64 * 1024 * 1024
+/** What one API key may ask for: ten requests a second, kept up. */
+const API_KEY_LIMIT = { limit: 600, windowSeconds: 60 }
+/** How many wrong API keys one address may send before it waits. */
+const WRONG_KEY_LIMIT = { limit: 20, windowSeconds: 300 }
 const APP = 'app'
 const PINNED = 'Plugins are switched on in the site configuration, so they cannot be changed here.'
 
@@ -698,6 +713,8 @@ async function boot(
   const contentTypes = new ContentTypeStore(assertOpen, stores.capabilities)
   const taxonomies = new TaxonomyStore(assertOpen, stores.capabilities)
   const privacyStore = new PrivacyStore(assertOpen)
+  const scopeStore = new ScopeStore(assertOpen)
+  const routeScopes: { what: string; scope: string }[] = []
   const metaFields = new MetaStore(assertOpen)
   const templates = new TemplateStore(assertOpen)
   // Where entries live on the site, built once every plugin has registered its types.
@@ -935,10 +952,16 @@ async function boot(
         ? undefined
         : checkedRateLimit(route.rateLimit, `API route ${route.method} ${route.path}`)
     if (rateLimit) limitsDeclared = true
+    if (route.scope !== undefined) {
+      if (typeof route.scope !== 'string' || (route.scope as string) === '') {
+        throw new TypeError(`API route ${route.path} names a scope that isn't one`)
+      }
+      routeScopes.push({ what: `API route ${route.method} ${route.path}`, scope: route.scope })
+    }
     stores.apis.add(
       `${pluginId} ${route.method} ${route.path}`,
       apiPath(pluginId, route.path),
-      { pluginId, method: route.method, handler: route.handler, rateLimit },
+      { pluginId, method: route.method, handler: route.handler, rateLimit, scope: route.scope },
       route.method,
     )
   }
@@ -1270,6 +1293,32 @@ async function boot(
     can: (user, capability, ...args) => stores.capabilities.can(user, capability, ...args),
   })
   for (const action of userForms) registerAction(CORE, action)
+  const apiKeys = createApiKeyService({
+    db,
+    scopes: scopeStore,
+    can: (user, capability) => stores.capabilities.can(user, capability as CapabilityName),
+    getUser: (id) => users.get(id),
+  })
+  for (const action of apiKeyActions({
+    apiKeys,
+    users,
+    can: (user, capability, ...args) => stores.capabilities.can(user, capability, ...args),
+  })) {
+    registerAction(CORE, action)
+  }
+  // A key is counted by itself, however many machines use it; a wrong key, by where it came
+  // from, so guessing is slow and locks nobody else out.
+  const keyLimited = async (request: Request, keyId: string | null): Promise<number | null> => {
+    const answer =
+      keyId === null
+        ? await rateLimits.take(
+            'api key refused',
+            clientKey(clientAddress(request.headers, addressFromProxy)),
+            WRONG_KEY_LIMIT,
+          )
+        : await rateLimits.take('api key', `key ${keyId}`, API_KEY_LIMIT)
+    return answer.allowed ? null : answer.retryAfterSeconds
+  }
   const privacy = createPrivacyService({
     store: privacyStore,
     findByEmail: (email) => users.findByEmail(email),
@@ -1498,6 +1547,10 @@ async function boot(
         capability: (name, definition) => {
           inSetup(`capability "${name}"`)
           stores.capabilities.capability(plugin.id, name, definition)
+        },
+        scope: (name, definition) => {
+          inSetup(`scope "${name}"`)
+          scopeStore.define(plugin.id, name, definition)
         },
         grant: (role, capabilities) => {
           inSetup(`granting "${role}"`)
@@ -1906,6 +1959,18 @@ async function boot(
       ),
     ...layout.warnings,
     ...menuWarnings,
+    ...routeScopes
+      .filter(({ scope }) => !scopeStore.get(scope))
+      .map(
+        ({ what, scope }) => `${what} asks for undefined scope "${scope}"; no API key can call it`,
+      ),
+    ...scopeStore
+      .list()
+      .filter((scope) => !stores.capabilities.isDefined(scope.capability))
+      .map(
+        (scope) =>
+          `Scope "${scope.name}" needs undeclared capability "${scope.capability}"; only administrators' keys can have it`,
+      ),
     ...requiredCapabilities
       .filter(({ capability }) => !stores.capabilities.isDefined(capability))
       .map(
@@ -1960,6 +2025,10 @@ async function boot(
     signInProviders: (screen, next) => signInProviders.links(screen, next),
     users,
     privacy,
+    apiKeys,
+    keyFor: (request, key, scope) =>
+      apiKeys.authenticate(key, scope, clientAddress(request.headers, addressFromProxy)),
+    keyLimited,
     limited,
   })
 }
@@ -2032,6 +2101,9 @@ function buildKernel(input: {
   signInProviders: Kernel['signInProviders']
   users: UsersService
   privacy: PrivacyService
+  apiKeys: ApiKeyService
+  keyFor: ApiDependencies['keyFor']
+  keyLimited: ApiDependencies['keyLimited']
   limited: LimitCheck
 }): Kernel {
   const { prepared, stores, values, installed, origins } = input
@@ -2229,6 +2301,8 @@ function buildKernel(input: {
         origins,
         userForSession: (token) => input.auth.userForSession(token),
         limited: input.limited,
+        keyFor: input.keyFor,
+        keyLimited: input.keyLimited,
       }),
 
     auth: input.auth,
@@ -2246,6 +2320,7 @@ function buildKernel(input: {
     accounts: input.accounts,
     users: input.users,
     privacy: input.privacy,
+    apiKeys: input.apiKeys,
     resolveAccount: (pathname, searchParams, user, cookies) =>
       input.resolveAccount(pathname, searchParams, user, cookies),
     signInProviders: input.signInProviders,

@@ -62,6 +62,7 @@ describe('cms migrate', () => {
         'core/0019_identities',
         'core/0020_content_at_scale',
         'core/0021_rate_limits',
+        'core/0022_api_keys',
         'shop/0001_products',
       ],
       backup: null,

@@ -37,6 +37,7 @@ import { ProfileScreen } from './screens/profile'
 import { UserEditScreen } from './screens/user-edit'
 import { UsersDeleteScreen } from './screens/users-delete'
 import { PersonalDataScreen } from './screens/personal-data'
+import { ApiKeysScreen } from './screens/api-keys'
 import { SettingsForm } from './settings-form'
 import { Slot } from '../site/slot'
 
@@ -77,6 +78,11 @@ const SCREENS: Readonly<Record<string, CoreScreen>> = {
     title: 'Personal Data',
     capability: 'core.manage_personal_data',
     Screen: PersonalDataScreen,
+  },
+  '/admin/users/api-keys': {
+    title: 'API Keys',
+    capability: 'core.manage_api_keys',
+    Screen: ApiKeysScreen,
   },
   '/admin/users/delete': {
     title: 'Delete Users',

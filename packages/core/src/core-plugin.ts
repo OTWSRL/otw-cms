@@ -197,6 +197,8 @@ export function registerCoreCapabilities(capabilities: CapabilityStore): void {
   capabilities.capability(CORE, 'core.manage_personal_data', {
     label: 'Export and erase personal data',
   })
+  // Nor this: a key acts for its owner from anywhere, without their password or second step.
+  capabilities.capability(CORE, 'core.manage_api_keys', { label: 'Make API keys' })
   // No role gets it either: the queue shows every plugin's jobs and what they were given.
   capabilities.capability(CORE, 'core.manage_jobs', { label: 'Run and cancel scheduled actions' })
   // WordPress's upload_files: authors and editors; contributors write without uploading.

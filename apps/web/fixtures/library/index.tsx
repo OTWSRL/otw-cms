@@ -46,6 +46,10 @@ declare module '@otwdesign/sdk' {
     'library.manage_loans': true
     'library.manage_settings': true
   }
+  interface Scopes {
+    /** Read the loans with an API key. */
+    'library.loans:read': true
+  }
   interface Jobs {
     /** Does nothing, at the time it's given: what wakes the site's job runner for the tests. */
     'library.tick': Record<string, never>
@@ -183,6 +187,23 @@ const library = definePlugin({
 
     cms.auth.role('librarian', { label: 'Librarian', capabilities: ['core.access_admin'] })
     cms.auth.capability('library.manage_loans', { label: 'Manage loans', roles: ['librarian'] })
+    // The loans, for a script with an API key as well as for a signed-in librarian.
+    cms.auth.scope('library.loans:read', {
+      label: 'Read the loans',
+      capability: 'library.manage_loans',
+    })
+    cms.routes.api({
+      method: 'GET',
+      path: '/loans',
+      scope: 'library.loans:read',
+      handler: async (_request, context) => {
+        const user = await context.user()
+        if (!user || !cms.auth.can(user, 'library.manage_loans')) {
+          return Response.json({ error: 'Sign in, or send an API key.' }, { status: 401 })
+        }
+        return Response.json({ loans: LOANS, by: context.key?.name ?? 'session' })
+      },
+    })
     cms.auth.capability('library.manage_settings', {
       label: 'Change library settings',
       roles: ['librarian'],

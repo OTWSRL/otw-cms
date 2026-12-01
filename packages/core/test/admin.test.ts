@@ -199,6 +199,7 @@ describe('admin pages', () => {
           { key: 'core.user-new', label: 'Add User', url: '/admin/users/new' },
           { key: 'core.roles', label: 'Roles', url: '/admin/users/roles' },
           { key: 'core.personal-data', label: 'Personal Data', url: '/admin/users/personal-data' },
+          { key: 'core.api-keys', label: 'API Keys', url: '/admin/users/api-keys' },
           { key: 'core.profile', label: 'Profile', url: '/admin/profile' },
         ],
       },
@@ -384,6 +385,7 @@ describe('admin pages', () => {
       'core.user-new',
       'core.roles',
       'core.personal-data',
+      'core.api-keys',
       'core.profile',
       'reports.signups',
     ])

@@ -151,8 +151,18 @@ export const CORE_MENU: readonly MenuEntry[] = [
     pluginId: 'core',
     label: 'Personal Data',
     url: '/admin/users/personal-data',
-    order: 3,
+    // Before Profile, which stays last of core's own as WordPress has it.
+    order: 2.3,
     capability: 'core.manage_personal_data',
+    parent: 'users',
+  },
+  {
+    key: 'core.api-keys',
+    pluginId: 'core',
+    label: 'API Keys',
+    url: '/admin/users/api-keys',
+    order: 2.6,
+    capability: 'core.manage_api_keys',
     parent: 'users',
   },
   {

@@ -1,0 +1,457 @@
+import { createHash } from 'node:crypto'
+import type { ApiKey, User } from '@otwdesign/sdk'
+import { sql } from 'drizzle-orm'
+import { describe, expect, it } from 'vitest'
+import { MAX_KEYS_PER_USER } from '../src/api-keys'
+import type { Kernel } from '../src/kernel'
+import { bootKernel, formPost, ORIGIN, plugin, redirectOf, signIn } from './helpers'
+
+declare module '@otwdesign/sdk' {
+  interface Capabilities {
+    'shop.view_orders': true
+    'shop.manage_orders': true
+  }
+  interface Scopes {
+    'shop.orders:read': true
+    'shop.orders:write': true
+  }
+}
+
+/** A shop with orders to read and change by key, and a route that takes no keys. */
+const shop = plugin('shop', {
+  setup(cms) {
+    cms.auth.capability('shop.view_orders', { label: 'View orders', roles: ['editor'] })
+    cms.auth.capability('shop.manage_orders', { label: 'Manage orders' })
+    cms.auth.grant('editor', ['core.manage_api_keys'])
+    // Sees orders, but may not have keys.
+    cms.auth.role('clerk', { label: 'Clerk', capabilities: ['core.access_admin'] })
+    cms.auth.grant('clerk', ['shop.view_orders'])
+    cms.auth.scope('shop.orders:read', { label: 'Read orders', capability: 'shop.view_orders' })
+    cms.auth.scope('shop.orders:write', {
+      label: 'Change orders',
+      capability: 'shop.manage_orders',
+    })
+    const who = async (context: { user(): Promise<User | null>; key: unknown }) => {
+      const user = await context.user()
+      return Response.json({ user: user?.email ?? null, key: context.key })
+    }
+    cms.routes.api({
+      method: 'GET',
+      path: '/orders',
+      scope: 'shop.orders:read',
+      handler: async (_request, context) => {
+        const user = await context.user()
+        if (!user || !cms.auth.can(user, 'shop.view_orders')) {
+          return Response.json({ error: 'No' }, { status: 401 })
+        }
+        return who(context)
+      },
+    })
+    cms.routes.api({
+      method: 'POST',
+      path: '/orders',
+      scope: 'shop.orders:write',
+      handler: (_request, context) => who(context),
+    })
+    cms.routes.api({ method: 'GET', path: '/open', handler: (_request, context) => who(context) })
+  },
+})
+
+const URL_OF = (path: string) => `${ORIGIN}/api/p/shop${path}`
+
+const call = (
+  kernel: Kernel,
+  path: string,
+  key: string | null,
+  init: { method?: string; headers?: Record<string, string> } = {},
+) =>
+  kernel.handleApi(
+    new Request(URL_OF(path), {
+      method: init.method ?? 'GET',
+      headers: { ...(key ? { authorization: `Bearer ${key}` } : {}), ...init.headers },
+    }),
+  )
+
+async function site(options: Parameters<typeof bootKernel>[0] = { plugins: [shop] }) {
+  const kernel = await bootKernel(options)
+  const admin = await signIn(kernel)
+  const make = async (by: User = admin.user, scopes = ['shop.orders:read'], extra = {}) =>
+    kernel.apiKeys.create(by, { name: 'Sync', scopes, ...extra })
+  return { kernel, admin, make }
+}
+
+describe('an API key', () => {
+  it('is shown once: the site keeps its hash and how it starts, nothing more', async () => {
+    const { kernel, admin, make } = await site()
+    const { key, record } = await make()
+    expect(key).toMatch(/^otw_[A-Za-z0-9_-]{43}$/)
+    expect(record).toMatchObject({
+      userId: admin.user.id,
+      name: 'Sync',
+      prefix: key.slice(0, 12),
+      scopes: ['shop.orders:read'],
+      allowedAddresses: [],
+      expiresAt: null,
+      lastUsedAt: null,
+      revokedAt: null,
+    })
+    const stored = (await kernel.db.execute(sql`SELECT * FROM cms_api_keys`)) as unknown as {
+      rows: Record<string, unknown>[]
+    }
+    expect(JSON.stringify(stored.rows)).not.toContain(key.slice(12))
+    expect(stored.rows[0]!.key_hash).toBe(createHash('sha256').update(key).digest('hex'))
+    expect(JSON.stringify(await kernel.apiKeys.list(admin.user.id))).not.toContain(key.slice(12))
+    // Two keys are never the same.
+    expect((await make()).key).not.toBe(key)
+  })
+
+  it('acts as its owner on a route that takes its scope, with no cookie and no Origin', async () => {
+    const { kernel, admin, make } = await site()
+    const { key, record } = await make(admin.user, ['shop.orders:read', 'shop.orders:write'])
+    const read = await call(kernel, '/orders', key)
+    expect(read.status).toBe(200)
+    expect(await read.json()).toEqual({
+      user: admin.user.email,
+      key: { id: record.id, name: 'Sync', scopes: ['shop.orders:read', 'shop.orders:write'] },
+    })
+    const written = await call(kernel, '/orders', key, { method: 'POST' })
+    expect(await written.json()).toMatchObject({ user: admin.user.email })
+    const [listed] = await kernel.apiKeys.list(admin.user.id)
+    expect(listed!.lastUsedAt).toBeInstanceOf(Date)
+  })
+
+  it('speaks for its owner even beside someone else’s session cookie', async () => {
+    const { kernel, admin, make } = await site()
+    const editor = await signIn(kernel, 'editor')
+    const { key } = await make()
+    const response = await call(kernel, '/orders', key, { headers: { cookie: editor.cookie } })
+    expect((await response.json()).user).toBe(admin.user.email)
+  })
+
+  it('opens nothing on a route that takes no keys, and isn’t read from the address', async () => {
+    const { kernel, make } = await site()
+    const { key } = await make()
+    expect(await (await call(kernel, '/open', key)).json()).toEqual({ user: null, key: null })
+    const inAddress = await call(kernel, `/orders?key=${key}&access_token=${key}`, null)
+    expect(inAddress.status).toBe(401)
+  })
+
+  it('is refused, with nothing run, when it is wrong in any way', async () => {
+    const { kernel, make } = await site()
+    const { key } = await make()
+    const last = key.at(-1) === 'A' ? 'B' : 'A'
+    for (const wrong of [
+      `${key.slice(0, -1)}${last}`,
+      key.toLowerCase() === key ? key.toUpperCase() : key.toLowerCase(),
+      `${key}A`,
+      key.slice(0, -1),
+      `otw_${'a'.repeat(43)}`,
+      'otw_x',
+    ]) {
+      const response = await call(kernel, '/orders', wrong)
+      expect(response.status, wrong).toBe(401)
+      expect(response.headers.get('www-authenticate')).toBe('Bearer')
+      expect(await response.json()).toEqual({ error: 'That API key isn’t valid.' })
+    }
+    // Not a key of this site's at all: the route answers as for a stranger.
+    expect((await call(kernel, '/orders', 'sk_live_something')).status).toBe(401)
+    expect((await call(kernel, '/orders', 'otw_')).status).toBe(401)
+    expect(
+      (await call(kernel, '/orders', null, { headers: { authorization: `Basic ${key}` } })).status,
+    ).toBe(401)
+  })
+
+  it('does only what its scopes say', async () => {
+    const { kernel, make } = await site()
+    const { key } = await make()
+    const response = await call(kernel, '/orders', key, { method: 'POST' })
+    expect(response.status).toBe(403)
+    expect(await response.json()).toEqual({ error: 'That API key isn’t allowed to do this.' })
+  })
+
+  it('stops when it is revoked, when its day has passed, and with its owner’s account', async () => {
+    const { kernel, admin, make } = await site()
+    const editor = await signIn(kernel, 'editor')
+    const revoked = await make()
+    expect(await kernel.apiKeys.revoke(admin.user.id, revoked.record.id)).toBe(true)
+    expect((await call(kernel, '/orders', revoked.key)).status).toBe(401)
+    expect(await kernel.apiKeys.revoke(admin.user.id, revoked.record.id)).toBe(false)
+
+    const dated = await make(admin.user, ['shop.orders:read'], {
+      expiresAt: new Date(Date.now() + 60_000),
+    })
+    expect((await call(kernel, '/orders', dated.key)).status).toBe(200)
+    await kernel.db.execute(
+      sql`UPDATE cms_api_keys SET expires_at = now() - interval '1 second' WHERE id = ${dated.record.id}::uuid`,
+    )
+    expect((await call(kernel, '/orders', dated.key)).status).toBe(401)
+
+    const theirs = await make(editor.user)
+    expect((await call(kernel, '/orders', theirs.key)).status).toBe(200)
+    await kernel.auth.acting(admin.user).deleteUsers([editor.user.id])
+    expect((await call(kernel, '/orders', theirs.key)).status).toBe(401)
+  })
+
+  it('never does more than its owner may today: a demotion reaches their keys at once', async () => {
+    const { kernel, make } = await site()
+    const editor = await signIn(kernel, 'editor')
+    const { key } = await make(editor.user)
+    expect((await call(kernel, '/orders', key)).status).toBe(200)
+    await kernel.auth.setRole(editor.user.id, 'author')
+    const response = await call(kernel, '/orders', key)
+    expect(response.status).toBe(403)
+    expect(await response.json()).toEqual({
+      error: 'That API key’s owner is no longer allowed to do this.',
+    })
+    await kernel.auth.setRole(editor.user.id, 'editor')
+    expect((await call(kernel, '/orders', key)).status).toBe(200)
+    // Still allowed to see orders, no longer allowed keys: the key they had stops too.
+    await kernel.auth.setRole(editor.user.id, 'clerk')
+    expect((await call(kernel, '/orders', key)).status).toBe(403)
+  })
+
+  it('works only from the addresses it names, when it names any', async () => {
+    const { kernel, admin, make } = await site({ plugins: [shop], addressFromProxy: true })
+    const { key } = await make(admin.user, ['shop.orders:read'], {
+      allowedAddresses: ['203.0.113.0/24', '2001:db8::1'],
+    })
+    const from = (address: string | null) =>
+      call(kernel, '/orders', key, { headers: address ? { 'x-real-ip': address } : {} })
+    expect((await from('203.0.113.9')).status).toBe(200)
+    expect((await from('2001:db8::1')).status).toBe(200)
+    for (const elsewhere of ['203.0.114.9', '2001:db8::2', null]) {
+      const response = await from(elsewhere)
+      expect(response.status, String(elsewhere)).toBe(403)
+      expect(await response.json()).toEqual({
+        error: 'That API key can’t be used from this address.',
+      })
+    }
+  })
+})
+
+describe('making a key', () => {
+  it('gives it only what its maker could do themselves', async () => {
+    const { kernel, make } = await site()
+    const editor = await signIn(kernel, 'editor')
+    expect(kernel.apiKeys.givable(editor.user).map((scope) => scope.name)).toEqual([
+      'shop.orders:read',
+    ])
+    await expect(
+      make(editor.user, ['shop.orders:read', 'shop.orders:write']),
+    ).rejects.toMatchObject({ code: 'forbidden' })
+    expect(await kernel.apiKeys.list(editor.user.id)).toEqual([])
+  })
+
+  it('needs a name, a scope that exists, a day to come and addresses that are addresses', async () => {
+    const { admin, make } = await site()
+    const refused = [
+      make(admin.user, []),
+      make(admin.user, ['shop.nothing:read']),
+      make(admin.user, [7 as never]),
+      make(admin.user, ['shop.orders:read'], { name: ' ' }),
+      make(admin.user, ['shop.orders:read'], { name: 'n'.repeat(101) }),
+      make(admin.user, ['shop.orders:read'], { expiresAt: new Date(Date.now() - 1000) }),
+      make(admin.user, ['shop.orders:read'], { expiresAt: new Date('nonsense') }),
+      make(admin.user, ['shop.orders:read'], { allowedAddresses: ['office'] }),
+      make(admin.user, ['shop.orders:read'], { allowedAddresses: ['203.0.113.0/33'] }),
+      make(admin.user, ['shop.orders:read'], { allowedAddresses: ['203.0.113.0/8/8'] }),
+      make(admin.user, ['shop.orders:read'], {
+        allowedAddresses: Array.from({ length: 21 }, (_, n) => `203.0.113.${n}`),
+      }),
+    ]
+    for (const attempt of refused) {
+      await expect(attempt).rejects.toMatchObject({ code: 'invalid_input' })
+    }
+  })
+
+  it('stops at a number of keys, counting those still working', async () => {
+    const { kernel, admin, make } = await site()
+    const made: ApiKey[] = []
+    for (let n = 0; n < MAX_KEYS_PER_USER; n++) made.push((await make()).record)
+    await expect(make()).rejects.toMatchObject({ code: 'too_many' })
+    await kernel.apiKeys.revoke(admin.user.id, made[0]!.id)
+    await make()
+  })
+})
+
+describe('limits on keys', () => {
+  it('slows an address that sends wrong keys, and locks nobody out who has a right one', async () => {
+    const { kernel, make } = await site({ plugins: [shop], addressFromProxy: true })
+    const { key } = await make()
+    const wrong = `otw_${'b'.repeat(43)}`
+    const from = (address: string, sent: string) =>
+      call(kernel, '/orders', sent, { headers: { 'x-real-ip': address } })
+    for (let n = 0; n < 20; n++) expect((await from('198.51.100.7', wrong)).status).toBe(401)
+    const slowed = await from('198.51.100.7', wrong)
+    expect(slowed.status).toBe(429)
+    expect(Number(slowed.headers.get('retry-after'))).toBeGreaterThan(0)
+    // The right key still works from there, and a wrong one from elsewhere is only wrong.
+    expect((await from('198.51.100.7', key)).status).toBe(200)
+    expect((await from('198.51.100.8', wrong)).status).toBe(401)
+  })
+
+  it('counts each key by itself, wherever it is used from', async () => {
+    const { kernel, admin, make } = await site({ plugins: [shop], addressFromProxy: true })
+    const busy = await make()
+    const other = await make(admin.user)
+    let last = 200
+    for (let n = 0; n < 601 && last === 200; n++) {
+      last = (
+        await call(kernel, '/orders', busy.key, {
+          headers: { 'x-real-ip': `198.51.100.${n % 250}` },
+        })
+      ).status
+    }
+    expect(last).toBe(429)
+    expect((await call(kernel, '/orders', other.key)).status).toBe(200)
+  })
+})
+
+describe('Users › API Keys', () => {
+  const post = (
+    kernel: Kernel,
+    name: string,
+    fields: Record<string, string | string[]>,
+    cookie: string,
+  ) =>
+    kernel.handleApi(
+      formPost(kernel.actionUrl('core', name), fields, {
+        cookie,
+        referer: `${ORIGIN}/admin/users/api-keys`,
+      }),
+    )
+
+  it('hands a new key over as a file, once, and the key in it works', async () => {
+    const { kernel, admin } = await site()
+    const response = await post(
+      kernel,
+      'api-key-create',
+      { name: 'Stock sync #2', scopes: ['shop.orders:read'], expires: '2099-12-31', addresses: '' },
+      admin.cookie,
+    )
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-disposition')).toBe(
+      'attachment; filename="api-key-stock-sync-2.txt"',
+    )
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    const text = await response.text()
+    const key = /^otw_[A-Za-z0-9_-]{43}$/m.exec(text)![0]
+    expect(text).toContain('May do: shop.orders:read')
+    expect(text).toContain('Works until: 2099-12-31')
+    expect((await call(kernel, '/orders', key)).status).toBe(200)
+    expect(await kernel.apiKeys.list(admin.user.id)).toMatchObject([
+      { name: 'Stock sync #2', prefix: key.slice(0, 12) },
+    ])
+  })
+
+  it('says what is wrong with a form, and makes nothing', async () => {
+    const { kernel, admin } = await site()
+    const forms: Record<string, string | string[]>[] = [
+      { name: '', scopes: ['shop.orders:read'] },
+      { name: 'Sync', scopes: [] },
+      { name: 'Sync', scopes: ['shop.orders:read'], expires: 'tomorrow' },
+      { name: 'Sync', scopes: ['shop.orders:read'], addresses: 'the office' },
+    ]
+    for (const fields of forms) {
+      const refused = redirectOf(kernel, await post(kernel, 'api-key-create', fields, admin.cookie))
+      expect(refused.flash, JSON.stringify(fields)).toMatchObject({ kind: 'error' })
+    }
+    expect(await kernel.apiKeys.list(admin.user.id)).toEqual([])
+  })
+
+  it('is for those allowed to make keys, and each revokes their own', async () => {
+    const { kernel, admin, make } = await site()
+    const author = await signIn(kernel, 'author')
+    const editor = await signIn(kernel, 'editor')
+    const fields = { name: 'Sync', scopes: ['shop.orders:read'] }
+    expect((await post(kernel, 'api-key-create', fields, author.cookie)).status).toBe(403)
+    const mine = await make(editor.user)
+    const admins = await make(admin.user)
+    // An editor can't end an administrator's key; an administrator can end theirs.
+    const refused = redirectOf(
+      kernel,
+      await post(
+        kernel,
+        'api-key-revoke',
+        { key: admins.record.id, owner: admin.user.id },
+        editor.cookie,
+      ),
+    )
+    expect(refused.flash).toEqual({ kind: 'error', message: 'That key isn’t yours to revoke.' })
+    expect((await call(kernel, '/orders', admins.key)).status).toBe(200)
+    // Nor by naming it as one's own.
+    await post(kernel, 'api-key-revoke', { key: admins.record.id }, editor.cookie)
+    expect((await call(kernel, '/orders', admins.key)).status).toBe(200)
+
+    const done = redirectOf(
+      kernel,
+      await post(kernel, 'api-key-revoke', { key: mine.record.id }, editor.cookie),
+    )
+    expect(done.flash).toEqual({
+      kind: 'notice',
+      message: 'Key revoked. It stopped working at once.',
+    })
+    expect((await call(kernel, '/orders', mine.key)).status).toBe(401)
+    const theirs = await make(editor.user)
+    await post(
+      kernel,
+      'api-key-revoke',
+      { key: theirs.record.id, owner: editor.user.id },
+      admin.cookie,
+    )
+    expect((await call(kernel, '/orders', theirs.key)).status).toBe(401)
+  })
+})
+
+describe('defining scopes', () => {
+  const withScope = (name: string, definition: unknown, id = 'shop') =>
+    bootKernel({
+      plugins: [
+        plugin(id, {
+          setup(cms) {
+            cms.auth.capability('shop.view_orders', { label: 'View orders' })
+            cms.auth.scope(name as never, definition as never)
+          },
+        }),
+      ],
+    })
+
+  it('takes a name under the plugin, a label and a capability, once', async () => {
+    const good = { label: 'Read orders', capability: 'shop.view_orders' }
+    const kernel = await withScope('shop.orders:read', good)
+    expect(kernel.apiKeys.scopes()).toEqual([
+      { name: 'shop.orders:read', pluginId: 'shop', ...good },
+    ])
+    for (const name of [
+      'orders:read',
+      'shop.orders',
+      'Shop.orders:read',
+      'other.orders:read',
+      '',
+    ]) {
+      await expect(withScope(name, good), name).rejects.toThrow()
+    }
+    await expect(withScope('shop.orders:read', { ...good, label: '' })).rejects.toThrow(/label/)
+    await expect(withScope('shop.orders:read', { label: 'Read' })).rejects.toThrow(/capability/)
+  })
+
+  it('warns of a route whose scope nobody defined', async () => {
+    const kernel = await bootKernel({
+      plugins: [
+        plugin('shop', {
+          setup(cms) {
+            cms.routes.api({
+              method: 'GET',
+              path: '/orders',
+              scope: 'shop.orders:read' as never,
+              handler: () => Response.json({}),
+            })
+          },
+        }),
+      ],
+    })
+    expect(kernel.warnings).toEqual([
+      'API route GET /orders asks for undefined scope "shop.orders:read"; no API key can call it',
+    ])
+  })
+})

@@ -188,6 +188,7 @@ test.describe('wider screens', () => {
       'Add User',
       'Roles',
       'Personal Data',
+      'API Keys',
       'Profile',
     ])
     await submenu(page, 'Users').getByRole('link', { name: 'Roles' }).click()

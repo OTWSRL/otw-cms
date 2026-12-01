@@ -574,4 +574,31 @@ export const coreMigrations: Migration[] = [
       )
     },
   },
+  {
+    // API keys: how scripts and other servers act on the site. Only a hash of a key is kept;
+    // its first characters are, to tell keys apart in the admin.
+    id: '0022_api_keys',
+    up: async (db) => {
+      await db.execute(sql`
+        CREATE TABLE cms_api_keys (
+          id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+          -- Whose it is. A key acts as its owner and goes with their account.
+          user_id uuid NOT NULL REFERENCES cms_users (id) ON DELETE CASCADE,
+          name text NOT NULL CHECK (name <> ''),
+          prefix text NOT NULL,
+          key_hash text NOT NULL UNIQUE,
+          scopes text[] NOT NULL,
+          -- Where it may be used from; anywhere, when null.
+          allowed_addresses text[],
+          expires_at timestamptz,
+          last_used_at timestamptz,
+          revoked_at timestamptz,
+          created_at timestamptz NOT NULL DEFAULT now()
+        )
+      `)
+      await db.execute(
+        sql`CREATE INDEX cms_api_keys_user_idx ON cms_api_keys (user_id, created_at DESC)`,
+      )
+    },
+  },
 ]

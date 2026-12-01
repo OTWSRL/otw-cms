@@ -410,6 +410,54 @@ test('an administrator downloads what the site keeps about a person, and erases 
   )
 })
 
+test('an administrator makes an API key, a script uses it, and revoking ends it', async ({
+  page,
+  request,
+}) => {
+  await signIn(page, ADMIN)
+  await openSection(page, 'Users')
+  await submenu(page, 'Users').getByRole('link', { name: 'API Keys' }).click()
+  await expect(page.getByRole('heading', { name: 'API Keys', level: 1 })).toBeVisible()
+  await expect(page.getByText('You have no keys.')).toBeVisible()
+
+  await page.getByLabel('Name').fill('Stock sync')
+  await page.getByLabel('Read the loans').check()
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Create Key' }).click(),
+  ])
+  expect(download.suggestedFilename()).toBe('api-key-stock-sync.txt')
+  const key = /^otw_[A-Za-z0-9_-]{43}$/m.exec(readFileSync(await download.path(), 'utf8'))![0]
+  // The key is in the file and nowhere on the page or in its address.
+  expect(page.url()).not.toContain('otw_')
+  await page.reload()
+  const row = page.getByRole('row', { name: /Stock sync/ })
+  await expect(row).toContainText(`${key.slice(0, 12)}…`)
+  await expect(row).toContainText('Read the loans')
+  expect(await page.content()).not.toContain(key.slice(12))
+
+  // A script with no session: the key alone opens the loans, and nothing opens without it.
+  const loans = '/api/p/library/loans'
+  expect((await request.get(loans)).status()).toBe(401)
+  const answered = await request.get(loans, { headers: { authorization: `Bearer ${key}` } })
+  expect(answered.status()).toBe(200)
+  const body = (await answered.json()) as { by: string; loans: { id: string }[] }
+  expect(body.by).toBe('Stock sync')
+  expect(body.loans.map((loan) => loan.id)).toContain('L-1001')
+  const wrong = await request.get(loans, {
+    headers: { authorization: `Bearer otw_${'a'.repeat(43)}` },
+  })
+  expect(wrong.status()).toBe(401)
+
+  await row.hover()
+  await row.getByRole('button', { name: 'Revoke Stock sync' }).click()
+  await notice(page, 'Key revoked. It stopped working at once.')
+  await expect(page.getByText('You have no keys.')).toBeVisible()
+  expect((await request.get(loans, { headers: { authorization: `Bearer ${key}` } })).status()).toBe(
+    401,
+  )
+})
+
 test('signing out ends the session', async ({ page }) => {
   await signIn(page, ADMIN)
   await page.getByRole('button', { name: /^Howdy, Ada Admin/ }).click()

@@ -263,6 +263,12 @@ export interface Settings {
   'users.can_register': boolean
 }
 
+/**
+ * Scope name -> `true`: what an API key can be allowed, such as `shop.orders:read`. Declare
+ * yours here and define each with `cms.auth.scope()`.
+ */
+export interface Scopes {}
+
 /** Capability name -> `true`. Admin pages and actions each require one. */
 export interface Capabilities {
   /** Use the admin at all: every admin screen needs it, on top of its own capability. */
@@ -291,6 +297,11 @@ export interface Capabilities {
    * until a role is granted it: an export is everything the site keeps about someone.
    */
   'core.manage_personal_data': true
+  /**
+   * Make API keys of one's own, in Users › API Keys. Only administrators have it until a role
+   * is granted it. A key does what its scopes say and never more than its owner may.
+   */
+  'core.manage_api_keys': true
   /**
    * See the job queue in Tools › Scheduled Actions, and run or cancel its jobs. Only
    * administrators have it until a role is granted it: a job's arguments can name anything.
@@ -428,6 +439,8 @@ export type EventName = keyof Events & string
 export type JobName = keyof Jobs & string
 /** Any declared service's name. */
 export type ServiceName = keyof Services & string
+/** Any declared API key scope's name. */
+export type ScopeName = keyof Scopes & string
 /** Any declared setting's key. */
 export type SettingName = keyof Settings & string
 /** Any declared content type's name. */

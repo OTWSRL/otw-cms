@@ -1,5 +1,14 @@
+import { bearerKey, type KeyRefusal } from './api-keys'
 import { isSiteOrigin, type OriginPolicy } from './origins'
-import type { ApiContext, ApiHandler, HttpMethod, Logger, RateLimit, User } from '@otwdesign/sdk'
+import type {
+  ApiContext,
+  ApiHandler,
+  ApiKey,
+  HttpMethod,
+  Logger,
+  RateLimit,
+  User,
+} from '@otwdesign/sdk'
 import { ForbiddenError, HttpError } from '@otwdesign/sdk'
 import type { Router } from './router'
 import { sessionTokenFromHeader } from './session-cookie'
@@ -15,6 +24,8 @@ export interface ApiEntry {
   handler: ApiHandler
   /** How often one visitor may call it; checked here, before the handler. */
   rateLimit?: RateLimit
+  /** The scope an API key needs to call it; without one, the route takes no keys. */
+  scope?: string
 }
 
 /** Says whether a request is within a route's limit: `null`, or the seconds to wait. */
@@ -26,6 +37,13 @@ export type LimitCheck = (
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 
+/** What a key holder is told when their key is real but may not do this. */
+const REFUSALS: Record<Exclude<KeyRefusal, 'invalid'>, string> = {
+  address: 'That API key can’t be used from this address.',
+  scope: 'That API key isn’t allowed to do this.',
+  capability: 'That API key’s owner is no longer allowed to do this.',
+}
+
 export function apiPath(pluginId: string, path: string): string {
   return `${API_PREFIX}/${pluginId}${path === '/' ? '' : path}`
 }
@@ -35,6 +53,14 @@ export interface ApiDependencies {
   origins: OriginPolicy
   userForSession(token: string | null): Promise<User | null>
   limited: LimitCheck
+  /** Who a request's API key speaks for on a route with this scope, or why it's turned away. */
+  keyFor(
+    request: Request,
+    key: string,
+    scope: string,
+  ): Promise<{ user: User; key: ApiKey } | { refused: KeyRefusal }>
+  /** Whether this key, or this address after a wrong key, may go on: `null`, or seconds to wait. */
+  keyLimited(request: Request, keyId: string | null): Promise<number | null>
 }
 
 /** What a visitor over a route's limit is answered: when to come back, and nothing else. */
@@ -48,7 +74,7 @@ export function tooManyRequests(retryAfterSeconds: number): Response {
 export async function dispatchApi(
   router: Router<ApiEntry>,
   request: Request,
-  { logger, origins, userForSession, limited }: ApiDependencies,
+  { logger, origins, userForSession, limited, keyFor, keyLimited }: ApiDependencies,
 ): Promise<Response> {
   const url = new URL(request.url)
   const method = request.method.toUpperCase()
@@ -77,16 +103,41 @@ export async function dispatchApi(
     if (wait !== null) return tooManyRequests(wait)
   }
 
+  // A request with an API key is its owner's, on a route that takes keys and for a key that
+  // has the route's scope. Settled here, before the handler: a key that is wrong, or that may
+  // not do this, never reaches the plugin's code. The cookie is not looked at beside a key.
+  const { scope } = match.route.value
+  const presented = scope ? bearerKey(request) : null
+  let keyed: { user: User; key: ApiKey } | null = null
+  if (scope && presented !== null) {
+    const found = await keyFor(request, presented, scope)
+    if ('refused' in found) {
+      if (found.refused === 'invalid') {
+        // Wrong keys are counted by where they come from: guessing is slow, and nobody else
+        // is locked out by it.
+        const wait = await keyLimited(request, null)
+        if (wait !== null) return tooManyRequests(wait)
+        return errorResponse(401, 'That API key isn’t valid.', { 'WWW-Authenticate': 'Bearer' })
+      }
+      return errorResponse(403, REFUSALS[found.refused])
+    }
+    const wait = await keyLimited(request, found.key.id)
+    if (wait !== null) return tooManyRequests(wait)
+    keyed = found
+  }
+
   // Unsafe requests act as the user only with this site's Origin, as admin actions do: a cookie
   // on a request no browser vouched for stays anonymous. Looked up only if the handler asks.
   let user: Promise<User | null> | undefined
   const context: ApiContext = {
     params: match.params,
     user: () =>
-      (user ??=
-        safe || origin
+      (user ??= keyed
+        ? Promise.resolve(keyed.user)
+        : safe || origin
           ? userForSession(sessionTokenFromHeader(request.headers.get('cookie')))
           : Promise.resolve(null)),
+    key: keyed ? { id: keyed.key.id, name: keyed.key.name, scopes: keyed.key.scopes } : null,
   }
 
   const { pluginId } = match.route.value
