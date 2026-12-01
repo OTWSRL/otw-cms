@@ -1,5 +1,12 @@
 # @otwdesign/admin-ui
 
+## 1.19.0
+
+### Patch Changes
+
+- Updated dependencies [85b2d17]
+  - @otwdesign/sdk@1.19.0
+
 ## 1.18.0
 
 ### Patch Changes
