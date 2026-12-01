@@ -7,6 +7,7 @@ import { AuthError, type AuthService } from './auth'
 import type { UsersService } from './users'
 
 export const PROFILE_PATH = '/admin/profile'
+const USERS_PATH = '/admin/users'
 
 function field(form: FormData, name: string): string {
   const value = form.get(name)
@@ -139,6 +140,38 @@ export function userActions(deps: UserActionDependencies): InternalAction[] {
         return {
           redirect: `/admin/users/${subject.id}`,
           notice: `${subject.name || subject.email} is now logged out everywhere.`,
+        }
+      },
+    },
+    {
+      // users.php's Delete, from its confirmation screen.
+      name: 'users-delete',
+      capability: 'core.manage_users',
+      async handler({ form, user }) {
+        const by = user!
+        const ids = [...new Set(form.getAll('users'))].filter(
+          (value): value is string => typeof value === 'string',
+        )
+        if (ids.length === 0) throw new ActionError('Select the users to delete.')
+        // A plugin's narrowing is asked first; the service holds the ceiling whatever it says.
+        for (const target of await auth.getUsers(ids)) {
+          if (target.id === by.id) throw new ActionError('You can’t delete your own account.')
+          if (!can(by, 'core.delete_user', target)) {
+            throw new ActionError(`You can’t delete ${target.email}.`)
+          }
+        }
+        let reassignTo: string | null = null
+        if (field(form, 'content') === 'reassign') {
+          const heir = await users.findByEmail(field(form, 'reassign_to'))
+          if (!heir) {
+            throw new ActionError('No user has that email address. Their content was not moved.')
+          }
+          reassignTo = heir.id
+        }
+        const deleted = await asActionError(() => auth.acting(by).deleteUsers(ids, { reassignTo }))
+        return {
+          redirect: USERS_PATH,
+          notice: deleted.length === 1 ? 'User deleted.' : `${deleted.length} users deleted.`,
         }
       },
     },

@@ -127,6 +127,16 @@ export interface Actions {
     terms: Term[]
     previous: Term[]
   }
+  /**
+   * A user is about to be deleted, like `delete_user`. Runs in the delete's transaction with
+   * the account still there: move or blank what your plugin keeps of theirs. `reassignTo` is
+   * who their content goes to, or `null` when it's left without an author. Rows that refer to
+   * the account go, or lose it, by their own `ON DELETE` rule. To refuse a deletion, narrow the
+   * `core.delete_user` capability: a handler that throws is logged and the user still goes.
+   */
+  'user.deleting': { user: User; reassignTo: User | null }
+  /** A user was deleted, like `deleted_user`. Runs in the delete's transaction. */
+  'user.deleted': { user: User; reassignTo: User | null }
   /** A file was added to the library: `add_attachment`. Runs in the upload's transaction. */
   'media.uploaded': { item: MediaItem }
   /** A file's details changed: `attachment_updated`. */
@@ -311,6 +321,11 @@ export interface MetaCapabilities {
    * the target and a role that allows everything `role` does. Nobody changes their own role.
    */
   'core.promote_user': [target: User | null, role: string]
+  /**
+   * Delete `target`'s account. Needs `core.edit_user` for them; nobody deletes their own.
+   * Extend it to keep accounts your plugin can't lose yet.
+   */
+  'core.delete_user': [target: User]
 }
 
 /**

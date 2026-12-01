@@ -1,4 +1,4 @@
-import { FormButton, FormField, FormTable, SubmitButton } from '@otwdesign/admin-ui'
+import { ButtonLink, FormButton, FormField, FormTable, SubmitButton } from '@otwdesign/admin-ui'
 import type { Kernel } from '@otwdesign/core'
 import type { SearchParams, User } from '@otwdesign/sdk'
 import { Slot } from '../../site/slot'
@@ -123,6 +123,16 @@ export async function UserEditScreen({
             Log Out Everywhere
           </FormButton>
         </FormField>
+        {kernel.can(user, 'core.delete_user', target) && (
+          <FormField
+            label="Delete"
+            description={`Asks first, and what to do with what ${who} wrote.`}
+          >
+            <ButtonLink variant="delete" href={`/admin/users/delete?users=${target.id}`}>
+              Delete User
+            </ButtonLink>
+          </FormField>
+        )}
       </FormTable>
       <Slot name="admin.user" props={{ user, target }} />
     </AdminScreen>

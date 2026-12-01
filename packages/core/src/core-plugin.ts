@@ -186,7 +186,7 @@ export function registerCoreCapabilities(capabilities: CapabilityStore): void {
   capabilities.capability(CORE, 'core.access_admin', { label: 'Use the admin' })
   capabilities.capability(CORE, 'core.manage_plugins', { label: 'Activate and deactivate plugins' })
   capabilities.capability(CORE, 'core.manage_settings', { label: 'Change settings' })
-  capabilities.capability(CORE, 'core.manage_users', { label: 'Add users and change roles' })
+  capabilities.capability(CORE, 'core.manage_users', { label: 'Add, change and delete users' })
   // No role gets it: updating rebuilds the site, so it stays with administrators unless granted.
   capabilities.capability(CORE, 'core.manage_updates', { label: 'Update the CMS and plugins' })
   // Nor this: a plugin is code that runs on the server.
@@ -226,6 +226,14 @@ export function registerCoreCapabilities(capabilities: CapabilityStore): void {
       const target = args[0]
       if (!isUser(target) || !capabilities.covers(user.role, target.role)) return false
       return ['core.manage_users']
+    },
+  })
+  capabilities.metaCapability(CORE, 'core.delete_user', {
+    label: 'Users: delete another user',
+    map: (user, ...args) => {
+      const target = args[0]
+      if (!isUser(target) || target.id === user.id) return false
+      return capabilities.can(user, 'core.edit_user', target) ? ['core.manage_users'] : false
     },
   })
   capabilities.metaCapability(CORE, 'core.promote_user', {

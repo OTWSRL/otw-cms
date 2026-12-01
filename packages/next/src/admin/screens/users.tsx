@@ -93,12 +93,30 @@ export async function UsersScreen({ kernel, user: me, searchParams: params }: Sc
             ))}
           </select>
           <Button type="submit">Change</Button>
+          {/* Asks first: the same ticked users go to the screen that confirms it. */}
+          <Button type="submit" formMethod="get" formAction="/admin/users/delete">
+            Delete
+          </Button>
         </TableNav>
         <ListTable
           caption="Users"
           rows={shown}
           rowKey={(user) => user.id}
           select={{ name: 'users', value: (user) => user.id, label: (user) => user.email }}
+          rowActions={(user) =>
+            kernel.can(me, 'core.delete_user', user)
+              ? [
+                  <a
+                    key="delete"
+                    className="submitdelete"
+                    href={`/admin/users/delete?users=${user.id}`}
+                    aria-label={`Delete ${user.email}`}
+                  >
+                    Delete
+                  </a>,
+                ]
+              : []
+          }
           empty="No users found."
           columns={[
             {

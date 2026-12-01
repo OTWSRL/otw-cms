@@ -316,6 +316,60 @@ test('a plugin’s role reaches its own screens but not the site’s settings or
   await expect(librarian.getByRole('main')).toHaveCount(1)
 })
 
+test('an administrator deletes a user after being asked, and gives their post to someone', async ({
+  page,
+  browser,
+}) => {
+  const temp = { email: 'tess@example.com', password: 'a temporary e2e password' }
+  await signIn(page, ADMIN)
+  await page.goto('/admin/users/new')
+  await page.getByLabel('Email').fill(temp.email)
+  await page.getByLabel('Role').selectOption({ label: 'Author' })
+  await page.getByLabel('Password').fill(temp.password)
+  await page.getByRole('button', { name: 'Add User' }).click()
+  await notice(page, `Added ${temp.email}.`)
+
+  const theirs = await browser.newPage()
+  await signIn(theirs, temp)
+  await theirs.goto('/admin/posts/new')
+  await theirs.getByLabel('Add title').fill('Written by Tess')
+  await theirs.getByRole('button', { name: 'Publish', exact: true }).click()
+  await notice(theirs, 'Post published.')
+
+  // Nobody deletes their own account: the list offers it for others only.
+  await page.goto('/admin/users')
+  await expect(page.getByRole('link', { name: `Delete ${ADMIN.email}` })).toHaveCount(0)
+  await page
+    .getByRole('row', { name: new RegExp(temp.email) })
+    .getByRole('checkbox')
+    .check()
+  await page.getByRole('button', { name: 'Delete', exact: true }).first().click()
+  await expect(page).toHaveURL(/\/admin\/users\/delete\?/)
+  await expect(page.getByRole('heading', { name: 'Delete User' })).toBeVisible()
+  await expect(page.getByRole('listitem').filter({ hasText: temp.email })).toBeVisible()
+
+  // Opening the screen deletes nothing.
+  await page.getByRole('link', { name: 'Cancel' }).click()
+  await expect(page.getByRole('row', { name: new RegExp(temp.email) })).toBeVisible()
+
+  // A row's actions show when the row is pointed at, as in WordPress.
+  await page.getByRole('row', { name: new RegExp(temp.email) }).hover()
+  await page.getByRole('link', { name: `Delete ${temp.email}` }).click()
+  await page.getByRole('radio', { name: 'Attribute it to' }).check()
+  await expect(page.getByLabel('The email address of the user to attribute it to')).toHaveValue(
+    ADMIN.email,
+  )
+  await page.getByRole('button', { name: 'Confirm Deletion' }).click()
+  await notice(page, 'User deleted.')
+  await expect(page.getByRole('row', { name: new RegExp(temp.email) })).toHaveCount(0)
+
+  // Their session went with the account, and the post is the administrator's now.
+  await theirs.goto('/admin')
+  await expect(theirs).toHaveURL(/\/admin\/login/)
+  await page.goto('/admin/posts')
+  await expect(page.getByRole('row', { name: /Written by Tess/ })).toContainText(ADMIN.name)
+})
+
 test('signing out ends the session', async ({ page }) => {
   await signIn(page, ADMIN)
   await page.getByRole('button', { name: /^Howdy, Ada Admin/ }).click()

@@ -657,6 +657,8 @@ async function boot(
     roleExists: (role) => stores.capabilities.hasRole(role),
     roleCovers: (by, role) => stores.capabilities.covers(by, role),
     hashCost: options.passwordHashing,
+    deleting: (user, reassignTo) => stores.hooks.doAction('user.deleting', { user, reassignTo }),
+    deleted: (user, reassignTo) => stores.hooks.doAction('user.deleted', { user, reassignTo }),
   })
   let signInStep: { pluginId: string; step: SignInStep } | null = null
   const signIns = createSignInService({

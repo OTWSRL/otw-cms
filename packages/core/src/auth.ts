@@ -31,6 +31,7 @@ export type AuthErrorCode =
   | 'closed'
   | 'forbidden'
   | 'own_role'
+  | 'own_account'
 
 /** Messages are written for the person filling in the form. */
 export class AuthError extends Error {
@@ -66,6 +67,8 @@ export interface AuthService {
   countUsersByRole(): Promise<Record<string, number>>
   /** These users, for showing who wrote a page of entries; ids that aren't users are left out. */
   getUsers(ids: readonly string[]): Promise<User[]>
+  /** Whether any of these users is the author of an entry or a file: asked before deleting them. */
+  hasContent(userIds: readonly string[]): Promise<boolean>
   /** Refuses to demote the last administrator. */
   setRole(userId: string, role: string): Promise<User>
   /** All or none, like WordPress's "Change role to…"; refuses to leave no administrator. */
@@ -113,7 +116,17 @@ export interface ActingAuth {
    * undone waits for the commit.
    */
   change<T>(userId: string, change: (subject: User) => Promise<T>): Promise<T>
+  /**
+   * Deletes users for good, all or none, up to `MAX_DELETED_AT_ONCE`. Refuses any whose role
+   * this user's doesn't cover, their own account (`own_account`), and to leave the site without
+   * an administrator. Their sessions and fields go with them; what they wrote and uploaded
+   * stays, with no author, or goes to `reassignTo`'s name.
+   */
+  deleteUsers(userIds: readonly string[], options?: { reassignTo?: string | null }): Promise<User[]>
 }
+
+/** As many users as a page of the list selects. */
+export const MAX_DELETED_AT_ONCE = 100
 
 export interface UserQuery {
   role?: string
@@ -136,6 +149,12 @@ export interface AuthServiceOptions {
   roleCovers(by: string, role: string): boolean
   hashCost?: HashCost
   now?: () => Date
+  /**
+   * Called for each user about to be deleted, in the delete's transaction with the account
+   * still there, and again once it's gone.
+   */
+  deleting?(user: User, reassignTo: User | null): Promise<void>
+  deleted?(user: User, reassignTo: User | null): Promise<void>
 }
 
 const userColumns = { id: users.id, email: users.email, name: users.name, role: users.role }
@@ -243,6 +262,7 @@ export function createAuthService(db: DatabaseContext, options: AuthServiceOptio
 
   const FORBIDDEN_ROLE = 'You can’t give a role that allows more than your own.'
   const FORBIDDEN_USER = 'You can’t change a user whose role allows more than your own.'
+  const FORBIDDEN_DELETE = 'You can’t delete a user whose role allows more than your own.'
 
   /**
    * Locks these users' rows, in id order so two changes can't wait on each other, and returns
@@ -329,6 +349,68 @@ export function createAuthService(db: DatabaseContext, options: AuthServiceOptio
         return change(subject)
       })
     },
+
+    deleteUsers(userIds, { reassignTo = null } = {}) {
+      const ids = [...new Set(userIds)]
+      const gone = new AuthError('not_found', 'That user no longer exists.')
+      if (ids.length === 0 || !ids.every((id) => UUID.test(id)) || !UUID.test(by.id)) {
+        return Promise.reject(gone)
+      }
+      if (ids.length > MAX_DELETED_AT_ONCE) {
+        return Promise.reject(
+          new AuthError('invalid_input', `Delete up to ${MAX_DELETED_AT_ONCE} users at a time.`),
+        )
+      }
+      const noHeir = new AuthError(
+        'invalid_input',
+        'Choose someone who is staying to attribute the content to.',
+      )
+      if (reassignTo !== null && (!UUID.test(reassignTo) || ids.includes(reassignTo))) {
+        return Promise.reject(noHeir)
+      }
+      return db.transaction(async (tx) => {
+        // Every administrator is locked, as for a change of roles: two people deleting the last
+        // two administrators at once wait on each other, and the second is refused.
+        const wanted = [...ids, by.id, ...(reassignTo ? [reassignTo] : [])]
+        const locked = await tx
+          .select(userColumns)
+          .from(users)
+          .where(or(eq(users.role, ADMINISTRATOR), inArray(users.id, wanted)))
+          .orderBy(asc(users.id))
+          .for('update')
+        const targets = locked.filter((user) => ids.includes(user.id))
+        if (targets.length !== ids.length) throw gone
+        const actor = locked.find((user) => user.id === by.id)
+        if (!actor) throw new AuthError('forbidden', FORBIDDEN_DELETE)
+        if (targets.some((user) => user.id === actor.id)) {
+          throw new AuthError('own_account', 'You can’t delete your own account.')
+        }
+        if (!targets.every((user) => options.roleCovers(actor.role, user.role))) {
+          throw new AuthError('forbidden', FORBIDDEN_DELETE)
+        }
+        const heir = reassignTo ? (locked.find((user) => user.id === reassignTo) ?? null) : null
+        if (reassignTo && !heir) throw noHeir
+        const admins = locked.filter((user) => user.role === ADMINISTRATOR)
+        const leaving = targets.filter((user) => user.role === ADMINISTRATOR).length
+        if (leaving > 0 && admins.length - leaving < 1) {
+          throw new AuthError('last_administrator', 'The site needs at least one administrator.')
+        }
+        for (const user of targets) await options.deleting?.(user, heir)
+        if (heir) {
+          // Entries and files only: a revision keeps no author rather than someone who didn't
+          // write it. Without an heir, the tables' own rule leaves all three with none.
+          const theirs = sql`author_id IN (${sql.join(
+            ids.map((id) => sql`${id}::uuid`),
+            sql`, `,
+          )})`
+          await tx.execute(sql`UPDATE cms_entries SET author_id = ${heir.id}::uuid WHERE ${theirs}`)
+          await tx.execute(sql`UPDATE cms_media SET author_id = ${heir.id}::uuid WHERE ${theirs}`)
+        }
+        await tx.delete(users).where(inArray(users.id, ids))
+        for (const user of targets) await options.deleted?.(user, heir)
+        return targets
+      })
+    },
   })
 
   const service: AuthService = {
@@ -397,6 +479,20 @@ export function createAuthService(db: DatabaseContext, options: AuthServiceOptio
         .from(users)
         .groupBy(users.role)
       return Object.fromEntries(rows.map((row) => [row.role, row.total]))
+    },
+
+    async hasContent(userIds) {
+      const ids = [...new Set(userIds)].filter((id) => UUID.test(id))
+      if (ids.length === 0) return false
+      const theirs = sql`author_id IN (${sql.join(
+        ids.map((id) => sql`${id}::uuid`),
+        sql`, `,
+      )})`
+      const result = (await db.current.execute(sql`
+        SELECT EXISTS (SELECT 1 FROM cms_entries WHERE ${theirs})
+            OR EXISTS (SELECT 1 FROM cms_media WHERE ${theirs}) AS found
+      `)) as { rows?: { found: boolean }[] }
+      return result.rows?.[0]?.found === true
     },
 
     async getUsers(ids) {
