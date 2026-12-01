@@ -565,6 +565,20 @@ export interface AdminActionResult {
   redirect?: string
   /** Shown once on the next page. */
   notice?: string
+  /**
+   * A file for the browser to save, in place of going anywhere: an export. The page that posted
+   * the form stays as it is, so `redirect` and `notice` are left unused with it.
+   */
+  download?: ActionDownload
+}
+
+/** A file an admin action hands the browser to save. */
+export interface ActionDownload {
+  /** Its name: letters, digits, `.`, `_` and `-`, such as `orders-2026-12.csv`. */
+  filename: string
+  /** Its media type, such as `text/csv; charset=utf-8` or `application/json`. */
+  contentType: string
+  body: string | Uint8Array
 }
 
 /**
@@ -2706,6 +2720,72 @@ export interface SafeFetchInit {
 /** `fetch` for an address someone typed or sent. See `HttpApi.safeFetch`. */
 export type SafeFetch = (input: string | URL, init?: SafeFetchInit) => Promise<Response>
 
+/** Whose data is asked for: an email address, and the account that has it, if any. */
+export interface Person {
+  /** Lower case, trimmed. */
+  email: string
+  user: User | null
+}
+
+/** One thing a plugin keeps about a person, as an export shows it: an order, an address. */
+export interface PersonalDataItem {
+  /** What it is, when the group holds several: "Order #1042". */
+  label?: string
+  /** Its details, each a name and a value in words. */
+  fields: { name: string; value: string }[]
+}
+
+/** A heading in an export and the items under it. */
+export interface PersonalDataGroup {
+  /** Such as "Orders" or "Saved addresses". */
+  label: string
+  items: PersonalDataItem[]
+}
+
+/** What a plugin keeps about a person, for an export of their data. */
+export interface PersonalDataExporter {
+  /** Whose part of the export this is, such as "Shop". */
+  label: string
+  /**
+   * A page of it, the first being 1. Answer `done: false` to be asked for the next: a person
+   * with thousands of orders is read a few hundred at a time.
+   */
+  export(person: Person, page: number): Promise<{ groups: PersonalDataGroup[]; done: boolean }>
+}
+
+/** What erasing one page of a plugin's data about a person came to. */
+export interface ErasureResult {
+  /** How many items were erased, or had the person taken out of them. */
+  removed: number
+  /** How many were kept, because the site must keep them. */
+  retained: number
+  /** Why anything was kept, in words for the administrator: "Orders are kept for the accounts." */
+  messages?: string[]
+  done: boolean
+}
+
+/** How a plugin erases what it keeps about a person. */
+export interface PersonalDataEraser {
+  label: string
+  /** Erases a page of it, the first being 1, and says what it did. */
+  erase(person: Person, page: number): Promise<ErasureResult>
+}
+
+/**
+ * `cms.privacy`: what plugins keep about people, for the admin's Personal Data screen, where
+ * an administrator exports or erases one person's data by their email address, like
+ * WordPress's Export and Erase Personal Data.
+ */
+export interface PrivacyApi {
+  /**
+   * Adds the plugin's part of an export, like `wp_privacy_personal_data_exporters`. Named under
+   * the plugin: `exporter('orders', …)` is `shop.orders`. In `setup()` only.
+   */
+  exporter(name: string, exporter: PersonalDataExporter): void
+  /** Adds the plugin's part of an erasure, like `wp_privacy_personal_data_erasers`. */
+  eraser(name: string, eraser: PersonalDataEraser): void
+}
+
 /** `cms.signing`: signatures only this site, and this plugin on it, can make. */
 export interface SigningApi {
   /**
@@ -2769,6 +2849,7 @@ export interface PluginContext {
   readonly traces: TracesApi
   readonly http: HttpApi
   readonly signing: SigningApi
+  readonly privacy: PrivacyApi
   readonly logger: Logger
   /**
    * The current transaction when called inside `transaction()`, otherwise the root connection.

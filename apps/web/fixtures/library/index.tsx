@@ -150,6 +150,37 @@ const library = definePlugin({
       cms.routes.api(bucket.put)
     }
 
+    // What the library keeps about a person: the loans in their name, which it keeps until the
+    // books are back.
+    const loansOf = (email: string) => LOANS.filter((loan) => loan.borrower === email)
+    cms.privacy.exporter('loans', {
+      label: 'Library',
+      export: async ({ email }) => ({
+        groups: [
+          {
+            label: 'Loans',
+            items: loansOf(email).map((loan) => ({
+              label: loan.id,
+              fields: [
+                { name: 'Book', value: loan.book },
+                { name: 'Due', value: loan.due },
+              ],
+            })),
+          },
+        ],
+        done: true,
+      }),
+    })
+    cms.privacy.eraser('loans', {
+      label: 'Library',
+      erase: async ({ email }) => ({
+        removed: 0,
+        retained: loansOf(email).length,
+        messages: ['A loan is kept until the book is back.'],
+        done: true,
+      }),
+    })
+
     cms.auth.role('librarian', { label: 'Librarian', capabilities: ['core.access_admin'] })
     cms.auth.capability('library.manage_loans', { label: 'Manage loans', roles: ['librarian'] })
     cms.auth.capability('library.manage_settings', {

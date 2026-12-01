@@ -1,4 +1,5 @@
 import type {
+  ActionDownload,
   AdminActionResult,
   AdminPage,
   AdminPageProps,
@@ -210,6 +211,33 @@ function redirect(location: string, cookies: readonly string[] = []): Response {
   return new Response(null, { status: 303, headers })
 }
 
+const DOWNLOAD_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
+const MEDIA_TYPE = /^[a-z0-9.+-]+\/[a-z0-9.+-]+(?:; ?charset=[a-z0-9-]+)?$/i
+
+/** A file for the browser to save. Never shown in the page's place, whatever its type says. */
+function download(file: ActionDownload): Response {
+  if (typeof file.filename !== 'string' || !DOWNLOAD_NAME.test(file.filename)) {
+    throw new TypeError('A download needs a file name of letters, digits, ".", "_" and "-"')
+  }
+  if (typeof file.contentType !== 'string' || !MEDIA_TYPE.test(file.contentType)) {
+    throw new TypeError('A download needs a media type, such as "text/csv; charset=utf-8"')
+  }
+  if (typeof file.body !== 'string' && !(file.body instanceof Uint8Array)) {
+    throw new TypeError('A download’s body is text or bytes')
+  }
+  // A copy of the bytes in a buffer of their own, which is what a response body takes.
+  const body = typeof file.body === 'string' ? file.body : new Uint8Array(file.body)
+  return new Response(body, {
+    headers: {
+      'content-type': file.contentType,
+      'content-disposition': `attachment; filename="${file.filename}"`,
+      'x-content-type-options': 'nosniff',
+      // It may be about a person: nothing between the site and the browser keeps a copy.
+      'cache-control': 'no-store',
+    },
+  })
+}
+
 /**
  * Wraps an admin action as an API handler. The checks run before the plugin's code: the post
  * must come from this site (an Origin header is required, unlike public API routes), the user
@@ -291,6 +319,7 @@ export function createActionHandler(action: InternalAction, deps: ActionDependen
           secure,
           origin: new URL(site).origin,
         })) ?? {}
+      if (result.download) return download(result.download)
       const target = safeRedirectPath(result.redirect) ?? back
       const notice: Flash | null = result.notice ? { kind: 'notice', message: result.notice } : null
       return redirect(flashTo(target, notice), result.cookies)

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { expect, test, type Request } from '@playwright/test'
 import { ADMIN, LIBRARIAN, mainMenu, notice, openSection, signIn, submenu } from './helpers'
 
@@ -368,6 +369,45 @@ test('an administrator deletes a user after being asked, and gives their post to
   await expect(theirs).toHaveURL(/\/admin\/login/)
   await page.goto('/admin/posts')
   await expect(page.getByRole('row', { name: /Written by Tess/ })).toContainText(ADMIN.name)
+})
+
+test('an administrator downloads what the site keeps about a person, and erases it', async ({
+  page,
+}) => {
+  await signIn(page, ADMIN)
+  await openSection(page, 'Users')
+  await submenu(page, 'Users').getByRole('link', { name: 'Personal Data' }).click()
+  await expect(page.getByRole('heading', { name: 'Personal Data', level: 1 })).toBeVisible()
+  await expect(page.getByText('It includes: Account, Library.')).toBeVisible()
+
+  // The export is a file; the screen stays where it is.
+  const exportForm = page.locator('form[data-download]')
+  await exportForm.getByLabel('Email address').fill('ana@example.com')
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    exportForm.getByRole('button', { name: 'Download Export' }).click(),
+  ])
+  expect(download.suggestedFilename()).toMatch(/^personal-data-\d{4}-\d{2}-\d{2}\.json$/)
+  const file = JSON.parse(readFileSync(await download.path(), 'utf8')) as {
+    email: string
+    account: boolean
+    parts: { label: string; groups: { label: string; items: { label?: string }[] }[] }[]
+  }
+  expect(file).toMatchObject({ email: 'ana@example.com', account: false })
+  expect(file.parts).toMatchObject([
+    { label: 'Library', groups: [{ label: 'Loans', items: [{ label: 'L-1001' }] }] },
+  ])
+  await expect(page).toHaveURL('/admin/users/personal-data')
+
+  // Erasing asks for the box to be ticked, and says what was kept and why.
+  const eraseForm = page.locator('form').filter({ hasText: 'Erase this person’s data for good' })
+  await eraseForm.getByLabel('Email address').fill('ana@example.com')
+  await eraseForm.getByLabel('Erase this person’s data for good').check()
+  await eraseForm.getByRole('button', { name: 'Erase Personal Data' }).click()
+  await notice(
+    page,
+    'Erased 0 items about ana@example.com. 1 item was kept. A loan is kept until the book is back.',
+  )
 })
 
 test('signing out ends the session', async ({ page }) => {

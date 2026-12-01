@@ -36,6 +36,7 @@ import { WebhooksScreen } from './screens/webhooks'
 import { ProfileScreen } from './screens/profile'
 import { UserEditScreen } from './screens/user-edit'
 import { UsersDeleteScreen } from './screens/users-delete'
+import { PersonalDataScreen } from './screens/personal-data'
 import { SettingsForm } from './settings-form'
 import { Slot } from '../site/slot'
 
@@ -72,6 +73,11 @@ const SCREENS: Readonly<Record<string, CoreScreen>> = {
     Screen: NewUserScreen,
   },
   '/admin/users/roles': { title: 'Roles', capability: 'core.manage_users', Screen: RolesScreen },
+  '/admin/users/personal-data': {
+    title: 'Personal Data',
+    capability: 'core.manage_personal_data',
+    Screen: PersonalDataScreen,
+  },
   '/admin/users/delete': {
     title: 'Delete Users',
     capability: 'core.manage_users',

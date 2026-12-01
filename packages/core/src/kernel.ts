@@ -127,6 +127,8 @@ import { HookBus } from './hooks'
 import { consoleLogger, withContext } from './logger'
 import { pendingMigrations, runMigrations } from './migrations'
 import { publicOrigin, type OriginPolicy } from './origins'
+import { createPrivacyService, PrivacyStore, type PrivacyService } from './privacy'
+import { accountExporter, privacyActions } from './privacy-core'
 import { checkedRateLimit, createRateLimiter } from './rate-limit'
 import { parseCookies } from './session-cookie'
 import { readSiteCookie, siteCookie } from './site-cookies'
@@ -352,6 +354,8 @@ export interface Kernel {
   readonly accounts: AccountService
   /** Users and the fields plugins give them. */
   readonly users: UsersService
+  /** What the site keeps about a person: the export and the erasure of one person's data. */
+  readonly privacy: PrivacyService
   /** The account page at a site path (`/account`, its reset and email pages), or `null`. */
   resolveAccount(
     pathname: string,
@@ -693,6 +697,7 @@ async function boot(
   })
   const contentTypes = new ContentTypeStore(assertOpen, stores.capabilities)
   const taxonomies = new TaxonomyStore(assertOpen, stores.capabilities)
+  const privacyStore = new PrivacyStore(assertOpen)
   const metaFields = new MetaStore(assertOpen)
   const templates = new TemplateStore(assertOpen)
   // Where entries live on the site, built once every plugin has registered its types.
@@ -1265,6 +1270,30 @@ async function boot(
     can: (user, capability, ...args) => stores.capabilities.can(user, capability, ...args),
   })
   for (const action of userForms) registerAction(CORE, action)
+  const privacy = createPrivacyService({
+    store: privacyStore,
+    findByEmail: (email) => users.findByEmail(email),
+    logger,
+  })
+  // Core's own part of an export. Registered here rather than in setup: it reads the services.
+  privacyStore.exporter(
+    CORE,
+    'account',
+    accountExporter({
+      db,
+      users,
+      media,
+      roleLabel: (role) =>
+        stores.capabilities.roles().find((each) => each.id === role)?.label ?? role,
+    }),
+  )
+  for (const action of privacyActions({
+    privacy,
+    auth,
+    can: (user, capability, ...args) => stores.capabilities.can(user, capability, ...args),
+  })) {
+    registerAction(CORE, action)
+  }
   // user-edit.php; the router sends someone editing themselves to their Profile.
   stores.adminPages.add('core.user-edit', '/admin/users/:id', { pluginId: CORE, user: 'edit' })
   const resolveAccount = createAccountPages({
@@ -1708,6 +1737,10 @@ async function boot(
       },
       http: { safeFetch: (input, init) => safeFetch(input, init) },
       signing: createSigner(prepared.secret, plugin.id),
+      privacy: {
+        exporter: (name, exporter) => privacyStore.exporter(plugin.id, name, exporter),
+        eraser: (name, eraser) => privacyStore.eraser(plugin.id, name, eraser),
+      },
       traces: {
         enable: () => {
           tracingRequested = true
@@ -1926,6 +1959,7 @@ async function boot(
     resolveAccount,
     signInProviders: (screen, next) => signInProviders.links(screen, next),
     users,
+    privacy,
     limited,
   })
 }
@@ -1997,6 +2031,7 @@ function buildKernel(input: {
   resolveAccount: ReturnType<typeof createAccountPages>
   signInProviders: Kernel['signInProviders']
   users: UsersService
+  privacy: PrivacyService
   limited: LimitCheck
 }): Kernel {
   const { prepared, stores, values, installed, origins } = input
@@ -2210,6 +2245,7 @@ function buildKernel(input: {
     cache: input.cache,
     accounts: input.accounts,
     users: input.users,
+    privacy: input.privacy,
     resolveAccount: (pathname, searchParams, user, cookies) =>
       input.resolveAccount(pathname, searchParams, user, cookies),
     signInProviders: input.signInProviders,

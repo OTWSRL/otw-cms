@@ -146,6 +146,16 @@ export const CORE_MENU: readonly MenuEntry[] = [
     parent: 'users',
   },
   {
+    // WordPress's Tools › Export and Erase Personal Data, as one screen.
+    key: 'core.personal-data',
+    pluginId: 'core',
+    label: 'Personal Data',
+    url: '/admin/users/personal-data',
+    order: 3,
+    capability: 'core.manage_personal_data',
+    parent: 'users',
+  },
+  {
     // After core's own settings pages (General, Reading, Media) and before plugins'.
     key: 'core.webhooks',
     pluginId: 'core',

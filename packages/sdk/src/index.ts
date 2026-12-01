@@ -287,6 +287,11 @@ export interface Capabilities {
    */
   'core.manage_webhooks': true
   /**
+   * Export and erase one person's data, in Users › Personal Data. Only administrators have it
+   * until a role is granted it: an export is everything the site keeps about someone.
+   */
+  'core.manage_personal_data': true
+  /**
    * See the job queue in Tools › Scheduled Actions, and run or cancel its jobs. Only
    * administrators have it until a role is granted it: a job's arguments can name anything.
    */

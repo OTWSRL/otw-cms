@@ -85,6 +85,8 @@ export function NavigationProgress() {
       const form = event.target
       if (event.defaultPrevented || !(form instanceof HTMLFormElement)) return
       if (form.target && form.target !== '_self') return
+      // A form that answers with a file leaves the page where it is: there's nothing to wait for.
+      if (form.dataset.download !== undefined) return
       start()
     }
     const onShow = () => finish()

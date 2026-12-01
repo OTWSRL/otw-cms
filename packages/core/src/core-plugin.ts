@@ -193,6 +193,10 @@ export function registerCoreCapabilities(capabilities: CapabilityStore): void {
   capabilities.capability(CORE, 'core.install_plugins', { label: 'Add and remove plugins' })
   // Nor this: a webhook sends the site's data to an address of the holder's choosing.
   capabilities.capability(CORE, 'core.manage_webhooks', { label: 'Manage webhooks' })
+  // Nor this: an export is everything the site knows about someone, in one file.
+  capabilities.capability(CORE, 'core.manage_personal_data', {
+    label: 'Export and erase personal data',
+  })
   // No role gets it either: the queue shows every plugin's jobs and what they were given.
   capabilities.capability(CORE, 'core.manage_jobs', { label: 'Run and cancel scheduled actions' })
   // WordPress's upload_files: authors and editors; contributors write without uploading.
