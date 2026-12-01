@@ -30,6 +30,17 @@ export const CORE = 'core'
 
 const MAX_API_ORIGINS = 20
 
+/** A host that is the machine itself: a developer's own, never a site's public address. */
+export function isLoopback(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  return (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host === '::1' ||
+    /^127(?:\.\d{1,3}){3}$/.test(host)
+  )
+}
+
 /** A site's address and nothing after it, exactly as a browser names it in `Origin`. */
 export function isBareOrigin(value: string): boolean {
   try {
@@ -80,7 +91,7 @@ const coreSettings: SettingDefinitions = {
     type: 'text',
     label: 'Site address',
     description:
-      'Public origin used in links sent elsewhere, such as payment return pages. Leave empty to use the address each request arrives on.',
+      'The site’s public address, such as https://example.com, for links sent elsewhere: emails, payment return pages. Filled in with the address the site was set up at; change it when the site moves.',
     env: 'SITE_URL',
     validate: validateOrigin,
   },
@@ -401,6 +412,8 @@ export function registerCoreSettings(layout: SettingsLayoutStore): void {
 
 export interface CoreActionDependencies {
   auth: AuthService
+  /** Fills in an empty Site address from where an administrator works. */
+  adoptSiteAddress(user: User, origin: string): Promise<void>
   /** Whether the user may use the admin; others sign in to their account on the site instead. */
   canUseAdmin(user: User): boolean
   /** A capability check, meta capabilities and their arguments included. */
@@ -498,7 +511,7 @@ export function coreActions(deps: CoreActionDependencies): InternalAction[] {
     {
       name: 'setup',
       capability: null,
-      async handler({ form, secure }) {
+      async handler({ form, secure, origin }) {
         const user = await asActionError(() =>
           auth.createFirstAdministrator({
             email: field(form, 'email'),
@@ -506,6 +519,8 @@ export function coreActions(deps: CoreActionDependencies): InternalAction[] {
             password: field(form, 'password'),
           }),
         )
+        // Where the site is set up is its address, until its owner says otherwise.
+        await deps.adoptSiteAddress(user, origin)
         return {
           redirect: ADMIN_PREFIX,
           notice: 'Your site is ready.',

@@ -3,7 +3,7 @@ import { sql } from 'drizzle-orm'
 import { describe, expect, it } from 'vitest'
 import { createKernel, type KernelOptions } from '../src/kernel'
 import { CORE_VERSION } from '../src/version'
-import { createDb, formPost, memoryLogger, plugin, redirectOf, signIn } from './helpers'
+import { createDb, formPost, memoryLogger, ORIGIN, plugin, redirectOf, signIn } from './helpers'
 
 const base = plugin('commerce', { name: 'Commerce' })
 const addon = plugin('stripe', { name: 'Stripe', requires: { commerce: '^1.0.0' } })
@@ -25,6 +25,9 @@ function site(plugins: PluginDefinition[], extra: Partial<KernelOptions> = {}) {
       logger: memoryLogger(),
       passwordHashing: 'fast',
       onChange: () => void changes.push(Date.now()),
+      // A site that knows its address: these tests count the changes plugins make, and a
+      // site with none makes one more, the first time its administrator uses the admin.
+      settings: { 'site.url': ORIGIN },
       ...extra,
       ...overrides,
     })

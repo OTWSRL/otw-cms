@@ -161,6 +161,11 @@ export interface ActionDependencies {
   logger: Logger
   origins: OriginPolicy
   limited: LimitCheck
+  /**
+   * Called after an admin action by someone signed in, with the address it was posted at: a
+   * site with no Site address takes it from where an administrator works.
+   */
+  adoptAddress?(user: User, origin: string): Promise<void>
 }
 
 export function adminPath(pluginId: string, path: string): string {
@@ -319,6 +324,12 @@ export function createActionHandler(action: InternalAction, deps: ActionDependen
           secure,
           origin: new URL(site).origin,
         })) ?? {}
+      // Their browser sent its session cookie here, so this is an address of the site's.
+      if (user && !action.site) {
+        await deps.adoptAddress?.(user, new URL(site).origin).catch((error: unknown) => {
+          deps.logger.error('The Site address could not be saved', { error })
+        })
+      }
       if (result.download) return download(result.download)
       const target = safeRedirectPath(result.redirect) ?? back
       const notice: Flash | null = result.notice ? { kind: 'notice', message: result.notice } : null

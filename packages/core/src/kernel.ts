@@ -125,6 +125,7 @@ import {
   coreActions,
   coreDefinition,
   isBareOrigin,
+  isLoopback,
   registerCoreCapabilities,
   registerCoreContent,
   registerCoreSettings,
@@ -609,6 +610,31 @@ async function boot(
   }
   const settingsByKey = new Map(settings.settings.map((setting) => [setting.key, setting]))
 
+  /**
+   * Fills in an empty Site address with the address an administrator works at. Links in the
+   * site's emails carry tokens, and must not follow whatever host a stranger's request names:
+   * an administrator's browser sends its session only to the site's real address.
+   */
+  let adopting = false
+  const adoptSiteAddress = async (user: User, origin: string): Promise<void> => {
+    if (adopting || values['site.url']) return
+    if (!stores.capabilities.can(user, 'core.manage_settings')) return
+    // A developer's own machine is nobody's public address.
+    if (!isBareOrigin(origin) || isLoopback(new URL(origin).hostname)) return
+    adopting = true
+    try {
+      await saveSettings(db.root, new Map([['site.url', origin]]))
+      // This kernel uses it at once; the others pick it up with the change.
+      values['site.url'] = origin
+      await bumpGeneration(db.root)
+      options.onChange?.()
+      logger.info('The Site address was empty and is now the address an administrator uses', {
+        address: origin,
+      })
+    } finally {
+      adopting = false
+    }
+  }
   /** The site's address: the one in Settings, or else the one this request came to. */
   const siteOrigin = (request: Request) => {
     const site = origins.siteUrl()
@@ -1031,6 +1057,7 @@ async function boot(
           logger: withContext(logger, { plugin: pluginId }),
           origins,
           limited,
+          adoptAddress: (user, origin) => adoptSiteAddress(user, origin),
         }),
       },
       'POST',
@@ -1149,6 +1176,7 @@ async function boot(
     rateLimits,
   })
   const actions = coreActions({
+    adoptSiteAddress,
     auth,
     signIns,
     jobs,
