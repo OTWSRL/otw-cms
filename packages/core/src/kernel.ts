@@ -89,7 +89,14 @@ import { createMailService, type MailService } from './mail'
 import { createWebhookService, EventStore, type WebhookService } from './webhooks'
 import { createSafeFetch } from './safe-fetch'
 import { accountActions } from './account-actions'
-import { createAccountPages, type AccountCookies, type AccountResolution } from './account-pages'
+import {
+  accountMenu,
+  accountPage,
+  createAccountPages,
+  type AccountCookies,
+  type AccountPage,
+  type AccountResolution,
+} from './account-pages'
 import { createAccountService, signInUrl, type AccountService } from './accounts'
 import { uninstallPlan, uninstallPlugin, type UninstallPlan } from './uninstall'
 import { createUsersService, UserMetaStore, type UsersService } from './users'
@@ -614,6 +621,7 @@ async function boot(
       logger.error('Capability check failed; denying', { capability, plugin: pluginId, error }),
     ),
     pages: new Router<PageEntry>(),
+    accountPages: [] as AccountPage[],
     apis: new Router<ApiEntry>(),
     adminPages: new Router<AdminPageEntry>(),
     menu: new AdminMenu(),
@@ -890,7 +898,10 @@ async function boot(
     if (RESERVED_PATHS.some((prefix) => path === prefix || path.startsWith(`${prefix}/`))) {
       throw new Error(`Page "${key}" cannot use reserved path "${path}"`)
     }
+    // Checked before the page is added, so a page that can't be in the menu isn't a page.
+    const listed = route.account === undefined ? null : accountPage(key, route.account, path)
     stores.pages.add(key, path, { pluginId, route })
+    if (listed) stores.accountPages.push(listed)
   }
 
   const registerApi = (pluginId: string, route: ApiRoute) => {
@@ -1251,6 +1262,7 @@ async function boot(
     canUseAdmin: (user) => stores.capabilities.can(user, 'core.access_admin'),
     actionUrl: (name) => actionPath(CORE, name),
     readFlash: (value) => prepared.flash.decode(value),
+    menu: (current) => accountMenu(stores.accountPages, (key) => stores.pages.url(key), current),
   })
   registerApi(CORE, mediaUploadRoute(mediaDependencies))
   for (const route of mediaDirectUploadRoutes(mediaDependencies)) registerApi(CORE, route)
@@ -1927,6 +1939,7 @@ function buildKernel(input: {
     slots: SlotStore
     capabilities: CapabilityStore
     pages: Router<PageEntry>
+    accountPages: AccountPage[]
     apis: Router<ApiEntry>
     adminPages: Router<AdminPageEntry>
     menu: AdminMenu
@@ -2121,6 +2134,8 @@ function buildKernel(input: {
         },
         flash: prepared.flash.decode(searchParams.flash),
         origin: pageOrigin(asked?.headers),
+        accountMenu: () =>
+          accountMenu(stores.accountPages, (each) => stores.pages.url(each), pathname),
       }
       const key = match.route.key
       const span = { 'otw.kind': 'page', 'otw.plugin': pluginId, 'otw.route': key }

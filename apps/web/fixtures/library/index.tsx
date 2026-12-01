@@ -240,6 +240,37 @@ const library = definePlugin({
       ),
     })
 
+    // A page of the signed-in reader's own, listed in the menu of the account's pages. It
+    // shows the same menu the account does, with itself marked.
+    cms.routes.page({
+      name: 'loans',
+      path: '/account/loans',
+      account: { label: 'Loans', order: 10 },
+      load: async (context) => {
+        context.personal()
+        const reader = await context.requireUser()
+        return { reader: reader.name || reader.email, menu: context.accountMenu() }
+      },
+      metadata: () => ({ title: 'Your loans', robots: { index: false } }),
+      component: ({ data }) => (
+        <section className="account">
+          <h1>Your loans</h1>
+          <nav className="account-menu" aria-label="Your account">
+            <ul>
+              {data.menu.map((item) => (
+                <li key={item.href}>
+                  <a href={item.href} aria-current={item.current ? 'page' : undefined}>
+                    {item.label}
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </nav>
+          <p>{data.reader} has nothing on loan.</p>
+        </section>
+      ),
+    })
+
     // A form a visitor posts without signing in or a script: asking the library to hold a
     // book. The action checks its own input, leaves a cookie and a message, and may be posted
     // only so often by one visitor.

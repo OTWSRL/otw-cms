@@ -1,4 +1,5 @@
 import type {
+  AccountMenuItem,
   AccountTemplateProps,
   AccountView,
   SearchParams,
@@ -52,6 +53,8 @@ export interface AccountPagesOptions {
   canUseAdmin(user: User): boolean
   actionUrl(name: string): string
   readFlash(value: string | string[] | undefined): Flash | null
+  /** The menu of the account's pages, with the one at `current` marked. */
+  menu(current: string): AccountMenuItem[]
 }
 
 const first = (value: string | string[] | undefined) => (Array.isArray(value) ? value[0] : value)
@@ -97,6 +100,7 @@ export function createAccountPages(options: AccountPagesOptions) {
         valid: info !== null,
         newEmail: info?.newEmail ?? null,
         notice: flash ? { kind: flash.kind, message: flash.message } : null,
+        menu: view === 'account' && user ? options.menu(ACCOUNT_PATH) : [],
         next: safeRedirectPath(first(searchParams.next)),
         providers:
           view === 'sign-in' ? options.providers(safeRedirectPath(first(searchParams.next))) : [],
@@ -134,4 +138,59 @@ export function createAccountPages(options: AccountPagesOptions) {
       },
     }
   }
+}
+
+/** A page a plugin listed in the account's menu. */
+export interface AccountPage {
+  /** The page route's key, `plugin.name`: its address is the site's to move. */
+  key: string
+  label: string
+  /** `null` for a page that said none: after those that did. */
+  order: number | null
+}
+
+/** What a page's `account` says, checked. */
+export function accountPage(key: string, said: unknown, path: string): AccountPage {
+  const { label, order } = (typeof said === 'object' && said !== null ? said : {}) as {
+    label?: unknown
+    order?: unknown
+  }
+  if (
+    typeof label !== 'string' ||
+    label.trim() === '' ||
+    label.length > 60 ||
+    /[\p{Cc}\p{Zl}\p{Zp}]/u.test(label)
+  ) {
+    throw new Error(`Page "${key}" needs a label of up to 60 characters for the account's menu`)
+  }
+  if (order !== undefined && (typeof order !== 'number' || !Number.isFinite(order))) {
+    throw new Error(`Page "${key}" has an order in the account's menu that isn't a number`)
+  }
+  if (/\/[:*]/.test(path)) {
+    throw new Error(
+      `Page "${key}" can't be in the account's menu: its address "${path}" has parts to fill in`,
+    )
+  }
+  return { key, label: label.trim(), order: order ?? null }
+}
+
+/**
+ * The menu of the account's pages: the account itself, then the pages plugins listed, by
+ * their order and then their labels. The one at `current` is marked.
+ */
+export function accountMenu(
+  pages: readonly AccountPage[],
+  url: (key: string) => string,
+  current: string,
+): AccountMenuItem[] {
+  const listed = [...pages].sort(
+    (a, b) =>
+      (a.order ?? Number.POSITIVE_INFINITY) - (b.order ?? Number.POSITIVE_INFINITY) ||
+      a.label.localeCompare(b.label, 'en') ||
+      a.key.localeCompare(b.key, 'en'),
+  )
+  return [
+    { label: 'Account', href: ACCOUNT_PATH },
+    ...listed.map((page) => ({ label: page.label, href: url(page.key) })),
+  ].map((item) => ({ ...item, current: item.href === current }))
 }

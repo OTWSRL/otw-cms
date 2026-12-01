@@ -260,3 +260,19 @@ a {
 .account-notice-error {
   border-left-color: var(--danger);
 }
+
+/* The account's other pages, where plugins have any: on the account and on each of them. */
+.account-menu ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.5rem;
+  margin: 0 0 1.5rem;
+  padding: 0 0 0.75rem;
+  border-bottom: 1px solid var(--border);
+  list-style: none;
+}
+
+.account-menu a[aria-current='page'] {
+  font-weight: 600;
+  text-decoration: none;
+}

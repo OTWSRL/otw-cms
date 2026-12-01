@@ -97,6 +97,31 @@ test('a customer who signs in at the admin lands on their account', async ({ pag
   await expect(page.getByRole('heading', { name: 'Your account' })).toBeVisible()
 })
 
+test('the account lists the pages plugins add to it, and each shows the same menu', async ({
+  page,
+}) => {
+  // Signed out, a page of the account's sends to sign in, and back.
+  await page.goto('/account/loans')
+  await expect(page).toHaveURL(/\/account\?next=%2Faccount%2Floans$/)
+  const form = page.getByRole('form', { name: 'Sign in' })
+  await form.getByLabel('Email address').fill(CLEO.email)
+  await form.getByLabel('Password').fill(CLEO.password)
+  await form.getByRole('button', { name: 'Sign in' }).click()
+  await expect(page).toHaveURL('/account/loans')
+  await expect(page.getByRole('heading', { name: 'Your loans' })).toBeVisible()
+  // By the name the account has now: an earlier test changed it.
+  await expect(page.getByText(/^Cleo .* has nothing on loan\.$/)).toBeVisible()
+
+  const menu = page.getByRole('navigation', { name: 'Your account' })
+  await expect(menu.getByRole('link')).toHaveText(['Account', 'Loans'])
+  await expect(menu.getByRole('link', { name: 'Loans' })).toHaveAttribute('aria-current', 'page')
+  await menu.getByRole('link', { name: 'Account' }).click()
+  await expect(page).toHaveURL('/account')
+  await expect(menu.getByRole('link')).toHaveText(['Account', 'Loans'])
+  await expect(menu.getByRole('link', { name: 'Account' })).toHaveAttribute('aria-current', 'page')
+  await expect(menu.getByRole('link', { name: 'Loans' })).not.toHaveAttribute('aria-current')
+})
+
 test('signing in from a page’s sign-in link comes back to that page', async ({ page }) => {
   // Where a plugin page's requireUser() sends a signed-out visitor.
   await page.goto(`/account?next=${encodeURIComponent('/library?ref=account')}`)

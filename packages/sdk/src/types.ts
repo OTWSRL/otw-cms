@@ -717,6 +717,12 @@ export interface PageContext {
    * General's Site Address when it has one. For absolute links on the page.
    */
   origin: string
+  /**
+   * The menu of the account's pages: the account itself, then every page a plugin listed with
+   * `account`, this page marked when it's one of them. For a page of the account's to show
+   * the same links the account's own page does.
+   */
+  accountMenu(): AccountMenuItem[]
 }
 
 /** A request's cookies, by name. */
@@ -790,6 +796,22 @@ export interface PageRoute<TData = undefined> {
   load?: (context: PageContext) => TData | null | Promise<TData | null>
   metadata?: (props: PageProps<TData>) => PageMetadata | Promise<PageMetadata>
   component: (props: PageProps<TData>) => ReactNode | Promise<ReactNode>
+  /**
+   * Lists the page in the menu of the account's pages, beside "Account": a customer's orders,
+   * a student's courses. Lower `order`s come first (the account itself is first of all);
+   * pages that say none follow, by their labels. The page's address has no parts to fill in.
+   * Being in the menu doesn't guard the page: call `context.requireUser()` in `load`.
+   */
+  account?: { label: string; order?: number }
+}
+
+/** A link in the menu of the account's pages. */
+export interface AccountMenuItem {
+  label: string
+  /** A path on the site. */
+  href: string
+  /** Whether it's the page being shown. */
+  current: boolean
 }
 
 /** The methods an API route can answer. */
@@ -1598,6 +1620,11 @@ export interface AccountTemplateProps {
   newEmail: string | null
   /** The one-time message after a form. */
   notice: { kind: 'notice' | 'error'; message: string } | null
+  /**
+   * On `account`: the menu of the account's pages, the account itself first and marked, then
+   * the pages plugins listed (`account` on a page route). Empty on the other views.
+   */
+  menu: readonly AccountMenuItem[]
   /** Where to go after signing in, from the `next` query; a path on the site. */
   next: string | null
   /**

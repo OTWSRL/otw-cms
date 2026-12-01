@@ -391,6 +391,24 @@ export function AccountTemplate(props: AccountTemplateProps) {
   return (
     <section className="account account-details">
       <h1>Your account</h1>
+      {/* The account's other pages, where plugins have any: orders, courses. */}
+      {props.menu.length > 1 && (
+        <nav className="account-menu" aria-label="Your account">
+          <ul>
+            {props.menu.map((item) => (
+              <li key={item.href}>
+                <Link
+                  href={item.href}
+                  prefetch={false}
+                  aria-current={item.current ? 'page' : undefined}
+                >
+                  {item.label}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </nav>
+      )}
       <Notice notice={notice} />
       <p>
         Signed in as <strong>{user.name || user.email}</strong>.
