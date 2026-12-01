@@ -79,9 +79,11 @@ test('a rate limit counts each visitor by where their connection comes from', as
   for (const host of others) {
     const other = await playwrightRequest.newContext({ baseURL: `http://${host}:${port}` })
     try {
-      statuses.push((await other.get(path)).status())
+      // A few seconds at most: a tunnel's address (a VPN's) may take no connection and
+      // refuse none, and would otherwise hold the test until it runs out of time.
+      statuses.push((await other.get(path, { timeout: 3_000 })).status())
     } catch {
-      // Not an address this server listens on.
+      // Not an address this server listens on, or one that doesn't answer.
     } finally {
       await other.dispose()
     }
