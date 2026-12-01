@@ -81,6 +81,7 @@ import {
 } from './media-actions'
 import { createMediaUploadService } from './media-uploads'
 import { serveUpload } from './media-serve'
+import { createSitemap, robots, sitemapFile, sitemapIndex, type Sitemap } from './sitemap'
 import { createCacheService, createMemoryCache, type MemoryCache } from './cache'
 import { registerCoreEvents } from './core-events'
 import { registerCoreJobs } from './core-jobs'
@@ -369,6 +370,13 @@ export interface Kernel {
   readonly directUploads: { minBytes: number } | null
   /** Answers a request for an upload, `/uploads/{key}`, from the storage. */
   serveUpload(request: Request, key: string): Promise<Response>
+  /**
+   * Answers `/sitemap.xml`, the index, when `parts` is left out, and otherwise the file under
+   * `/sitemaps/` those parts name: a 404 when there's no such file.
+   */
+  sitemap(request: Request, parts?: readonly string[]): Promise<Response>
+  /** Answers `/robots.txt`: keeps crawlers out of the admin and the API, and names the sitemap. */
+  robots(request: Request): Response
   can<C extends CapabilityName | MetaCapabilityName>(
     user: User | null,
     capability: C,
@@ -580,12 +588,14 @@ async function boot(
   }
   const settingsByKey = new Map(settings.settings.map((setting) => [setting.key, setting]))
 
-  /** Whether the site is reached over https, as this request reached it: for its cookies. */
-  const secureFor = (request: Request) => {
+  /** The site's address: the one in Settings, or else the one this request came to. */
+  const siteOrigin = (request: Request) => {
     const site = origins.siteUrl()
-    const address = site && URL.canParse(site) ? site : publicOrigin(request, origins.trustProxy)
-    return new URL(address).protocol === 'https:'
+    return new URL(site && URL.canParse(site) ? site : publicOrigin(request, origins.trustProxy))
+      .origin
   }
+  /** Whether the site is reached over https, as this request reached it: for its cookies. */
+  const secureFor = (request: Request) => new URL(siteOrigin(request)).protocol === 'https:'
 
   // Routes and form actions with a rate limit count each visitor by the address their request
   // comes from. A site's instrumentation starts the noting of connections when the server
@@ -1893,6 +1903,17 @@ async function boot(
     resolveContent,
     media,
     mediaStorage,
+    sitemap: createSitemap({
+      db,
+      types: () => contentTypes.list(),
+      taxonomies: () => taxonomies.list(),
+      permalinks: (entries) => content.permalinks(entries),
+      archiveUrl: (type) => content.archiveUrl(type),
+      termUrl: (term) => content.termUrl(term),
+      filter: (entries, context) => stores.hooks.applyFilters('sitemap.entries', entries, context),
+      pages: (pages) => stores.hooks.applyFilters('sitemap.pages', pages, {}),
+    }),
+    siteOrigin,
     maxUploadBytes,
     directUploads: () => mediaUploads.direct(),
     mail,
@@ -1961,6 +1982,9 @@ function buildKernel(input: {
   origins: OriginPolicy
   media: MediaService
   mediaStorage: () => MediaStorage
+  sitemap: Sitemap
+  /** The site's address: the one in Settings, or else the one this request came to. */
+  siteOrigin: (request: Request) => string
   maxUploadBytes: number
   directUploads: () => { minBytes: number } | null
   mail: MailService
@@ -2192,6 +2216,11 @@ function buildKernel(input: {
       return input.directUploads()
     },
     serveUpload: (request, key) => serveUpload(input.mediaStorage(), key, request),
+    sitemap: (request, parts) =>
+      parts
+        ? sitemapFile(input.sitemap, input.siteOrigin(request), parts)
+        : sitemapIndex(input.sitemap, input.siteOrigin(request)),
+    robots: (request) => robots(input.siteOrigin(request)),
     can: (user, capability, ...args) => capabilities.can(user, capability, ...args),
     roles: () => capabilities.roles(),
     rolesToGive: (user, target) =>

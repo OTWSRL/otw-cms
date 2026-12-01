@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { generate, MARKER, managedFiles, parseConfig } from '../src/generate.ts'
 
@@ -160,6 +160,9 @@ export const site = defineSite({
       'src/app/(cms)/admin/not-found.tsx',
       'src/app/(cms)/api/p/[...path]/route.ts',
       'src/app/(cms)/uploads/[...path]/route.ts',
+      'src/app/(cms)/sitemap.xml/route.ts',
+      'src/app/(cms)/sitemaps/[...path]/route.ts',
+      'src/app/(cms)/robots.txt/route.ts',
       'src/instrumentation.ts',
       'src/app/(site)/page.tsx',
       'src/app/(site)/[...slug]/page.tsx',
@@ -223,16 +226,82 @@ describe('generate', () => {
     Object.fromEntries((await generate({ root })).files.map((f) => [f.path, f.status]))
 
   it('writes every file, then leaves them alone until something changes', async () => {
-    expect(Object.values(await statuses())).toEqual(Array(12).fill('written'))
+    expect(Object.values(await statuses())).toEqual(Array(15).fill('written'))
     const site = join(root, 'src/cms/site.generated.ts')
     expect(await readFile(site, 'utf8')).toContain('import plugin0 from "@acme/lms"')
     const written = (await stat(site)).mtimeMs
 
-    expect(Object.values(await statuses())).toEqual(Array(12).fill('unchanged'))
+    expect(Object.values(await statuses())).toEqual(Array(15).fill('unchanged'))
     expect((await stat(site)).mtimeMs).toBe(written)
 
     await writeFile(join(root, 'cms.config.json'), JSON.stringify({ plugins: [] }))
     expect((await statuses())['src/cms/site.generated.ts']).toBe('written')
+  })
+
+  it('mounts the sitemap and robots.txt on the site’s module, with no admin code', async () => {
+    const files = managedFiles({ plugins: [] }, { srcDir: 'src' })
+    const content = (path: string) => files.find((managed) => managed.path === path)!.content
+    expect(content('src/app/(cms)/sitemap.xml/route.ts')).toBe(`${MARKER}
+import '../../../cms/site.generated'
+export { sitemapIndex as GET } from '@otwdesign/next/sitemap'
+export const dynamic = 'force-dynamic'
+`)
+    expect(content('src/app/(cms)/sitemaps/[...path]/route.ts')).toBe(`${MARKER}
+import '../../../../cms/site.generated'
+export { sitemapFile as GET } from '@otwdesign/next/sitemap'
+export const dynamic = 'force-dynamic'
+`)
+    expect(content('src/app/(cms)/robots.txt/route.ts')).toBe(`${MARKER}
+import '../../../cms/site.generated'
+export { robots as GET } from '@otwdesign/next/sitemap'
+export const dynamic = 'force-dynamic'
+`)
+  })
+
+  const SITEMAP = 'src/app/(cms)/sitemap.xml/route.ts'
+  const SITEMAP_FILES = 'src/app/(cms)/sitemaps/[...path]/route.ts'
+  const ROBOTS = 'src/app/(cms)/robots.txt/route.ts'
+
+  it.each([
+    ['src/app/sitemap.ts', [SITEMAP, SITEMAP_FILES], ROBOTS],
+    ['src/app/sitemap.js', [SITEMAP, SITEMAP_FILES], ROBOTS],
+    ['src/app/sitemap.xml', [SITEMAP, SITEMAP_FILES], ROBOTS],
+    ['public/sitemap.xml', [SITEMAP, SITEMAP_FILES], ROBOTS],
+    ['src/app/robots.ts', [ROBOTS], SITEMAP],
+    ['src/app/robots.txt', [ROBOTS], SITEMAP],
+    ['public/robots.txt', [ROBOTS], SITEMAP],
+  ])('leaves %s to a site that has its own', async (own, left, other) => {
+    await mkdir(join(root, dirname(own)), { recursive: true })
+    await writeFile(join(root, own), '')
+    const found = await statuses()
+    for (const path of left) {
+      expect(found[path]).toBe('own')
+      await expect(stat(join(root, path))).rejects.toThrow()
+    }
+    expect(found[other]).toBe('written')
+  })
+
+  it('removes its sitemap once the site writes its own, and puts it back when that goes', async () => {
+    await generate({ root })
+    await writeFile(join(root, 'src/app/sitemap.ts'), 'export default () => []\n')
+    const found = await statuses()
+    expect([found[SITEMAP], found[SITEMAP_FILES], found[ROBOTS]]).toEqual([
+      'removed',
+      'removed',
+      'unchanged',
+    ])
+    await expect(stat(join(root, SITEMAP))).rejects.toThrow()
+    await expect(stat(join(root, SITEMAP_FILES))).rejects.toThrow()
+    expect((await statuses())[SITEMAP]).toBe('own')
+    await rm(join(root, 'src/app/sitemap.ts'))
+    expect((await statuses())[SITEMAP]).toBe('written')
+  })
+
+  it('keeps a sitemap route the site made its own, in place', async () => {
+    await generate({ root })
+    await writeFile(join(root, SITEMAP), 'export const GET = () => new Response("mine")\n')
+    expect((await statuses())[SITEMAP]).toBe('kept')
+    expect(await readFile(join(root, SITEMAP), 'utf8')).toContain('mine')
   })
 
   it('finds the site’s own templates, beside the site module', async () => {

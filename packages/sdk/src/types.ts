@@ -997,6 +997,19 @@ export interface Block {
   [property: string]: unknown
 }
 
+/** An address in the site's sitemap. */
+export interface SitemapPage {
+  /** A path on the site, such as `/shop`. */
+  path: string
+  /** When it last changed, or `null` to leave that unsaid. */
+  lastModified: Date | null
+}
+
+/** An entry about to be listed in the site's sitemap, as the `sitemap.entries` filter has it. */
+export interface SitemapEntry extends SitemapPage {
+  id: string
+}
+
 /** An entry of any content type: a post, a page, a course. WordPress's `WP_Post`. */
 export interface Entry {
   id: string

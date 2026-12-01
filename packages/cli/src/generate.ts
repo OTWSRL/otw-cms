@@ -127,6 +127,11 @@ export interface ManagedFile {
   content: string
   /** The site may put its own file here, as with its other pages, so having one isn't a warning. */
   replaceable?: true
+  /**
+   * Files of the site's own that answer at the same address: with any of them there, this one
+   * isn't written, and is removed if it was, since Next.js builds no site with two.
+   */
+  unless?: readonly string[]
 }
 
 /** `src/app` when the site uses a src directory, as Next.js allows either. */
@@ -206,6 +211,12 @@ export function managedFiles(
   const adminRoute = (path: string, lines: readonly string[]) =>
     route(path, lines, false, adminSite)
   const dynamic = "export const dynamic = 'force-dynamic'"
+  // Where a site's own sitemap or robots file can be: Next.js's file in `app`, written as
+  // code or as the file itself, or a file in `public`.
+  const ownFiles = (name: string, extension: string) => [
+    ...['ts', 'js', extension].map((kind) => at(`app/${name}.${kind}`)),
+    `public/${name}.${extension}`,
+  ]
   const storefront = [
     "export { SitePage as default, generateSiteMetadata as generateMetadata } from '@otwdesign/next/site'",
     dynamic,
@@ -250,6 +261,29 @@ export function managedFiles(
       "export { GET, HEAD } from '@otwdesign/next/uploads'",
       dynamic,
     ]),
+    // The sitemap search engines read, and the robots.txt that names it. A site that writes
+    // its own, the ways Next.js has for it, keeps its own.
+    {
+      ...route('app/(cms)/sitemap.xml/route.ts', [
+        "export { sitemapIndex as GET } from '@otwdesign/next/sitemap'",
+        dynamic,
+      ]),
+      unless: ownFiles('sitemap', 'xml'),
+    },
+    {
+      ...route('app/(cms)/sitemaps/[...path]/route.ts', [
+        "export { sitemapFile as GET } from '@otwdesign/next/sitemap'",
+        dynamic,
+      ]),
+      unless: ownFiles('sitemap', 'xml'),
+    },
+    {
+      ...route('app/(cms)/robots.txt/route.ts', [
+        "export { robots as GET } from '@otwdesign/next/sitemap'",
+        dynamic,
+      ]),
+      unless: ownFiles('robots', 'txt'),
+    },
     // Next.js loads it when the server starts. A site with its own (Sentry, say) keeps it and
     // calls this register() from its own.
     file(
@@ -314,6 +348,11 @@ async function exists(path: string): Promise<boolean> {
   )
 }
 
+async function anyExists(root: string, paths: readonly string[]): Promise<boolean> {
+  for (const path of paths) if (await exists(join(root, ...path.split('/')))) return true
+  return false
+}
+
 async function readIfExists(path: string): Promise<string | null> {
   return readFile(path, 'utf8').catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return null
@@ -366,6 +405,16 @@ export async function generate({
     if (clashing.has(managed.path)) continue
     const target = join(root, ...managed.path.split('/'))
     const existing = await readIfExists(target)
+    if (await anyExists(root, managed.unless ?? [])) {
+      // The site answers there itself. One this wrote before the site's own came goes.
+      if (existing?.startsWith(MARKER)) {
+        await removeRoute(target)
+        files.push({ path: managed.path, status: 'removed' })
+      } else {
+        files.push({ path: managed.path, status: 'own' })
+      }
+      continue
+    }
     if (existing !== null && !existing.startsWith(MARKER)) {
       files.push({ path: managed.path, status: managed.replaceable ? 'own' : 'kept' })
     } else if (existing === managed.content) {

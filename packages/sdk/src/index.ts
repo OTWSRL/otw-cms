@@ -8,6 +8,8 @@ import type {
   MediaEventData,
   MediaItem,
   OutgoingMail,
+  SitemapEntry,
+  SitemapPage,
   PluginContext,
   PluginDefinition,
   User,
@@ -86,6 +88,17 @@ export interface Filters {
    * It's checked again after the filters.
    */
   'mail.message': [OutgoingMail, Record<string, never>]
+  /**
+   * A type's published entries about to be listed in the site's sitemap, one file's worth at a
+   * time, like `wp_sitemaps_posts_query_args`: return the list without those search engines
+   * shouldn't be sent to. What's returned is checked: only paths on the site are listed.
+   */
+  'sitemap.entries': [SitemapEntry[], { type: string }]
+  /**
+   * The sitemap's pages that aren't entries: the home page and the type archives. Add a
+   * plugin's own pages here (a shop's `/shop`), up to 50,000 in all. Checked as the entries are.
+   */
+  'sitemap.pages': [SitemapPage[], Record<string, never>]
 }
 
 /** Action name -> payload. */

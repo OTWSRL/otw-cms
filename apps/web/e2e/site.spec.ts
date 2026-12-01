@@ -147,3 +147,34 @@ test('the site’s pages and the admin, on one server, each keep their own part'
     await expect(page.getByRole('heading', { name: 'Loans' })).toBeVisible()
   }
 })
+
+test('robots.txt names the sitemap, and every address the sitemap lists is a page', async ({
+  request,
+  baseURL,
+}) => {
+  const robots = await request.get('/robots.txt')
+  expect(robots.status()).toBe(200)
+  const rules = await robots.text()
+  expect(rules).toContain('Disallow: /admin')
+  expect(rules).toContain(`Sitemap: ${baseURL}/sitemap.xml`)
+
+  const listed = async (url: string) => {
+    const response = await request.get(url)
+    expect(response.status(), url).toBe(200)
+    expect(response.headers()['content-type']).toContain('application/xml')
+    return [...(await response.text()).matchAll(/<loc>([^<]*)<\/loc>/g)].map((match) => match[1]!)
+  }
+  const files = await listed('/sitemap.xml')
+  expect(files).toContain(`${baseURL}/sitemaps/pages.xml`)
+  expect(files).toContain(`${baseURL}/sitemaps/content/core.page/all.xml`)
+  const addresses = (await Promise.all(files.map(listed))).flat()
+  expect(addresses).toContain(`${baseURL}/`)
+  expect(addresses).toContain(`${baseURL}/visit-us/opening-times`)
+  // Nothing of the admin, and nothing that isn't there for a visitor.
+  expect(addresses.filter((address) => address.includes('/admin'))).toEqual([])
+  for (const address of addresses) {
+    expect((await request.get(address)).status(), address).toBe(200)
+  }
+  expect((await request.get('/sitemaps/content/core.post/zz.xml')).status()).toBe(404)
+  expect((await request.get('/sitemaps/users/all.xml')).status()).toBe(404)
+})

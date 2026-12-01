@@ -32,6 +32,7 @@
     "./site": "./src/site/index.ts",
     "./tracing": "./src/tracing.ts",
     "./uploads": "./src/uploads.ts",
+    "./sitemap": "./src/sitemap.ts",
     "./instrumentation": "./src/instrumentation.ts",
     "./proxy": "./src/proxy.ts",
     "./part": "./src/part.tsx"
