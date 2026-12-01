@@ -1,5 +1,13 @@
 # @otwdesign/testing
 
+## 1.18.0
+
+### Patch Changes
+
+- Updated dependencies [a9ec6a8]
+  - @otwdesign/sdk@1.18.0
+  - @otwdesign/core@1.18.0
+
 ## 1.17.0
 
 ### Patch Changes
