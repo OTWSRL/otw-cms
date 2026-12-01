@@ -1,5 +1,120 @@
 # @otwdesign/core
 
+## 1.22.0
+
+### Minor Changes
+
+- 4b23fab: API keys, for scripts and other servers. **Users › API Keys** makes a key that acts as its
+  owner on the routes that take keys, within the scopes it was given: sent as
+  `Authorization: Bearer otw_…`, never in an address.
+
+  - A key is shown once, as a downloaded file. The site keeps a hash of it and how it starts.
+  - It never does more than its owner may: only scopes whose capability the owner holds can be
+    given, and each request asks the owner's role again, so a demotion or a deleted account ends
+    their keys at once. A key can also end on a day, work only from listed addresses, and be
+    revoked.
+  - Each key may make 600 requests a minute; an address that sends wrong keys is slowed after
+    twenty, without locking out anyone who has a right one.
+  - Making keys needs `core.manage_api_keys`, which only administrators have until a role is
+    granted it.
+
+  Plugins opt in route by route:
+
+  ```ts
+  cms.auth.scope('shop.orders:read', { label: 'Read orders', capability: 'shop.view_orders' })
+  cms.routes.api({
+    method: 'GET',
+    path: '/orders',
+    scope: 'shop.orders:read',
+    handler: async (request, context) => {
+      const user = await context.user() // the key's owner, or the signed-in user
+      …
+    },
+  })
+  ```
+
+  A route without a `scope` takes no keys. `context.key` says which key a request came with.
+
+- be9f860: Pages on other sites can call the API routes that let them (CORS). A route opts in with
+  `cors`:
+
+  ```ts
+  cms.routes.api({
+    method: 'POST',
+    path: '/cart/items',
+    cors: { origins: 'listed', headers: ['Shop-Cart-Token'], expose: ['Shop-Cart-Token'] },
+    handler,
+  })
+  ```
+
+  `origins: 'any'` is for what is public anyway; `'listed'` lets in only the sites in the new
+  **Settings › General › Sites that may use the API**. The CMS answers the browser's preflight,
+  adds the headers to every answer (errors and rate limits too, so the calling page can read
+  them), and never sends `Access-Control-Allow-Credentials`.
+
+  A request from another site's page is always a stranger's as far as cookies go: the session
+  cookie and every other cookie are taken off before the handler runs, so who it is must come
+  in a header (a cart's token, an API key). Routes without `cors` are as before: another site's
+  post is refused, and its page can read nothing.
+
+  Also: `HEAD` is answered as `GET` without the body, and `OPTIONS` says which methods a path
+  has. `cms generate` rewrites the API route file to pass both on.
+
+- c5d4afa: Personal data: export and erase. **Users › Personal Data** gives an administrator everything
+  the site keeps about one person, found by their email address, as a JSON file; and erases it.
+  The person needn't have an account: a shop keeps a guest's orders by the address they gave.
+  It needs the new capability `core.manage_personal_data`, which only administrators have until
+  a role is granted it.
+
+  Plugins say what they keep and how they erase it, with the new `cms.privacy`:
+
+  ```ts
+  cms.privacy.exporter('orders', {
+    label: 'Shop',
+    export: async ({ email, user }, page) => ({
+      groups: await ordersOf(email, user, page),
+      done: true,
+    }),
+  })
+  cms.privacy.eraser('orders', {
+    label: 'Shop',
+    erase: async ({ email }) => ({ removed: await forget(email), retained: 0, done: true }),
+  })
+  ```
+
+  Each is asked a page at a time, and a part that fails is named in the file or the message
+  while the rest go on. Core's own part of an export is the account, the fields plugins give
+  users, and the files the person uploaded. Erasing can delete the account too, by the same
+  rules as deleting it from Users.
+
+  An admin action can now answer with a file for the browser to save: return
+  `{ download: { filename, contentType, body } }`, for an export of your own.
+
+- e2df1dc: Security: links in the site's emails no longer follow the host a request names. A site with no
+  **Site address** (Settings › General, or `SITE_URL`) built the link in a password-reset,
+  sign-up or change-of-address email from the address the request came to. On a server that
+  answers any host name, a stranger could ask for someone's reset under a host of their own and
+  the email the site sent carried the token there. A platform that routes by host name (Vercel,
+  or a web server with the site's name set) never passed such a request on.
+
+  A site's address is now filled in for it:
+
+  - a new site takes the address it is set up at;
+  - a site without one takes the address its administrator next uses the admin at. Their browser
+    sends its session only to the site's real address, so that address is the site's.
+
+  Once filled in, every link uses it, whatever host a request names. A developer's own machine
+  (`localhost`) is never taken. **If your site has no Site address, set it now** rather than wait
+  for the next visit to the admin: until one of the two happens, the old behaviour holds. Check
+  it after updating if the site is reached at more than one address.
+
+### Patch Changes
+
+- Updated dependencies [4b23fab]
+- Updated dependencies [be9f860]
+- Updated dependencies [c5d4afa]
+  - @otwdesign/sdk@1.22.0
+
 ## 1.21.0
 
 ### Minor Changes
