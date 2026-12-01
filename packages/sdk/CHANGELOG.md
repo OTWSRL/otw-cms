@@ -1,5 +1,18 @@
 # @otwdesign/sdk
 
+## 1.16.0
+
+### Minor Changes
+
+- 696fdda: Plugins' own cookies, written one way. A site form's action returns `cookies: [{ name, value, maxAgeSeconds }]`, and an API route builds a `Set-Cookie` value with `cms.routes.cookie(cookie, request)`. A cookie is for the whole site, `SameSite=Lax`, out of scripts' reach unless it says `httpOnly: false`, and its name starts with the plugin's id. On a site served over https it is kept under `__Host-`, which no other site of the same domain can plant, and read back by its plain name with `context.cookies.site(name)` on a page or in an action, or `cms.routes.readCookie(request, name)` in an API route.
+- 696fdda: Rate limits. An API route or a site form's action takes `rateLimit: { limit: 20, windowSeconds: 60 }`: a visitor over it is answered 429 with `Retry-After` (a form: sent back with a message) before the handler runs or the body is read. Each visitor is counted by the address their request comes from: the connection's own, or what the proxy says where the site trusts one (`CMS_TRUST_PROXY`), never a header a visitor can write; an IPv6 address is counted by its /64. Counts live in the database (a new table, `cms_rate_limits`, by a hash, so no address is stored), so they hold across servers and restarts.
+
+  The site's instrumentation now notes which address each request's connection comes from, one value set as a request starts (about a microsecond). `createTestKernel()`'s `request()` takes `address`, and says `TEST_ADDRESS` unless told.
+
+  Run `cms migrate` after updating: there is one new table.
+
+- 696fdda: Forms on a site's pages can post to a plugin: `cms.routes.action({ name, handler })`, posted to `cms.routes.actionUrl(name)`. It works for signed-out visitors and without a script: add to cart, a contact form, a vote. Before the handler runs the CMS checks that the post comes from the site's own pages, that it is a form, and reads no more of it than the action takes (64 kB unless it says, 1 MB at most). The handler returns where to go next, a message the next page reads as `context.flash`, and cookies to set; `ActionError` sends the visitor back with a message.
+
 ## 1.15.0
 
 ### Minor Changes
