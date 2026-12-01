@@ -15,6 +15,10 @@ describe('the screen that asks whether a site may see an account', () => {
     const html = renderToStaticMarkup(<ConnectScreen {...asked} />)
     expect(html).toContain('Let front.example:8443 into your account?')
     expect(html).toContain('<strong>Ann Rossi</strong>')
+    // It says the site acts as them, not only that it looks.
+    expect(html).toContain(
+      'to act as you here, such as changing those addresses or placing an order.',
+    )
     expect(html).toContain('It never sees your password.')
     expect(html).toMatch(
       /<form [^>]*action="\/api\/p\/core\/actions\/account-connect" method="post">/,

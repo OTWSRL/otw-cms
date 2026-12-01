@@ -24,9 +24,10 @@ export function ConnectScreen({ client, problem, user, action, fields }: Connect
         You are signed in as <strong>{user?.name || user?.email}</strong>.
       </p>
       <p>
-        <strong>{host}</strong> is asking to see your account on this site: your name and email
-        address, your orders and your saved addresses, and to change your saved addresses. It never
-        sees your password.
+        <strong>{host}</strong> is asking to use your account on this site: to see your name and
+        email address and what your account holds here, such as orders and saved addresses, and to
+        act as you here, such as changing those addresses or placing an order. It never sees your
+        password.
       </p>
       <p>
         You can end this at any time from your account here, and it ends when you change your
