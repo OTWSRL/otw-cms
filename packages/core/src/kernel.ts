@@ -139,6 +139,7 @@ import { pendingMigrations, runMigrations } from './migrations'
 import { publicOrigin, type OriginPolicy } from './origins'
 import { apiKeyActions } from './api-key-actions'
 import { createApiKeyService, ScopeStore, type ApiKeyService } from './api-keys'
+import { createConnectionService, type ConnectionService } from './connections'
 import { createPrivacyService, PrivacyStore, type PrivacyService } from './privacy'
 import { accountExporter, privacyActions } from './privacy-core'
 import { checkedRateLimit, createRateLimiter } from './rate-limit'
@@ -370,6 +371,8 @@ export interface Kernel {
   readonly privacy: PrivacyService
   /** API keys: making, listing and ending them. Requests are checked in `handleApi`. */
   readonly apiKeys: ApiKeyService
+  /** Connected sites: a customer's say-so that another site may see their account. */
+  readonly connections: ConnectionService
   /** The account page at a site path (`/account`, its reset and email pages), or `null`. */
   resolveAccount(
     pathname: string,
@@ -1355,6 +1358,11 @@ async function boot(
     }
     return listed.origins
   }
+  const connections = createConnectionService({
+    db,
+    listedOrigins,
+    getUser: (id) => users.get(id),
+  })
   // A key is counted by itself, however many machines use it; a wrong key, by where it came
   // from, so guessing is slow and locks nobody else out.
   const keyLimited = async (request: Request, keyId: string | null): Promise<number | null> => {
@@ -2075,6 +2083,7 @@ async function boot(
     users,
     privacy,
     apiKeys,
+    connections,
     keyFor: (request, key, scope) =>
       apiKeys.authenticate(key, scope, clientAddress(request.headers, addressFromProxy)),
     keyLimited,
@@ -2152,6 +2161,7 @@ function buildKernel(input: {
   users: UsersService
   privacy: PrivacyService
   apiKeys: ApiKeyService
+  connections: ConnectionService
   keyFor: ApiDependencies['keyFor']
   keyLimited: ApiDependencies['keyLimited']
   listedOrigins: ApiDependencies['listedOrigins']
@@ -2374,6 +2384,7 @@ function buildKernel(input: {
     users: input.users,
     privacy: input.privacy,
     apiKeys: input.apiKeys,
+    connections: input.connections,
     resolveAccount: (pathname, searchParams, user, cookies) =>
       input.resolveAccount(pathname, searchParams, user, cookies),
     signInProviders: input.signInProviders,

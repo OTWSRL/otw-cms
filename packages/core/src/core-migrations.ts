@@ -601,4 +601,41 @@ export const coreMigrations: Migration[] = [
       )
     },
   },
+  {
+    // Connected sites: a customer's say-so that a shop front on another address may see
+    // their account, and the one-time codes that say-so is handed over with. Hashes only.
+    id: '0023_connections',
+    up: async (db) => {
+      await db.execute(sql`
+        CREATE TABLE cms_connections (
+          id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+          user_id uuid NOT NULL REFERENCES cms_users (id) ON DELETE CASCADE,
+          -- The site it's for, as a browser names it. A token works from nowhere else.
+          client text NOT NULL,
+          token_hash text NOT NULL UNIQUE,
+          expires_at timestamptz NOT NULL,
+          last_used_at timestamptz,
+          revoked_at timestamptz,
+          created_at timestamptz NOT NULL DEFAULT now()
+        )
+      `)
+      await db.execute(
+        sql`CREATE INDEX cms_connections_user_idx ON cms_connections (user_id, created_at DESC)`,
+      )
+      await db.execute(sql`
+        CREATE TABLE cms_connect_codes (
+          code_hash text PRIMARY KEY,
+          user_id uuid NOT NULL REFERENCES cms_users (id) ON DELETE CASCADE,
+          client text NOT NULL,
+          redirect_uri text NOT NULL,
+          challenge text NOT NULL,
+          expires_at timestamptz NOT NULL,
+          used_at timestamptz,
+          -- The token its one use made, so a second try can end that token.
+          connection_id uuid REFERENCES cms_connections (id) ON DELETE SET NULL
+        )
+      `)
+      await db.execute(sql`CREATE INDEX cms_connect_codes_user_idx ON cms_connect_codes (user_id)`)
+    },
+  },
 ]
