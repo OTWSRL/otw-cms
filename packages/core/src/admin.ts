@@ -16,6 +16,7 @@ import type {
   User,
 } from '@otwdesign/sdk'
 import { ActionError, ForbiddenError } from '@otwdesign/sdk'
+import { boundedBytes } from './body'
 import { apiPath, type LimitCheck } from './api'
 import { isSiteOrigin, publicOrigin, type OriginPolicy } from './origins'
 import { withFlash, type Flash, type FlashCodec } from './flash'
@@ -124,22 +125,9 @@ export const SIGNED_OUT_FORM_BYTES = 64 * 1024
  * holds whatever was declared, or nothing.
  */
 async function boundedForm(request: Request, max: number): Promise<FormData | null> {
-  const declared = Number(request.headers.get('content-length') ?? Number.NaN)
-  if (Number.isFinite(declared) && declared > max) return null
-  const chunks: Uint8Array[] = []
-  let read = 0
-  const reader = request.body?.getReader()
-  for (;;) {
-    const next = await reader?.read()
-    if (!next || next.done) break
-    read += next.value.byteLength
-    if (read > max) {
-      await reader!.cancel()
-      return null
-    }
-    chunks.push(next.value)
-  }
-  return new Response(Buffer.concat(chunks), {
+  const bytes = await boundedBytes(request, max)
+  if (bytes === null) return null
+  return new Response(new Uint8Array(bytes), {
     headers: { 'content-type': request.headers.get('content-type') ?? '' },
   }).formData()
 }

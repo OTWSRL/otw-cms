@@ -1,3 +1,4 @@
+import { isBareOrigin } from './origins'
 import type {
   CapabilityName,
   ContentTypeDefinition,
@@ -29,27 +30,6 @@ import { CORE_VERSION } from './version'
 export const CORE = 'core'
 
 const MAX_API_ORIGINS = 20
-
-/** A host that is the machine itself: a developer's own, never a site's public address. */
-export function isLoopback(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '')
-  return (
-    host === 'localhost' ||
-    host.endsWith('.localhost') ||
-    host === '::1' ||
-    /^127(?:\.\d{1,3}){3}$/.test(host)
-  )
-}
-
-/** A site's address and nothing after it, exactly as a browser names it in `Origin`. */
-export function isBareOrigin(value: string): boolean {
-  try {
-    const url = new URL(value)
-    return (url.protocol === 'https:' || url.protocol === 'http:') && url.origin === value
-  } catch {
-    return false
-  }
-}
 
 function validateOrigin(value: string): string | null {
   try {

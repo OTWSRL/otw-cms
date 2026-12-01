@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import type { User } from '@otwdesign/sdk'
 import { sql } from 'drizzle-orm'
-import { isBareOrigin } from './core-plugin'
+import { isBareOrigin } from './origins'
 import type { DatabaseContext } from './database'
 
 /*
@@ -291,6 +291,15 @@ export function createConnectionService(options: ConnectionServiceOptions) {
         `)
       }
       return user
+    },
+
+    /** Ends the connection a token is, when it's presented from its own site: its "sign out". */
+    async end(presented: string, origin: string | null): Promise<void> {
+      if (typeof presented !== 'string' || !TOKEN.test(presented) || origin === null) return
+      await db.current.execute(sql`
+        UPDATE cms_connections SET revoked_at = ${now().toISOString()}::timestamptz
+         WHERE token_hash = ${hashOf(presented)} AND client = ${origin} AND revoked_at IS NULL
+      `)
     },
 
     /** The sites a customer has let in and that still work, newest first. */

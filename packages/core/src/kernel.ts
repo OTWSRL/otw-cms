@@ -124,8 +124,6 @@ import {
   CORE,
   coreActions,
   coreDefinition,
-  isBareOrigin,
-  isLoopback,
   registerCoreCapabilities,
   registerCoreContent,
   registerCoreSettings,
@@ -136,9 +134,10 @@ import { createFlashCodec, type Flash, type FlashCodec } from './flash'
 import { HookBus } from './hooks'
 import { consoleLogger, withContext } from './logger'
 import { pendingMigrations, runMigrations } from './migrations'
-import { publicOrigin, type OriginPolicy } from './origins'
+import { isBareOrigin, isLoopback, publicOrigin, type OriginPolicy } from './origins'
 import { apiKeyActions } from './api-key-actions'
 import { createApiKeyService, ScopeStore, type ApiKeyService } from './api-keys'
+import { connectRoutes } from './connect-routes'
 import { createConnectionService, type ConnectionService } from './connections'
 import { createPrivacyService, PrivacyStore, type PrivacyService } from './privacy'
 import { accountExporter, privacyActions } from './privacy-core'
@@ -983,6 +982,18 @@ async function boot(
         ? undefined
         : checkedRateLimit(route.rateLimit, `API route ${route.method} ${route.path}`)
     if (rateLimit) limitsDeclared = true
+    const cors =
+      route.cors === undefined
+        ? undefined
+        : checkedCors(route.cors, `API route ${route.method} ${route.path}`)
+    // A customer's token comes from another site's page: the route must let listed sites in.
+    if (route.customer !== undefined && route.customer !== false) {
+      if (route.customer !== true || cors?.origins !== 'listed') {
+        throw new Error(
+          `API route ${route.method} ${route.path} takes customers' tokens only with cors: { origins: 'listed' }`,
+        )
+      }
+    }
     if (route.scope !== undefined) {
       if (typeof route.scope !== 'string' || (route.scope as string) === '') {
         throw new TypeError(`API route ${route.path} names a scope that isn't one`)
@@ -998,10 +1009,8 @@ async function boot(
         handler: route.handler,
         rateLimit,
         scope: route.scope,
-        cors:
-          route.cors === undefined
-            ? undefined
-            : checkedCors(route.cors, `API route ${route.method} ${route.path}`),
+        cors,
+        customer: route.customer === true,
       },
       route.method,
     )
@@ -1363,6 +1372,7 @@ async function boot(
     listedOrigins,
     getUser: (id) => users.get(id),
   })
+  for (const route of connectRoutes(connections)) registerApi(CORE, route)
   // A key is counted by itself, however many machines use it; a wrong key, by where it came
   // from, so guessing is slow and locks nobody else out.
   const keyLimited = async (request: Request, keyId: string | null): Promise<number | null> => {
@@ -2366,6 +2376,7 @@ function buildKernel(input: {
         keyLimited: input.keyLimited,
         listedOrigins: input.listedOrigins,
         siteOrigin: input.siteOrigin,
+        customerFor: (token, origin) => input.connections.authenticate(token, origin),
       }),
 
     auth: input.auth,

@@ -1,6 +1,6 @@
 import type { OutgoingMail } from '@otwdesign/sdk'
 import { describe, expect, it } from 'vitest'
-import { isLoopback } from '../src/core-plugin'
+import { isLoopback } from '../src/origins'
 import type { Kernel } from '../src/kernel'
 import { bootKernel, PASSWORD, plugin, signIn } from './helpers'
 

@@ -1,6 +1,6 @@
 import { HttpError, type RouteCors } from '@otwdesign/sdk'
 import { describe, expect, it } from 'vitest'
-import { isBareOrigin } from '../src/core-plugin'
+import { isBareOrigin } from '../src/origins'
 import type { Kernel } from '../src/kernel'
 import { bootKernel, ORIGIN, plugin, signIn } from './helpers'
 

@@ -1,4 +1,5 @@
 import { bearerKey, type KeyRefusal } from './api-keys'
+import { bearerToken } from './connections'
 import { isSiteOrigin, type OriginPolicy } from './origins'
 import type {
   ApiContext,
@@ -28,6 +29,8 @@ export interface ApiEntry {
   scope?: string
   /** Which other sites' pages may call it from a browser, and with which headers. */
   cors?: CorsRule
+  /** Whether a connected site's token speaks for its customer here. */
+  customer?: boolean
 }
 
 /** A route's CORS, checked and tidied when the route was registered. */
@@ -103,6 +106,8 @@ export interface ApiDependencies {
   listedOrigins(): readonly string[]
   /** The site's own public address, as this request reached it. */
   siteOrigin(request: Request): string
+  /** Whose token a connected site's is, presented from `origin`, or `null`. */
+  customerFor(token: string, origin: string): Promise<User | null>
 }
 
 /** What a visitor over a route's limit is answered: when to come back, and nothing else. */
@@ -132,6 +137,7 @@ export async function dispatchApi(
     keyLimited,
     listedOrigins,
     siteOrigin,
+    customerFor,
   }: ApiDependencies,
 ): Promise<Response> {
   const url = new URL(incoming.url)
@@ -211,7 +217,7 @@ export async function dispatchApi(
       // The site's address is worked out from the request as it came, before anything is
       // taken off it.
       { url, method, safe, origin, crossSite, site: siteOrigin(incoming) },
-      { logger, userForSession, limited, keyFor, keyLimited },
+      { logger, userForSession, limited, keyFor, keyLimited, customerFor },
     ),
   )
 }
@@ -244,7 +250,11 @@ async function handle(
     limited,
     keyFor,
     keyLimited,
-  }: Pick<ApiDependencies, 'logger' | 'userForSession' | 'limited' | 'keyFor' | 'keyLimited'>,
+    customerFor,
+  }: Pick<
+    ApiDependencies,
+    'logger' | 'userForSession' | 'limited' | 'keyFor' | 'keyLimited' | 'customerFor'
+  >,
 ): Promise<Response> {
   const { url, method, safe, origin, crossSite, site } = asked
 
@@ -279,6 +289,23 @@ async function handle(
     keyed = found
   }
 
+  // A connected site's token speaks for the customer who gave it: on a route that takes them,
+  // from that site's own page, and nowhere else. A token that isn't good is told so, and
+  // counted with wrong keys by where it came from.
+  let connected: { user: User; client: string } | null = null
+  const token = match.route.value.customer && crossSite && !keyed ? bearerToken(request) : null
+  if (token !== null && origin !== null) {
+    const customer = await customerFor(token, origin)
+    if (!customer) {
+      const wait = await keyLimited(request, null)
+      if (wait !== null) return tooManyRequests(wait)
+      return errorResponse(401, 'That connection is no longer good. Connect again.', {
+        'WWW-Authenticate': 'Bearer',
+      })
+    }
+    connected = { user: customer, client: origin }
+  }
+
   // Unsafe requests act as the user only with this site's Origin, as admin actions do: a cookie
   // on a request no browser vouched for stays anonymous. Looked up only if the handler asks.
   let user: Promise<User | null> | undefined
@@ -287,10 +314,13 @@ async function handle(
     user: () =>
       (user ??= keyed
         ? Promise.resolve(keyed.user)
-        : !crossSite && (safe || origin)
-          ? userForSession(sessionTokenFromHeader(request.headers.get('cookie')))
-          : Promise.resolve(null)),
+        : connected
+          ? Promise.resolve(connected.user)
+          : !crossSite && (safe || origin)
+            ? userForSession(sessionTokenFromHeader(request.headers.get('cookie')))
+            : Promise.resolve(null)),
     key: keyed ? { id: keyed.key.id, name: keyed.key.name, scopes: keyed.key.scopes } : null,
+    connection: connected ? { client: connected.client } : null,
     origin: site,
   }
 

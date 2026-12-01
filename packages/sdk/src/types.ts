@@ -854,6 +854,11 @@ export interface ApiContext {
    */
   key: Pick<ApiKey, 'id' | 'name' | 'scopes'> | null
   /**
+   * The connected site the request came from with a customer's token, on a route that takes
+   * them (`customer`), or `null`. With one, `user()` is that customer.
+   */
+  connection: { client: string } | null
+  /**
    * The site's own public address, `https://example.com`, for links this request leads to: in
    * an email, a payment's return address. Settings › General's Site address, or else the
    * address the request came to. Never the `Origin` header: on a route with `cors`, that is
@@ -941,6 +946,14 @@ export interface ApiRoute {
    * come in a header (a cart's token, an API key).
    */
   cors?: RouteCors
+  /**
+   * Lets a connected site call the route for a customer who said it may: the site's page sends
+   * the token the customer's say-so gave it, `Authorization: Bearer otc_…`, and
+   * `context.user()` is that customer. For a customer's own things (their orders, their
+   * addresses), on a route whose `cors` is for listed sites. A token opens nothing else, and
+   * works only from the site it was given to.
+   */
+  customer?: boolean
   handler: ApiHandler
 }
 

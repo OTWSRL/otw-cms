@@ -537,6 +537,13 @@ export function createAuthService(db: DatabaseContext, options: AuthServiceOptio
         )
       // A sign-in waiting for its code was begun with what has just changed.
       await db.current.delete(signIns).where(eq(signIns.userId, userId))
+      // The sites they let into their account are other places they're signed in: those end
+      // too, with any code still on its way to one.
+      await db.current.execute(sql`
+        UPDATE cms_connections SET revoked_at = now()
+         WHERE user_id = ${userId}::uuid AND revoked_at IS NULL
+      `)
+      await db.current.execute(sql`DELETE FROM cms_connect_codes WHERE user_id = ${userId}::uuid`)
     },
 
     createSession,
