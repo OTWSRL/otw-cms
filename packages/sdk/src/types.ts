@@ -1722,7 +1722,6 @@ export interface SignInProviderLink {
   url: string
 }
 
-/** What the account pages' template receives: WooCommerce's My Account, by view. */
 /** A site the customer let into their account, as the account page lists it. */
 export interface AccountConnection {
   id: string
@@ -1732,6 +1731,7 @@ export interface AccountConnection {
   since: Date
 }
 
+/** What the account pages' template receives: WooCommerce's My Account, by view. */
 export interface AccountTemplateProps {
   view: AccountView
   /** The signed-in person; `null` signed out. */
