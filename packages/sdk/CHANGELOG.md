@@ -1,5 +1,12 @@
 # @otwdesign/sdk
 
+## 1.24.0
+
+### Patch Changes
+
+- 505a310: `AccountTemplateProps` has its description again: 1.23.0 shipped it without one, the comment
+  having been left above the type added before it.
+
 ## 1.23.0
 
 ### Minor Changes

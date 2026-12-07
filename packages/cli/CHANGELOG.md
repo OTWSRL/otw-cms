@@ -1,5 +1,15 @@
 # @otwdesign/cli
 
+## 1.24.0
+
+### Patch Changes
+
+- Updated dependencies [505a310]
+- Updated dependencies [9331bb5]
+  - @otwdesign/sdk@1.24.0
+  - @otwdesign/next@1.24.0
+  - @otwdesign/core@1.24.0
+
 ## 1.23.0
 
 ### Patch Changes
