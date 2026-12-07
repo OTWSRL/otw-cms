@@ -6,9 +6,10 @@ import { cleanAddress } from './tracing'
 /*
  * Who a request comes from, for what limits how often one visitor may do something.
  *
- * Behind a proxy the site trusts, that is what the proxy says: `X-Real-IP`, or the last address
- * in `X-Forwarded-For`, the one the nearest proxy added (the first is whatever the visitor
- * sent). Otherwise it is the connection's own address and never a header's: a visitor can write
+ * Behind a proxy the site trusts, that is what the proxy says: the last address in
+ * `X-Forwarded-For`, the one the nearest proxy added (the first is whatever the visitor sent),
+ * or `X-Real-IP` where there is no such header (a visitor's own `X-Real-IP` is passed on by
+ * most proxies, so it never outranks the address the proxy added). Otherwise it is the connection's own address and never a header's: a visitor can write
  * any header, and a limit keyed on what the visitor chooses limits nobody. The rule is the one
  * tracing gives a request's `ip` by.
  */
@@ -52,9 +53,11 @@ export function fromConnection<T>(address: string, fn: () => T): T {
  */
 export function clientAddress(headers: Headers, proxied: boolean): string | null {
   if (proxied) {
+    // The address the proxy added first: an X-Real-IP is passed on by most proxies as the
+    // visitor wrote it, and is believed only where the proxy sends nothing else.
     const said =
-      cleanAddress(headers.get('x-real-ip') ?? undefined) ??
-      cleanAddress(headers.get('x-forwarded-for')?.split(',').at(-1))
+      cleanAddress(headers.get('x-forwarded-for')?.split(',').at(-1)) ??
+      cleanAddress(headers.get('x-real-ip') ?? undefined)
     if (said) return said
   }
   return cleanAddress(connection.getStore())

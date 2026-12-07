@@ -175,10 +175,16 @@ describe('who a request is counted as', () => {
     expect(clientAddress(spoofed, false)).toBeNull()
   })
 
-  it('is what a trusted proxy says: X-Real-IP, or the last address of X-Forwarded-For', () => {
+  it('is what a trusted proxy says: the last address of X-Forwarded-For, or X-Real-IP', () => {
     const viaProxy = (values: Record<string, string>) =>
       fromConnection('10.0.0.1', () => clientAddress(headers(values), true))
     expect(viaProxy({ 'x-real-ip': '203.0.113.7' })).toBe('203.0.113.7')
+    // A proxy adds to X-Forwarded-For; most pass an X-Real-IP on as the visitor wrote it. So
+    // where both are there, the address the proxy added is the one believed: a visitor who
+    // writes a fresh X-Real-IP into every request is one visitor all the same.
+    expect(viaProxy({ 'x-real-ip': '6.6.6.6', 'x-forwarded-for': '6.6.6.6, 203.0.113.7' })).toBe(
+      '203.0.113.7',
+    )
     // The first is whatever the visitor sent; the last is what the nearest proxy saw.
     expect(viaProxy({ 'x-forwarded-for': '198.51.100.9, 203.0.113.7' })).toBe('203.0.113.7')
     expect(viaProxy({ 'x-forwarded-for': 'nonsense' })).toBe('10.0.0.1')

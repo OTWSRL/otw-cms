@@ -192,16 +192,17 @@ export function cleanAddress(value: string | undefined): string | null {
 }
 
 /**
- * Who asked. Behind a proxy the site trusts, what the proxy says: `X-Real-IP`, or the last
- * address in `X-Forwarded-For`, which is the one the nearest proxy added (the first is whatever
- * the visitor sent). Otherwise the connection's own address, and never a header's.
+ * Who asked. Behind a proxy the site trusts, what the proxy says: the last address in
+ * `X-Forwarded-For`, which is the one the nearest proxy added (the first is whatever the
+ * visitor sent), or `X-Real-IP` where there is no such header. Otherwise the connection's own
+ * address, and never a header's.
  */
 function addressOf(incoming: Incoming | undefined, proxied: boolean): string | null {
   if (!incoming) return null
   if (proxied) {
     const said =
-      cleanAddress(header(incoming, 'x-real-ip')) ??
-      cleanAddress(header(incoming, 'x-forwarded-for')?.split(',').at(-1))
+      cleanAddress(header(incoming, 'x-forwarded-for')?.split(',').at(-1)) ??
+      cleanAddress(header(incoming, 'x-real-ip'))
     if (said) return said
   }
   const { carrier } = incoming

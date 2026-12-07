@@ -151,7 +151,12 @@ export async function serve(options: ServeOptions): Promise<void> {
   })
 
   await supervisor.start(output)
-  const proxy = createProxy(() => supervisor.target())
+  const proxy = createProxy(() => supervisor.target(), {
+    // Said by the operator, for `cms serve` itself: a proxy of theirs, on another machine, is
+    // in front. (One on this machine is known by its connection.)
+    outerProxy: ['1', 'true'].includes(env.CMS_TRUST_PROXY ?? ''),
+    warn: output,
+  })
   proxy.listen(options.port, options.hostname)
   await once(proxy, 'listening')
   output(`cms: serving on http://${options.hostname}:${options.port} (${database} database)`)

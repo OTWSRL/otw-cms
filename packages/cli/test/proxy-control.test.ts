@@ -2,7 +2,7 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ControlError, createControlServer } from '../src/serve/control.ts'
-import { createProxy } from '../src/serve/proxy.ts'
+import { createProxy, forwardedHeaders } from '../src/serve/proxy.ts'
 
 const servers: Server[] = []
 afterEach(async () => {
@@ -78,6 +78,85 @@ describe('createProxy', () => {
     servers.pop()!.close()
     const port = await listen(createProxy(() => gone))
     expect((await fetch(`http://127.0.0.1:${port}/`)).status).toBe(502)
+  })
+})
+
+describe('what the proxy tells a release about who is asking', () => {
+  // What a request can carry about where it comes from. A release behind this proxy believes
+  // these headers (limits on sign-in, on guesses and on forms count visitors by them), so they
+  // must be the proxy's own word, or an outer proxy's: never the visitor's.
+  const carried = {
+    host: 'shop.example',
+    cookie: 'a=b',
+    'x-real-ip': '9.9.9.9',
+    'x-forwarded-for': '8.8.8.8',
+    'x-forwarded-host': 'evil.example',
+    'x-forwarded-proto': 'https',
+    forwarded: 'for=7.7.7.7;host=evil.example',
+  }
+
+  it('is the connection’s own address for a visitor, whatever the visitor wrote', () => {
+    const told = forwardedHeaders(carried, '203.0.113.7', false)
+    expect(told['x-real-ip']).toBe('203.0.113.7')
+    expect(told['x-forwarded-for']).toBe('203.0.113.7')
+    // The site's address is the one asked for, over the proxy's own plain HTTP.
+    expect(told['x-forwarded-host']).toBe('shop.example')
+    expect(told['x-forwarded-proto']).toBe('http')
+    expect(told.forwarded).toBeUndefined()
+    // The rest of the request is the visitor's to send.
+    expect(told.host).toBe('shop.example')
+    expect(told.cookie).toBe('a=b')
+    // A fresh address in every request is one visitor all the same.
+    for (const written of ['1.1.1.1', '2.2.2.2', 'not an address', '']) {
+      expect(forwardedHeaders({ ...carried, 'x-real-ip': written }, '203.0.113.7', false)).toEqual(
+        told,
+      )
+    }
+  })
+
+  it('is what an outer proxy saw, when the connection comes from this machine', () => {
+    for (const peer of ['127.0.0.1', '::1', '::ffff:127.0.0.1']) {
+      // As nginx and Caddy send it: what the visitor wrote first, then the address they saw.
+      const told = forwardedHeaders(
+        { ...carried, 'x-forwarded-for': '6.6.6.6, 203.0.113.7' },
+        peer,
+        false,
+      )
+      // The last address is the outer proxy's own word, and is passed on as it came.
+      expect(told['x-forwarded-for'], peer).toBe('6.6.6.6, 203.0.113.7')
+      // An X-Real-IP is the same address: never one the visitor wrote and the proxy let by.
+      expect(told['x-real-ip'], peer).toBe('203.0.113.7')
+      expect(told['x-forwarded-host'], peer).toBe('evil.example')
+      expect(told['x-forwarded-proto'], peer).toBe('https')
+    }
+  })
+
+  it('is an outer proxy’s X-Real-IP, when that is all it sends', () => {
+    const told = forwardedHeaders(
+      { host: 'shop.example', 'x-real-ip': '203.0.113.7' },
+      '::1',
+      false,
+    )
+    expect(told['x-real-ip']).toBe('203.0.113.7')
+    expect(told['x-forwarded-for']).toBe('203.0.113.7')
+  })
+
+  it('is what a proxy elsewhere says, once the operator has said one of theirs is in front', () => {
+    const sent = { ...carried, 'x-forwarded-for': '203.0.113.7' }
+    const told = forwardedHeaders(sent, '10.0.0.5', true)
+    expect(told['x-real-ip']).toBe('203.0.113.7')
+    expect(told['x-forwarded-for']).toBe('203.0.113.7')
+    // Without that word, the same connection is a visitor's like any other.
+    expect(forwardedHeaders(sent, '10.0.0.5', false)['x-real-ip']).toBe('10.0.0.5')
+    expect(forwardedHeaders(sent, '192.168.1.9', false)['x-forwarded-for']).toBe('192.168.1.9')
+  })
+
+  it('says the connection’s address when an outer proxy names none', () => {
+    const told = forwardedHeaders({ host: 'shop.example' }, '127.0.0.1', false)
+    expect(told['x-forwarded-for']).toBe('127.0.0.1')
+    expect(told['x-real-ip']).toBe('127.0.0.1')
+    expect(told['x-forwarded-host']).toBe('shop.example')
+    expect(told['x-forwarded-proto']).toBe('http')
   })
 })
 
