@@ -1,5 +1,11 @@
 # @otwdesign/admin-ui
 
+## 1.24.1
+
+### Patch Changes
+
+- @otwdesign/sdk@1.24.1
+
 ## 1.24.0
 
 ### Minor Changes
