@@ -236,6 +236,11 @@ it.skipIf(!URL)(
       await timed(results, 'categories with their counts (20, as the Categories screen)', () =>
         content.listTerms({ taxonomy: 'core.category', orderBy: 'tree', limit: 20 }),
       )
+      // A post's own page starts with this: the entry its address names.
+      const { entries: someone } = await content.list({ ...base, status: 'published', limit: 1 })
+      await timed(results, 'a post found by its slug, as its page does', async () => {
+        expect(await content.getBySlug('core.post', someone[0]!.slug)).not.toBeNull()
+      })
       await timed(results, 'public archive: page 1', () =>
         content.list({ type: 'core.post', status: 'published', limit: 10 }),
       )
