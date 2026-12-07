@@ -12,6 +12,9 @@ export const BOOKS = [
   { slug: 'ulysses', title: 'Ulysses', author: 'James Joyce' },
 ]
 
+/** The books in the window as the Books screen opens: chosen there with a `PickerField`. */
+export const IN_WINDOW = ['ulysses']
+
 /** The loans: a list table with more columns than a phone shows. */
 export const LOANS = [
   { id: 'L-1001', book: 'Middlemarch', borrower: 'ana@example.com', due: '2026-12-01' },
@@ -202,6 +205,29 @@ const library = definePlugin({
           return Response.json({ error: 'Sign in, or send an API key.' }, { status: 401 })
         }
         return Response.json({ loans: LOANS, by: context.key?.name ?? 'session' })
+      },
+    })
+    // What the Books screen's picker asks as a librarian types: books by title or author.
+    cms.routes.api({
+      method: 'GET',
+      path: '/book-options',
+      handler: async (request, context) => {
+        const user = await context.user()
+        if (!user || !cms.auth.can(user, 'library.manage_loans')) {
+          return Response.json({ error: 'Sign in as a librarian.' }, { status: 401 })
+        }
+        const typed = (new URL(request.url).searchParams.get('q') ?? '').trim().toLowerCase()
+        const found =
+          typed === ''
+            ? []
+            : BOOKS.filter((book) => `${book.title} ${book.author}`.toLowerCase().includes(typed))
+        return Response.json({
+          options: found.map((book) => ({
+            value: book.slug,
+            label: book.title,
+            hint: book.author,
+          })),
+        })
       },
     })
     cms.auth.capability('library.manage_settings', {

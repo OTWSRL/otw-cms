@@ -1,7 +1,15 @@
-import { ListTable, Postbox, Tabs } from '@otwdesign/admin-ui'
+import {
+  FormField,
+  FormTable,
+  ListTable,
+  PickerField,
+  Postbox,
+  SubmitButton,
+  Tabs,
+} from '@otwdesign/admin-ui'
 import { defineAdmin } from '@otwdesign/sdk'
 import { sql } from 'drizzle-orm'
-import library, { BOOKS, LOANS } from './index'
+import library, { BOOKS, IN_WINDOW, LOANS } from './index'
 
 // The Library's admin: a section of two screens, Settings › Library, and a dashboard widget.
 export default defineAdmin(library, (cms) => {
@@ -130,8 +138,41 @@ export default defineAdmin(library, (cms) => {
             { key: 'author', label: 'Author', render: (book) => book.author },
           ]}
         />
+        {/* A field that chooses among more than a form could list: admin-ui's PickerField. */}
+        <form method="post" action={cms.admin.actionUrl('window')}>
+          <FormTable>
+            <FormField label="In the window" htmlFor="library-window">
+              <PickerField
+                id="library-window"
+                name="books"
+                chosen={BOOKS.filter((book) => IN_WINDOW.includes(book.slug)).map((book) => ({
+                  value: book.slug,
+                  label: book.title,
+                  hint: book.author,
+                }))}
+                searchUrl={cms.routes.apiUrl('/book-options')}
+                placeholder="Find a book"
+              />
+            </FormField>
+          </FormTable>
+          <SubmitButton>Save the window</SubmitButton>
+        </form>
       </>
     ),
+  })
+  // Says back what the form sent: the fixture keeps nothing.
+  cms.admin.action({
+    name: 'window',
+    capability: 'library.manage_loans',
+    handler: async ({ form }) => {
+      const titles = BOOKS.filter((book) => form.getAll('books').includes(book.slug)).map(
+        (book) => book.title,
+      )
+      return {
+        redirect: cms.admin.url('library.books'),
+        notice: `In the window: ${titles.join(', ') || 'nothing'}.`,
+      }
+    },
   })
 
   // Settings › Library, which Courier adds its section to.

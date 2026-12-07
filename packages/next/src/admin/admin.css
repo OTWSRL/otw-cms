@@ -1287,6 +1287,77 @@ body:has(> .cms-login) {
   font-size: 13px;
 }
 
+/* ── Picker (admin-ui's PickerField: ticked boxes, and a box to search in) ──── */
+
+.cms-admin .picker-field {
+  max-width: 25em;
+}
+
+.cms-admin .picker-field-chosen {
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.cms-admin .picker-field-chosen li {
+  margin: 0 0 4px;
+}
+
+.cms-admin .picker-field-hint {
+  color: var(--wp-muted);
+  font-size: 12px;
+}
+
+/* The answers hang from the box they are for. */
+.cms-admin .picker-field-search {
+  position: relative;
+}
+
+.cms-admin .picker-field-search input {
+  width: 100%;
+  margin: 0;
+}
+
+.cms-admin .picker-field [role='listbox'] {
+  position: absolute;
+  z-index: 10;
+  top: 100%;
+  right: 0;
+  left: 0;
+  max-height: 16em;
+  margin: 2px 0 0;
+  padding: 0;
+  overflow-y: auto;
+  border: 1px solid var(--wp-input-border);
+  border-radius: 2px;
+  background: #fff;
+  box-shadow: 0 3px 5px rgb(0 0 0 / 20%);
+  list-style: none;
+}
+
+.cms-admin .picker-field [role='option'] {
+  margin: 0;
+  padding: 6px 8px;
+  cursor: pointer;
+}
+
+.cms-admin .picker-field [role='option'][aria-selected='true'] {
+  background: var(--wp-highlight);
+  color: #fff;
+}
+
+.cms-admin .picker-field [role='option'][aria-selected='true'] .picker-field-hint {
+  color: #fff;
+}
+
+/* It keeps its line when it says nothing, so the form doesn't jump as a search starts. */
+.cms-admin .picker-field-status {
+  min-height: 1.5em;
+  margin: 4px 0 0;
+  color: var(--wp-muted);
+  font-size: 13px;
+}
+
 /* ── Tab panels (admin-ui's TabPanels: tabs down the side of a box) ─────────── */
 
 .cms-admin .tab-panels {
