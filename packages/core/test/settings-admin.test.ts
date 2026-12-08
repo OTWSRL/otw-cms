@@ -289,6 +289,100 @@ describe('saving settings pages', () => {
     expect(third.setting('gateway.label')).toBe('Card')
   })
 
+  it('tells plugins who changed which setting, from what to what', async () => {
+    const heard: unknown[] = []
+    const audit = plugin('audit', {
+      name: 'Audit',
+      setup(cms) {
+        cms.hooks.addAction('settings.saved', (saved) => {
+          heard.push({ ...saved, by: saved.by.email })
+        })
+      },
+    })
+    const db = createDb()
+    const boot = () =>
+      createKernel({
+        db,
+        plugins: [shop, gateway, seo, audit],
+        admin: [shopAdmin, gatewayAdmin, seoAdmin],
+        logger: memoryLogger(),
+        strict: true,
+        passwordHashing: 'fast',
+      })
+    const kernel = await boot()
+    const { cookie, user } = await signIn(kernel)
+    // Two of the page's four are changed; the label is sent as it is.
+    await kernel.handleApi(
+      save(
+        'shop.store',
+        { 'shop.currency': 'EUR', 'shop.guests': 'on', 'gateway.label': 'Card' },
+        cookie,
+      ),
+    )
+    expect(heard).toEqual([
+      {
+        page: 'shop.store',
+        by: user.email,
+        // In the page's own order: the gateway's section comes first on it.
+        changes: [
+          { key: 'gateway.enabled', before: true, after: false },
+          { key: 'shop.currency', before: 'USD', after: 'EUR' },
+        ],
+      },
+    ])
+    // Saved again as it is: nothing changed, and nobody is told.
+    const next = await boot()
+    await next.handleApi(
+      save(
+        'shop.store',
+        { 'shop.currency': 'EUR', 'shop.guests': 'on', 'gateway.label': 'Card' },
+        cookie,
+      ),
+    )
+    expect(heard).toHaveLength(1)
+    // Back to a default by clearing it: said as the value it is again.
+    await (
+      await boot()
+    ).handleApi(
+      save(
+        'shop.store',
+        { 'shop.currency': '', 'shop.guests': 'on', 'gateway.label': 'Card' },
+        cookie,
+      ),
+    )
+    expect(heard[1]).toEqual({
+      page: 'shop.store',
+      by: user.email,
+      changes: [{ key: 'shop.currency', before: 'EUR', after: 'USD' }],
+    })
+  })
+
+  it('tells nobody of a save that was refused or kept nothing', async () => {
+    const heard: unknown[] = []
+    const audit = plugin('audit', {
+      name: 'Audit',
+      setup(cms) {
+        cms.hooks.addAction('settings.saved', (saved) => {
+          heard.push(saved)
+        })
+      },
+    })
+    const kernel = await createKernel({
+      db: createDb(),
+      plugins: [shop, gateway, seo, audit],
+      admin: [shopAdmin, gatewayAdmin, seoAdmin],
+      logger: memoryLogger(),
+      strict: true,
+      passwordHashing: 'fast',
+    })
+    const { cookie } = await signIn(kernel)
+    const customer = await signIn(kernel, 'customer')
+    await kernel.handleApi(save('shop.store', { 'shop.currency': 'EUR' }, customer.cookie))
+    await kernel.handleApi(save('shop.store', { 'shop.currency': 'euros' }, cookie))
+    await kernel.handleApi(save('shop.store', { 'shop.currency': 'XXX' }, cookie))
+    expect(heard).toEqual([])
+  })
+
   it('keeps text that reads as JSON as the text it is', async () => {
     const boot = site()
     let kernel = await boot()

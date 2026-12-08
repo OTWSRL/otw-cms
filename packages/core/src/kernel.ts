@@ -1298,7 +1298,22 @@ async function boot(
       if (!stores.capabilities.can(user, page.capability)) throw new ForbiddenError()
       const updates = pageUpdates(page, settingsByKey, form)
       await trialSettings(updates)
+      // What each was and is, for whoever keeps a record: a cleared one is at its default.
+      const defaultOf = (each: string): unknown => {
+        const definition = settingsByKey.get(each)?.definition
+        return definition && definition.type !== 'secret' ? definition.default : undefined
+      }
+      const changes = [...updates]
+        .map(([each, value]) => ({
+          key: each,
+          before: values[each as keyof Settings] as unknown,
+          after: value ?? defaultOf(each),
+        }))
+        .filter((change) => JSON.stringify(change.before) !== JSON.stringify(change.after))
       await saveSettings(db.root, updates)
+      if (changes.length > 0) {
+        await stores.hooks.doAction('settings.saved', { page: key, by: user, changes })
+      }
       await changed()
     },
   })

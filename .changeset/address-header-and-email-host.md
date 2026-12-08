@@ -56,3 +56,9 @@ visitor and answers `{ allowed, retryAfterSeconds }`, sharing its count with any
 that names the same thing. `counted(name, limit, 'give-back')` takes one off again, for
 what was counted and then didn't happen. Commerce uses it to bound how many orders that
 wait for payment one visitor may place in a day.
+
+**New for plugins: `settings.saved`.** Once a settings screen is saved, this action runs with
+who saved and each setting that is other than it was (`{ page, by, changes: [{ key, before,
+after }] }`): for keeping a record, or telling someone a setting that matters was touched. A
+save that changed nothing runs nothing. Commerce uses it to tell a shop that its bank
+account, or the address its orders are sent to, was changed.

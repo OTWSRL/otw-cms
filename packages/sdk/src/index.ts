@@ -101,6 +101,16 @@ export interface Filters {
   'sitemap.pages': [SitemapPage[], Record<string, never>]
 }
 
+/** One setting a save changed, as `settings.saved` tells it. */
+export interface SettingChange {
+  /** The setting's key: `shop.currency`. */
+  key: string
+  /** Its value before the save. */
+  before: unknown
+  /** Its value now. */
+  after: unknown
+}
+
 /** Action name -> payload. */
 export interface Actions {
   /**
@@ -127,6 +137,14 @@ export interface Actions {
     terms: Term[]
     previous: Term[]
   }
+  /**
+   * Someone saved a settings screen and at least one setting on it is other than it was, like
+   * `updated_option` for each. `by` is who; `changes` has only the settings that changed,
+   * each with its value before and after (a setting at its default has the default's
+   * value). Runs once the save is kept: for keeping a record, or telling someone a setting
+   * that matters was touched. A handler that throws is logged, and the save stands.
+   */
+  'settings.saved': { page: string; by: User; changes: SettingChange[] }
   /**
    * A user is about to be deleted, like `delete_user`. Runs in the delete's transaction with
    * the account still there: move or blank what your plugin keeps of theirs. `reassignTo` is
