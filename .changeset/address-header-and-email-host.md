@@ -1,5 +1,6 @@
 ---
 '@otwdesign/sdk': minor
+'create-otw-cms': minor
 '@otwdesign/core': minor
 '@otwdesign/next': minor
 '@otwdesign/cli': minor
@@ -62,3 +63,9 @@ who saved and each setting that is other than it was (`{ page, by, changes: [{ k
 after }] }`): for keeping a record, or telling someone a setting that matters was touched. A
 save that changed nothing runs nothing. Commerce uses it to tell a shop that its bank
 account, or the address its orders are sent to, was changed.
+
+**Next.js 16.4.5 or later.** Next.js 16.0.0 to 16.4.4 has seven published advisories, among
+them a response shown to another client on self-hosted sites and cached content leaking
+between visitors (GHSA-pc58-hwjq-p385, GHSA-rhh4-g77r-r9qj and five more, all fixed in
+16.4.5). `@otwdesign/next` now asks for `next@^16.4.5`, a new site is made with 16.4.6 or
+later, and the CMS is tested on 16.4.6. On a site you have: `pnpm up next`, then build.

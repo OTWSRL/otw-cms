@@ -40,7 +40,7 @@
     "typecheck": "tsc --noEmit -p ."
   },
   "dependencies": {
-    "@next/env": "^16.4.3",
+    "@next/env": "^16.4.6",
     "@otwdesign/core": "workspace:*",
     "@otwdesign/next": "workspace:*",
     "@otwdesign/sdk": "workspace:*",

@@ -21,7 +21,7 @@ const THIRD_PARTY = {
   // drizzle-orm: drizzle has an optional peer dependency on it.
   '@opentelemetry/api': '~1.9.0',
   'drizzle-orm': '^0.45.4',
-  next: '^16.4.3',
+  next: '^16.4.6',
   react: '^19.3.1',
   'react-dom': '^19.3.1',
 }
