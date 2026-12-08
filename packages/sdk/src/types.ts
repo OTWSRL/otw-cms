@@ -865,6 +865,8 @@ export interface ApiContext {
    * another site's.
    */
   origin: string
+  /** Counts something of your plugin's own against this request's visitor. See `CountVisitor`. */
+  counted: CountVisitor
 }
 
 /** What an API key can be allowed, as `cms.auth.scope()` defines it. */
@@ -915,7 +917,40 @@ export interface RateLimit {
   limit: number
   /** The window's length in seconds: a day at most. */
   windowSeconds: number
+  /**
+   * A name of the plugin's own for what is counted: `coupon-guess`. Every route and form
+   * action of the plugin that names the same thing shares one count, so a form and its API
+   * twin are two doors to one allowance and not two allowances. Lower case, digits, `-`,
+   * `_` and `.`. Left out, each route and action is counted on its own.
+   */
+  counted?: string
 }
+
+/** What `counted()` answers: whether the one it just counted was within the limit. */
+export interface Counted {
+  /** Whether this one is within the limit. It is counted either way. */
+  allowed: boolean
+  /** How long until the count starts again, in seconds: at least 1. */
+  retryAfterSeconds: number
+}
+
+/**
+ * Counts one more of something of your plugin's own against the visitor a request came
+ * from, and says whether that is within the limit. For what a route's or an action's
+ * `rateLimit` can't tell at the door, because it depends on what was sent: "orders placed
+ * with a method that takes no money", not "orders". Counted as a `rateLimit` that names the
+ * same thing (`counted`) is, and together with it: by the visitor's address, the same on
+ * every server. Every call counts, those over the limit too.
+ *
+ * `'give-back'` takes one off again, for what was counted and then didn't happen (the order
+ * was refused for its address): count first, so that many at once can't all slip under the
+ * limit, and give back what failed.
+ */
+export type CountVisitor = (
+  name: string,
+  limit: Pick<RateLimit, 'limit' | 'windowSeconds'>,
+  how?: 'count' | 'give-back',
+) => Promise<Counted>
 
 /** An HTTP endpoint for the site's pages, other servers, or scripts. */
 export interface ApiRoute {
@@ -1000,6 +1035,8 @@ export interface SiteActionInput {
   cookies: RequestCookies
   /** The site's address as this visitor reached it, such as `https://example.com`. */
   origin: string
+  /** Counts something of your plugin's own against this form's visitor. See `CountVisitor`. */
+  counted: CountVisitor
 }
 
 /** Where a site form's action sends the visitor next, what it tells them, and what it leaves. */

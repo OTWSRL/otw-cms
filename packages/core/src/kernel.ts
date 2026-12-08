@@ -674,8 +674,12 @@ async function boot(
   let limitsDeclared = false
   let saidUnknown = 0
   let saidNoAddress = 0
-  const limited: LimitCheck = async (request, what, limit) => {
+  const limited: LimitCheck = async (request, what, limit, how) => {
     const address = clientAddress(request.headers, addressFromProxy, addressHeader)
+    if (how === 'give-back') {
+      await rateLimits.giveBack(what, clientKey(address), limit)
+      return null
+    }
     if (address === null && Date.now() - saidUnknown > 60_000) {
       saidUnknown = Date.now()
       // Without an address every visitor is counted as one: the limit still holds against a
@@ -1573,13 +1577,14 @@ async function boot(
             maxForm: { bytes: maxBytes, message: 'That is more than this form takes.' },
             rateLimit:
               action.rateLimit === undefined ? undefined : checkedRateLimit(action.rateLimit, what),
-            handler: async ({ user, form, cookie, secure, origin }) => {
+            handler: async ({ user, form, cookie, secure, origin, counted }) => {
               const get = (name: string) => cookie([name]) ?? undefined
               const result = await action.handler({
                 user,
                 form,
                 cookies: { get, site: (name) => readSiteCookie(get, name, secure) },
                 origin,
+                counted,
               })
               if (!result) return
               return {

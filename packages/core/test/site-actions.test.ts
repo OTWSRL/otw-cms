@@ -378,3 +378,255 @@ describe('a plugin’s cookies', () => {
     expect(readSiteCookie(get, 5 as never, false)).toBeUndefined()
   })
 })
+
+describe('a form and its API twin', () => {
+  it('share one count when they are named as one thing to count', async () => {
+    // A coupon may be guessed through the cart's form and through the API: two doors to one
+    // guess. Counted apart, the limit is doubled for whoever uses both.
+    const shop = plugin('shop', {
+      setup(cms) {
+        const guesses = { limit: 3, windowSeconds: 3600, counted: 'coupon-guess' }
+        cms.routes.action({ name: 'coupon', rateLimit: guesses, handler: async () => ({}) })
+        cms.routes.api({
+          method: 'POST',
+          path: '/coupons',
+          rateLimit: guesses,
+          handler: () => Response.json({ ok: true }),
+        })
+        // Another thing, counted on its own though the numbers are the same.
+        cms.routes.api({
+          method: 'POST',
+          path: '/other',
+          rateLimit: { limit: 3, windowSeconds: 3600 },
+          handler: () => Response.json({ ok: true }),
+        })
+      },
+    })
+    const kernel = await bootKernel({ plugins: [shop] })
+    const from = <T>(run: () => T) => fromConnection('203.0.113.7', run)
+    const byForm = () =>
+      from(() => kernel.handleApi(formPost('/api/p/shop/actions/coupon', {}, { origin: ORIGIN })))
+    const byApi = (path = '/coupons') =>
+      from(() =>
+        kernel.handleApi(
+          new Request(`${ORIGIN}/api/p/shop${path}`, {
+            method: 'POST',
+            headers: { origin: ORIGIN },
+          }),
+        ),
+      )
+    expect((await byForm()).status).toBe(303)
+    expect((await byApi()).status).toBe(200)
+    expect((await byApi()).status).toBe(200)
+    // Three between them: the fourth is refused at either door.
+    expect((await byApi()).status).toBe(429)
+    const refused = await byForm()
+    expect(
+      kernel.readFlash(
+        new URL(refused.headers.get('location')!, ORIGIN).searchParams.get('flash') ?? undefined,
+      ),
+    ).toMatchObject({ kind: 'error' })
+    // What isn't named with them has its own count.
+    expect((await byApi('/other')).status).toBe(200)
+  })
+
+  it('refuses a name for the count that isn’t one', async () => {
+    const broken = (counted: unknown) =>
+      bootKernel({
+        strict: true,
+        plugins: [
+          plugin('shop', {
+            setup(cms) {
+              cms.routes.action({
+                name: 'x',
+                rateLimit: { limit: 1, windowSeconds: 60, counted } as never,
+                handler: async () => ({}),
+              })
+            },
+          }),
+        ],
+      })
+    for (const name of ['', 'Two Words', 'a/b', 7, 'x'.repeat(65)]) {
+      await expect(broken(name), String(name)).rejects.toThrow(
+        'names what its rate limit counts with something that isn’t a name. Use one like "coupon-guess"',
+      )
+    }
+  })
+})
+
+describe('what a handler counts for itself', () => {
+  // A route's limit counts every request alike. Some things are worth counting only when the
+  // request turns out to be one of them: an order placed with a method that takes no money.
+  const shop = () =>
+    plugin('shop', {
+      setup(cms) {
+        const unpaid = { limit: 2, windowSeconds: 86_400 }
+        cms.routes.action({
+          name: 'order',
+          handler: async ({ form, counted }) => {
+            if (form.get('pay') !== 'later') return { notice: 'Paid.' }
+            const answer = await counted('unpaid-orders', unpaid)
+            if (!answer.allowed) throw new ActionError(`Wait ${answer.retryAfterSeconds} seconds.`)
+            return { notice: 'Placed.' }
+          },
+        })
+        cms.routes.api({
+          method: 'POST',
+          path: '/orders',
+          handler: async (request, context) => {
+            const later = new URL(request.url).searchParams.get('pay') === 'later'
+            const answer = later ? await context.counted('unpaid-orders', unpaid) : null
+            return Response.json(answer ?? { allowed: true }, {
+              status: answer && !answer.allowed ? 429 : 200,
+            })
+          },
+        })
+        // The same name as a door's limit: one count between them.
+        cms.routes.api({
+          method: 'POST',
+          path: '/doors',
+          rateLimit: { limit: 2, windowSeconds: 86_400, counted: 'unpaid-orders' },
+          handler: () => Response.json({ ok: true }),
+        })
+        // Counted first, and given back when it then doesn't happen.
+        cms.routes.api({
+          method: 'POST',
+          path: '/tries',
+          handler: async (request, context) => {
+            const answer = await context.counted('tries', unpaid)
+            if (!answer.allowed) return Response.json(answer, { status: 429 })
+            if (new URL(request.url).searchParams.get('fails') === 'yes') {
+              await context.counted('tries', unpaid, 'give-back')
+              return Response.json({ error: 'It was refused for another reason' }, { status: 400 })
+            }
+            return Response.json({ ok: true })
+          },
+        })
+        // Given back with nothing counted: a plugin's mistake, which must cost nobody.
+        cms.routes.api({
+          method: 'POST',
+          path: '/back',
+          handler: async (_request, context) =>
+            Response.json(await context.counted('tries', unpaid, 'give-back')),
+        })
+        cms.routes.api({
+          method: 'POST',
+          path: '/broken',
+          handler: async (request, context) =>
+            Response.json(
+              new URL(request.url).searchParams.has('how')
+                ? await context.counted('tries', unpaid, 'peek' as never)
+                : await context.counted('Not A Name', unpaid),
+            ),
+        })
+      },
+    })
+  const byApi = (
+    kernel: Awaited<ReturnType<typeof bootKernel>>,
+    path: string,
+    from = '203.0.113.7',
+  ) =>
+    fromConnection(from, () =>
+      kernel.handleApi(
+        new Request(`${ORIGIN}/api/p/shop${path}`, { method: 'POST', headers: { origin: ORIGIN } }),
+      ),
+    )
+
+  it('is counted by the visitor, only when the handler says so, across both doors', async () => {
+    const kernel = await bootKernel({ plugins: [shop()] })
+    const byForm = (pay: string) =>
+      fromConnection('203.0.113.7', () =>
+        kernel.handleApi(formPost('/api/p/shop/actions/order', { pay }, { origin: ORIGIN })),
+      )
+    const flash = async (response: Response) =>
+      kernel.readFlash(
+        new URL(response.headers.get('location')!, ORIGIN).searchParams.get('flash') ?? undefined,
+      )
+    // What isn't one of them is never counted, however often.
+    for (let paid = 0; paid < 5; paid += 1) {
+      expect(await flash(await byForm('now'))).toMatchObject({ message: 'Paid.' })
+      expect((await byApi(kernel, '/orders')).status).toBe(200)
+    }
+    expect(await flash(await byForm('later'))).toMatchObject({ message: 'Placed.' })
+    const second = await byApi(kernel, '/orders?pay=later')
+    expect(second.status).toBe(200)
+    expect(await second.json()).toEqual({ allowed: true, retryAfterSeconds: expect.any(Number) })
+    // Two between the doors: the third is over, at either, and says how long to wait.
+    const third = await byApi(kernel, '/orders?pay=later')
+    expect(third.status).toBe(429)
+    const answer = (await third.json()) as { allowed: boolean; retryAfterSeconds: number }
+    expect(answer.allowed).toBe(false)
+    expect(answer.retryAfterSeconds).toBeGreaterThanOrEqual(1)
+    expect(answer.retryAfterSeconds).toBeLessThanOrEqual(86_400)
+    expect(await flash(await byForm('later'))).toMatchObject({
+      kind: 'error',
+      message: expect.stringMatching(/^Wait \d+ seconds\.$/),
+    })
+    // What isn't one of them still goes through, and so does another visitor.
+    expect(await flash(await byForm('now'))).toMatchObject({ message: 'Paid.' })
+    expect((await byApi(kernel, '/orders?pay=later', '203.0.113.8')).status).toBe(200)
+  })
+
+  it('shares its count with a door’s limit of the same name', async () => {
+    const kernel = await bootKernel({ plugins: [shop()] })
+    expect((await byApi(kernel, '/doors')).status).toBe(200)
+    expect((await byApi(kernel, '/orders?pay=later')).status).toBe(200)
+    expect((await byApi(kernel, '/doors')).status).toBe(429)
+    expect((await byApi(kernel, '/orders?pay=later')).status).toBe(429)
+  })
+
+  it('gives back what was counted and then didn’t happen', async () => {
+    const kernel = await bootKernel({ plugins: [shop()] })
+    // However often it fails, nothing of the allowance is spent.
+    for (let failed = 0; failed < 6; failed += 1) {
+      expect((await byApi(kernel, '/tries?fails=yes')).status).toBe(400)
+    }
+    expect((await byApi(kernel, '/tries')).status).toBe(200)
+    expect((await byApi(kernel, '/tries?fails=yes')).status).toBe(400)
+    expect((await byApi(kernel, '/tries')).status).toBe(200)
+    expect((await byApi(kernel, '/tries')).status).toBe(429)
+    // Over the limit, nothing is given back by failing: there was nothing to give.
+    expect((await byApi(kernel, '/tries?fails=yes')).status).toBe(429)
+  })
+
+  it('never gives back below nothing, nor from another visitor’s count', async () => {
+    const kernel = await bootKernel({ plugins: [shop()] })
+    const one = (path: string) => byApi(kernel, path, '203.0.113.9')
+    const other = (path: string) => byApi(kernel, path, '203.0.113.10')
+    // The other visitor has spent their allowance.
+    expect((await other('/tries')).status).toBe(200)
+    expect((await other('/tries')).status).toBe(200)
+    // Given back with none counted, before anything was ever counted and after a count came
+    // back to nothing: the whole allowance is left, and no more.
+    expect((await one('/back')).status).toBe(200)
+    expect((await one('/tries?fails=yes')).status).toBe(400)
+    for (let back = 0; back < 3; back += 1) expect((await one('/back')).status).toBe(200)
+    expect((await one('/tries')).status).toBe(200)
+    expect((await one('/tries')).status).toBe(200)
+    expect((await one('/tries')).status).toBe(429)
+    // And nothing of it was the other visitor's: they are still over.
+    expect((await other('/tries')).status).toBe(429)
+  })
+
+  it('lets a visitor who was over back in once enough was given back', async () => {
+    const kernel = await bootKernel({ plugins: [shop()] })
+    expect((await byApi(kernel, '/tries')).status).toBe(200)
+    expect((await byApi(kernel, '/tries')).status).toBe(200)
+    // Over: counted as a third, and remembered as over.
+    expect((await byApi(kernel, '/tries')).status).toBe(429)
+    // Two of the three didn't happen after all: one is left of the allowance of two.
+    expect((await byApi(kernel, '/back')).status).toBe(200)
+    expect((await byApi(kernel, '/back')).status).toBe(200)
+    expect((await byApi(kernel, '/tries')).status).toBe(200)
+    expect((await byApi(kernel, '/tries')).status).toBe(429)
+  })
+
+  it('refuses a name that isn’t one, and a way of counting that isn’t one, as the plugin’s failure', async () => {
+    const kernel = await bootKernel({ plugins: [shop()] })
+    expect((await byApi(kernel, '/broken')).status).toBe(500)
+    expect((await byApi(kernel, '/broken?how=peek')).status).toBe(500)
+    // Nothing was counted by either.
+    expect((await byApi(kernel, '/tries')).status).toBe(200)
+    expect((await byApi(kernel, '/tries')).status).toBe(200)
+  })
+})

@@ -1,4 +1,5 @@
 ---
+'@otwdesign/sdk': minor
 '@otwdesign/core': minor
 '@otwdesign/next': minor
 '@otwdesign/cli': minor
@@ -41,3 +42,17 @@ pages and never the account or the admin.
 
 Also: every refusal and failure of the API (`401`, `403`, `404`, `429`, `500`…) is sent with
 `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
+
+**New for plugins: one count for several doors.** A rate limit may name what it counts:
+`rateLimit: { limit: 10, windowSeconds: 300, counted: 'coupon-guess' }`. Every route and
+form action of the plugin that names the same thing shares one count. Without it a form and
+the API route that does the same were two allowances: a guess limited to ten was twenty.
+Left out, each route and action is counted on its own, as before.
+
+**New for plugins: a count of your own, inside the handler.** A route's or an action's
+`rateLimit` counts every request alike, at the door. For what depends on what was sent, the
+handler's context now has `counted(name, limit)`: it counts one more against the request's
+visitor and answers `{ allowed, retryAfterSeconds }`, sharing its count with any `rateLimit`
+that names the same thing. `counted(name, limit, 'give-back')` takes one off again, for
+what was counted and then didn't happen. Commerce uses it to bound how many orders that
+wait for payment one visitor may place in a day.

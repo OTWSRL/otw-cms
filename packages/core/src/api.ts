@@ -1,6 +1,7 @@
 import { bearerKey, type KeyRefusal } from './api-keys'
 import { bearerToken } from './connections'
 import { isSiteOrigin, type OriginPolicy } from './origins'
+import { countedUnder, visitorCounter } from './rate-limit'
 import type {
   ApiContext,
   ApiHandler,
@@ -74,6 +75,8 @@ export type LimitCheck = (
   request: Request,
   what: string,
   limit: RateLimit,
+  /** Takes one off the count instead of adding one, and answers `null`. */
+  how?: 'give-back',
 ) => Promise<number | null>
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
@@ -262,7 +265,11 @@ async function handle(
   // request over the limit costs one statement and learns nothing.
   const { rateLimit } = match.route.value
   if (rateLimit) {
-    const wait = await limited(request, match.route.key, rateLimit)
+    const wait = await limited(
+      request,
+      countedUnder(match.route.value.pluginId, rateLimit, match.route.key),
+      rateLimit,
+    )
     if (wait !== null) return tooManyRequests(wait)
   }
 
@@ -322,6 +329,9 @@ async function handle(
     key: keyed ? { id: keyed.key.id, name: keyed.key.name, scopes: keyed.key.scopes } : null,
     connection: connected ? { client: connected.client } : null,
     origin: site,
+    counted: visitorCounter(match.route.value.pluginId, (what, limit, how) =>
+      limited(request, what, limit, how),
+    ),
   }
 
   const { pluginId } = match.route.value

@@ -7,6 +7,7 @@ import type {
   ApiHandler,
   CapabilityName,
   ContentType,
+  CountVisitor,
   Entry,
   MediaItem,
   Taxonomy,
@@ -19,6 +20,7 @@ import { ActionError, ForbiddenError } from '@otwdesign/sdk'
 import { boundedBytes } from './body'
 import { apiPath, type LimitCheck } from './api'
 import { isSiteOrigin, publicOrigin, type OriginPolicy } from './origins'
+import { countedUnder, visitorCounter } from './rate-limit'
 import { withFlash, type Flash, type FlashCodec } from './flash'
 import { cookieValue, parseCookies, SESSION_COOKIE_NAMES } from './session-cookie'
 import type { SettingsPageView } from './settings-pages'
@@ -85,6 +87,8 @@ export interface ActionInput {
   secure: boolean
   /** The site's public origin, `https://example.com`, for links in emails. */
   origin: string
+  /** Counts something of the plugin's own against whoever sent the form. */
+  counted: CountVisitor
 }
 
 /** Core's own id among plugins: what only its actions may do is asked by it. */
@@ -264,7 +268,7 @@ export function createActionHandler(action: InternalAction, deps: ActionDependen
     if (action.rateLimit) {
       const wait = await deps.limited(
         request,
-        `${deps.pluginId} action ${action.name}`,
+        countedUnder(deps.pluginId, action.rateLimit, `${deps.pluginId} action ${action.name}`),
         action.rateLimit,
       )
       if (wait !== null) return redirect(flashTo(back, { kind: 'error', message: waitText(wait) }))
@@ -320,6 +324,9 @@ export function createActionHandler(action: InternalAction, deps: ActionDependen
           form,
           secure,
           origin: new URL(site).origin,
+          counted: visitorCounter(deps.pluginId, (what, limit, how) =>
+            deps.limited(request, what, limit, how),
+          ),
         })) ?? {}
       // Their browser sent its session cookie here, so this is an address of the site's.
       if (user && !action.site) {
