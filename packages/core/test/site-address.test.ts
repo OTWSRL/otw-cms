@@ -105,6 +105,59 @@ describe('the site’s address, in the links its emails carry', () => {
     expect(await resetLinkAskedThrough(kernel, inbox, EVIL)).toBe('https://shop.example')
   })
 
+  it('sends no link at all while the site has no address and a stranger names the host', async () => {
+    // Set up on a developer's machine and put on the web, before its administrator has opened
+    // the admin there: nothing says what the site's address is. A stranger's request must
+    // not be what says it.
+    const { kernel, inbox } = await site({ 'users.can_register': true })
+    await kernel.auth.createUser({
+      email: 'victim@example.com',
+      role: 'customer',
+      password: PASSWORD,
+    })
+    for (const [action, fields] of [
+      ['account-lost-password', { email: 'victim@example.com' }],
+      ['account-register', { email: 'victim@example.com', name: 'V' }],
+      ['account-register', { email: 'new@example.com', name: 'N' }],
+    ] as const) {
+      const answer = await post(kernel, EVIL, action, fields)
+      const to = new URL(answer.headers.get('location') ?? '/', EVIL)
+      expect(kernel.readFlash(to.searchParams.get('flash') ?? undefined), action).toEqual({
+        kind: 'error',
+        message:
+          'This site can’t send that email yet: it hasn’t been told its own address. Ask whoever runs the site.',
+      })
+    }
+    expect(inbox).toEqual([])
+    // Behind a proxy the site trusts, a forwarded host is the same stranger's word.
+    const viaProxy = await bootKernel({
+      plugins: [],
+      settings: { 'users.can_register': true },
+      trustProxy: true,
+    })
+    const asked = await viaProxy.handleApi(
+      new Request(`http://internal:3000${viaProxy.actionUrl('core', 'account-lost-password')}`, {
+        method: 'POST',
+        headers: {
+          origin: EVIL,
+          'x-forwarded-host': 'evil.example',
+          'x-forwarded-proto': 'http',
+          'content-type': 'application/x-www-form-urlencoded',
+        },
+        body: 'email=victim%40example.com',
+      }),
+    )
+    expect(asked.headers.get('location')).toMatch(/flash=/)
+  })
+
+  it('still sends one on a developer’s own machine, and under a name kept for tests', async () => {
+    const { kernel, inbox } = await site()
+    for (const local of ['http://localhost:3000', 'http://127.0.0.1:3000', 'http://shop.test']) {
+      // Nobody else can be sent to such an address: it is the developer's own.
+      expect(await resetLinkAskedThrough(kernel, inbox, local), local).toBe(local)
+    }
+  })
+
   it('leaves the one in Settings alone', async () => {
     const { kernel, inbox } = await site({ 'site.url': 'https://real.example' })
     const admin = await signIn(kernel)

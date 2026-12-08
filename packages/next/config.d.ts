@@ -13,7 +13,11 @@ export declare function withCms(
   options?: { config?: string; env?: Record<string, string | undefined> },
 ): NextConfig
 
-/** The pages no other site may put in a frame: the account's never, the admin only by itself. */
+/**
+ * Which pages may be put in a frame, and by whom: every page by the site itself only, the
+ * account's by nobody. `CMS_FRAMES=any` leaves out the rule for every page, for a site meant
+ * to be shown inside others; the account and the admin keep theirs.
+ */
 export declare const FRAME_RULES: readonly {
   source: string
   headers: readonly { key: string; value: string }[]

@@ -37,6 +37,9 @@ export function bootSite(
     trustProxy,
     // Vercel is a proxy in front of every request, and writes the visitor's address itself.
     addressFromProxy: trustProxy || env.VERCEL === '1',
+    // The one header the proxy writes that address in. Vercel's is X-Forwarded-For, which it
+    // sets itself whatever the visitor sent.
+    addressHeader: env.CMS_ADDRESS_HEADER || (env.VERCEL === '1' ? 'x-forwarded-for' : undefined),
     // Webhooks and guarded requests stay off this machine and private networks unless told.
     allowPrivateAddresses: env.CMS_ALLOW_PRIVATE_ADDRESSES === '1',
     updates: updateServiceFromEnv(env),

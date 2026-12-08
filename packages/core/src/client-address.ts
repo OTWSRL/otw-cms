@@ -1,15 +1,15 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { subscribe } from 'node:diagnostics_channel'
 import { isIP } from 'node:net'
-import { cleanAddress } from './tracing'
+import { addressSaid, cleanAddress } from './tracing'
 
 /*
  * Who a request comes from, for what limits how often one visitor may do something.
  *
- * Behind a proxy the site trusts, that is what the proxy says: the last address in
- * `X-Forwarded-For`, the one the nearest proxy added (the first is whatever the visitor sent),
- * or `X-Real-IP` where there is no such header (a visitor's own `X-Real-IP` is passed on by
- * most proxies, so it never outranks the address the proxy added). Otherwise it is the connection's own address and never a header's: a visitor can write
+ * Behind a proxy the site trusts, that is what the proxy says: the header the operator named
+ * (`CMS_ADDRESS_HEADER`), or else `X-Forwarded-For`'s last address or `X-Real-IP` where they
+ * agree or only one is sent (`addressSaid()` in tracing says why not more). Otherwise it is
+ * the connection's own address and never a header's: a visitor can write
  * any header, and a limit keyed on what the visitor chooses limits nobody. The rule is the one
  * tracing gives a request's `ip` by.
  */
@@ -48,17 +48,19 @@ export function fromConnection<T>(address: string, fn: () => T): T {
 }
 
 /**
- * The address a request comes from, or `null` when nothing says: with `proxied`, what the
- * proxy's headers say, and the connection's own otherwise or when they say nothing.
+ * The address a request comes from, or `null` when nothing says, or when a proxy's headers
+ * name two different visitors: with `proxied`, what the proxy's headers say (`header` being
+ * the one the operator named, if any), and the connection's own otherwise or when they say
+ * nothing.
  */
-export function clientAddress(headers: Headers, proxied: boolean): string | null {
+export function clientAddress(
+  headers: Headers,
+  proxied: boolean,
+  header: string | null = null,
+): string | null {
   if (proxied) {
-    // The address the proxy added first: an X-Real-IP is passed on by most proxies as the
-    // visitor wrote it, and is believed only where the proxy sends nothing else.
-    const said =
-      cleanAddress(headers.get('x-forwarded-for')?.split(',').at(-1)) ??
-      cleanAddress(headers.get('x-real-ip') ?? undefined)
-    if (said) return said
+    const said = addressSaid((name) => headers.get(name) ?? undefined, header)
+    if (said !== undefined) return said
   }
   return cleanAddress(connection.getStore())
 }

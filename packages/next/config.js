@@ -55,12 +55,16 @@ export function withCms(nextConfig = {}, { config = 'cms.config.json', env = pro
       // forbidden() answers admin pages a user may not open with a real 403.
       authInterrupts: true,
     },
-    // The account's pages hold sign-in forms and the question whether another site may see an
-    // account: no other site shows them inside a frame of its own, where a click can be led.
-    // The admin may frame itself and nothing else may.
+    // No other origin shows the site's pages inside a frame of its own, where a click can be
+    // led: a sibling address would carry a signed-in visitor's cookies into it. The account's
+    // pages, with their sign-in forms, are framed by nobody; the admin and every other page
+    // by the site itself. A site meant to be embedded elsewhere says `CMS_FRAMES=any`, which
+    // frees its pages and never the account or the admin.
     async headers() {
       const own = (await nextConfig.headers?.()) ?? []
-      return [...own, ...FRAME_RULES]
+      const rules =
+        env.CMS_FRAMES === 'any' ? FRAME_RULES.filter((rule) => rule !== EVERY_PAGE) : FRAME_RULES
+      return [...own, ...rules]
     },
   }
 }
@@ -74,8 +78,12 @@ const itself = [
   { key: 'X-Frame-Options', value: 'SAMEORIGIN' },
 ]
 
+/** Every page: first in the list, so the rules after it win for their own pages. */
+const EVERY_PAGE = { source: '/:path*', headers: itself }
+
 /** Which pages no other site may put in a frame. */
 export const FRAME_RULES = [
+  EVERY_PAGE,
   { source: '/account', headers: never },
   { source: '/account/:path*', headers: never },
   { source: '/admin', headers: itself },

@@ -64,6 +64,14 @@ describe('kernel.handleApi', () => {
     const response = await kernel.handleApi(request('DELETE', '/api/p/orders/orders'))
     expect(response.status).toBe(405)
     expect(response.headers.get('allow')).toBe('POST')
+    // A refusal is one caller's answer: kept by no cache, and read as the JSON it says it is.
+    for (const refused of [
+      response,
+      await kernel.handleApi(request('GET', '/api/p/nobody/here')),
+    ]) {
+      expect(refused.headers.get('cache-control')).toBe('no-store')
+      expect(refused.headers.get('x-content-type-options')).toBe('nosniff')
+    }
   })
 
   it('blocks cross-origin unsafe requests but allows same-origin, listed and server-to-server ones', async () => {

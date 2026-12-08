@@ -192,18 +192,49 @@ export function cleanAddress(value: string | undefined): string | null {
 }
 
 /**
- * Who asked. Behind a proxy the site trusts, what the proxy says: the last address in
- * `X-Forwarded-For`, which is the one the nearest proxy added (the first is whatever the
- * visitor sent), or `X-Real-IP` where there is no such header. Otherwise the connection's own
- * address, and never a header's.
+ * The visitor's address as a trusted proxy's headers say it: an address, `null` when they
+ * can't be believed, `undefined` when they say nothing (the request didn't come by the proxy).
+ *
+ * `named` is the one header the operator says their proxy writes (`x-real-ip`,
+ * `x-forwarded-for`, a platform's own): then only that header is read. For
+ * `x-forwarded-for` it is the last address, the one the nearest proxy added; the first is
+ * whatever the visitor sent.
+ *
+ * With none named, a proxy is known to write `X-Forwarded-For` or `X-Real-IP`, and to pass
+ * the other on as the visitor wrote it, and nothing here can tell which. So one of them
+ * alone is believed, and both when they agree. Where they name different visitors neither
+ * is: whichever was preferred, a visitor behind the other kind of proxy would choose the
+ * address they are counted by.
  */
-function addressOf(incoming: Incoming | undefined, proxied: boolean): string | null {
+export function addressSaid(
+  get: (name: string) => string | undefined,
+  named: string | null,
+): string | null | undefined {
+  const last = (value: string | undefined) => value?.split(',').at(-1)
+  if (named) {
+    return cleanAddress(named === 'x-forwarded-for' ? last(get(named)) : get(named)) ?? undefined
+  }
+  const forwarded = cleanAddress(last(get('x-forwarded-for')))
+  const real = cleanAddress(get('x-real-ip'))
+  if (forwarded && real && forwarded !== real) return null
+  return forwarded ?? real ?? undefined
+}
+
+/** A header's name as the operator typed it for `CMS_ADDRESS_HEADER`, or `null` for none. */
+export function addressHeaderName(typed: string | undefined): string | null {
+  const name = typed?.trim().toLowerCase() ?? ''
+  return /^[a-z0-9][a-z0-9-]{0,63}$/.test(name) ? name : null
+}
+
+/**
+ * Who asked. Behind a proxy the site trusts, what the proxy says (`addressSaid()`); otherwise
+ * the connection's own address, and never a header's.
+ */
+function addressOf(incoming: Incoming | undefined, wants: RequestWants): string | null {
   if (!incoming) return null
-  if (proxied) {
-    const said =
-      cleanAddress(header(incoming, 'x-forwarded-for')?.split(',').at(-1)) ??
-      cleanAddress(header(incoming, 'x-real-ip'))
-    if (said) return said
+  if (wants.proxied) {
+    const said = addressSaid((name) => header(incoming, name), wants.addressHeader ?? null)
+    if (said !== undefined) return said
   }
   const { carrier } = incoming
   return typeof carrier === 'object' && carrier !== null
@@ -217,6 +248,8 @@ export interface RequestWants {
   headers: readonly string[]
   /** Whether the visitor's address comes from a proxy's headers. */
   proxied: boolean
+  /** The one header the operator says the proxy writes the address in, when they named one. */
+  addressHeader?: string | null
 }
 
 /** The header names a listener may be handed, lower-cased; throws for one it may not. */
@@ -332,7 +365,7 @@ function buildSummary(
     duration: toMs(root.duration),
     queries: { count: recorded.queries, time: recorded.queryTime },
     heapUsed: process.memoryUsage().heapUsed,
-    ip: addressOf(recorded.incoming, wants.proxied),
+    ip: addressOf(recorded.incoming, wants),
     headers: headersOf(recorded.incoming, wants.headers),
   }
 }

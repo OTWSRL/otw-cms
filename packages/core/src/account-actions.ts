@@ -35,6 +35,11 @@ export interface AccountActionDependencies {
   accounts: AccountService
   users: UsersService
   connections: Pick<ConnectionService, 'check' | 'grant' | 'refusal' | 'revoke'>
+  /**
+   * The address an email asked for by a visitor may link to (`mailOrigin()`): `null` while the
+   * site has no address of its own and the request came by a host anyone could have named.
+   */
+  mailOrigin(requestOrigin: string): string | null
 }
 
 /** A form's user field inputs as changes; an empty one removes the field. */
@@ -54,10 +59,21 @@ export function accountActions({
   accounts,
   users,
   connections,
+  mailOrigin,
 }: AccountActionDependencies): InternalAction[] {
   const signedIn = (user: User | null): User => {
     if (!user) throw new ActionError('Sign in first.')
     return user
+  }
+  /** Where a link emailed for a signed-out visitor points, or the refusal to send one. */
+  const linkOrigin = (requestOrigin: string): string => {
+    const origin = mailOrigin(requestOrigin)
+    if (origin === null) {
+      throw new ActionError(
+        'This site can’t send that email yet: it hasn’t been told its own address. Ask whoever runs the site.',
+      )
+    }
+    return origin
   }
   return [
     {
@@ -78,8 +94,9 @@ export function accountActions({
       capability: null,
       async handler({ form, origin }) {
         if (!accounts.canRegister()) throw new ActionError('This site isn’t taking sign-ups.')
+        const to = linkOrigin(origin)
         await asActionError(() =>
-          accounts.register({ email: field(form, 'email'), name: field(form, 'name') }, origin),
+          accounts.register({ email: field(form, 'email'), name: field(form, 'name') }, to),
         )
         // The same whether the address is new or has an account: its email says which.
         return {
@@ -92,7 +109,8 @@ export function accountActions({
       name: 'account-lost-password',
       capability: null,
       async handler({ form, origin }) {
-        await asActionError(() => accounts.requestPasswordReset(field(form, 'email'), origin))
+        const to = linkOrigin(origin)
+        await asActionError(() => accounts.requestPasswordReset(field(form, 'email'), to))
         return {
           notice: 'If an account uses that address, we’ve emailed it a link to set a new password.',
         }

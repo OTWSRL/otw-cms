@@ -3,7 +3,7 @@ import { once } from 'node:events'
 import { access } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
 import { join, resolve } from 'node:path'
-import type { UpdateRequest } from '@otwdesign/core'
+import { addressHeaderName, type UpdateRequest } from '@otwdesign/core'
 import { loadEnv } from '../site.ts'
 import { detectPackageManager, packageName, planInstall, planRemove, planSite } from '../update.ts'
 import { ControlError, createControlServer } from './control.ts'
@@ -90,8 +90,10 @@ export async function serve(options: ServeOptions): Promise<void> {
   const releaseEnv = {
     CMS_SUPERVISOR_URL: controlUrl,
     CMS_SUPERVISOR_TOKEN: token,
-    // The proxy in front is ours: the visitor's origin comes from its X-Forwarded headers.
+    // The proxy in front is ours: the visitor's origin comes from its X-Forwarded headers,
+    // and their address from the X-Real-IP it writes itself, whatever the outer proxy's is.
     CMS_TRUST_PROXY: '1',
+    CMS_ADDRESS_HEADER: 'x-real-ip',
     // Every release uses the site's database and uploads, wherever its own copy of the code is.
     ...(database === 'embedded' ? { CMS_DATA_DIR: dataDir } : {}),
     CMS_UPLOADS_DIR: resolve(root, env.CMS_UPLOADS_DIR || '.data/uploads'),
@@ -155,6 +157,7 @@ export async function serve(options: ServeOptions): Promise<void> {
     // Said by the operator, for `cms serve` itself: a proxy of theirs, on another machine, is
     // in front. (One on this machine is known by its connection.)
     outerProxy: ['1', 'true'].includes(env.CMS_TRUST_PROXY ?? ''),
+    addressHeader: addressHeaderName(env.CMS_ADDRESS_HEADER),
     warn: output,
   })
   proxy.listen(options.port, options.hostname)

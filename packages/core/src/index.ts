@@ -86,6 +86,8 @@ export {
   traced,
   TraceCollector,
   noteConnection,
+  addressHeaderName,
+  addressSaid,
 } from './tracing'
 export { fromConnection, watchClientAddresses } from './client-address'
 export {

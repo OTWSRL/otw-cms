@@ -175,20 +175,66 @@ describe('who a request is counted as', () => {
     expect(clientAddress(spoofed, false)).toBeNull()
   })
 
-  it('is what a trusted proxy says: the last address of X-Forwarded-For, or X-Real-IP', () => {
+  it('is what a trusted proxy says, where its two headers agree or it sends one', () => {
     const viaProxy = (values: Record<string, string>) =>
       fromConnection('10.0.0.1', () => clientAddress(headers(values), true))
     expect(viaProxy({ 'x-real-ip': '203.0.113.7' })).toBe('203.0.113.7')
-    // A proxy adds to X-Forwarded-For; most pass an X-Real-IP on as the visitor wrote it. So
-    // where both are there, the address the proxy added is the one believed: a visitor who
-    // writes a fresh X-Real-IP into every request is one visitor all the same.
-    expect(viaProxy({ 'x-real-ip': '6.6.6.6', 'x-forwarded-for': '6.6.6.6, 203.0.113.7' })).toBe(
-      '203.0.113.7',
-    )
-    // The first is whatever the visitor sent; the last is what the nearest proxy saw.
+    // The first of X-Forwarded-For is whatever the visitor sent; the last is what the nearest
+    // proxy saw.
     expect(viaProxy({ 'x-forwarded-for': '198.51.100.9, 203.0.113.7' })).toBe('203.0.113.7')
+    expect(
+      viaProxy({ 'x-real-ip': '203.0.113.7', 'x-forwarded-for': '6.6.6.6, 203.0.113.7' }),
+    ).toBe('203.0.113.7')
     expect(viaProxy({ 'x-forwarded-for': 'nonsense' })).toBe('10.0.0.1')
     expect(viaProxy({})).toBe('10.0.0.1')
+  })
+
+  it('believes neither header where they name different visitors', () => {
+    // A proxy writes one of the two and passes the other on as the visitor wrote it, and the
+    // site can't tell which: whichever it believed, a visitor behind the other kind of proxy
+    // would choose their own address. Where they disagree, nobody is named.
+    const viaProxy = (values: Record<string, string>) =>
+      fromConnection('10.0.0.1', () => clientAddress(headers(values), true))
+    // The proxy wrote X-Real-IP; the visitor wrote X-Forwarded-For.
+    for (const forged of ['9.9.2.1', '9.9.2.2', '6.6.6.6, 9.9.2.3']) {
+      expect(viaProxy({ 'x-real-ip': '198.51.100.2', 'x-forwarded-for': forged })).toBeNull()
+    }
+    // The proxy added to X-Forwarded-For; the visitor wrote X-Real-IP.
+    for (const forged of ['9.9.3.1', '9.9.3.2']) {
+      expect(
+        viaProxy({ 'x-real-ip': forged, 'x-forwarded-for': '6.6.6.6, 198.51.100.2' }),
+      ).toBeNull()
+    }
+    // Such a visitor is counted with every other whose address isn't known: one count.
+    expect(clientKey(null)).toBe('unknown')
+  })
+
+  it('believes the one header the operator names, and no other', () => {
+    const named = (header: string, values: Record<string, string>) =>
+      fromConnection('10.0.0.1', () => clientAddress(headers(values), true, header))
+    // The proxy writes X-Real-IP: whatever a visitor puts in X-Forwarded-For says nothing.
+    expect(named('x-real-ip', { 'x-real-ip': '198.51.100.2', 'x-forwarded-for': '9.9.2.1' })).toBe(
+      '198.51.100.2',
+    )
+    // The proxy adds to X-Forwarded-For: a visitor's X-Real-IP says nothing.
+    expect(
+      named('x-forwarded-for', {
+        'x-real-ip': '9.9.3.1',
+        'x-forwarded-for': '6.6.6.6, 198.51.100.2',
+      }),
+    ).toBe('198.51.100.2')
+    // A header of a platform's own.
+    expect(
+      named('cf-connecting-ip', {
+        'cf-connecting-ip': '203.0.113.7',
+        'x-real-ip': '9.9.9.9',
+        'x-forwarded-for': '8.8.8.8',
+      }),
+    ).toBe('203.0.113.7')
+    // Named and not sent: the request didn't come by the proxy. The others are still not read.
+    expect(
+      named('cf-connecting-ip', { 'x-real-ip': '9.9.9.9', 'x-forwarded-for': '8.8.8.8' }),
+    ).toBe('10.0.0.1')
   })
 
   it.each([

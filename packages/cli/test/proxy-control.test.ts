@@ -116,33 +116,71 @@ describe('what the proxy tells a release about who is asking', () => {
 
   it('is what an outer proxy saw, when the connection comes from this machine', () => {
     for (const peer of ['127.0.0.1', '::1', '::ffff:127.0.0.1']) {
-      // As nginx and Caddy send it: what the visitor wrote first, then the address they saw.
+      // As nginx and Caddy send it when they set both: what the visitor wrote first, then the
+      // address they saw, and that address again.
       const told = forwardedHeaders(
-        { ...carried, 'x-forwarded-for': '6.6.6.6, 203.0.113.7' },
+        { ...carried, 'x-forwarded-for': '6.6.6.6, 203.0.113.7', 'x-real-ip': '203.0.113.7' },
         peer,
         false,
       )
-      // The last address is the outer proxy's own word, and is passed on as it came.
-      expect(told['x-forwarded-for'], peer).toBe('6.6.6.6, 203.0.113.7')
-      // An X-Real-IP is the same address: never one the visitor wrote and the proxy let by.
+      // One address, said once in each header: nothing of the visitor's own goes on.
+      expect(told['x-forwarded-for'], peer).toBe('203.0.113.7')
       expect(told['x-real-ip'], peer).toBe('203.0.113.7')
       expect(told['x-forwarded-host'], peer).toBe('evil.example')
       expect(told['x-forwarded-proto'], peer).toBe('https')
+      // `Forwarded` says the same things a third way, and is read by nothing here: dropped.
+      expect(told.forwarded, peer).toBeUndefined()
     }
   })
 
-  it('is an outer proxy’s X-Real-IP, when that is all it sends', () => {
-    const told = forwardedHeaders(
+  it('is an outer proxy’s one header, when one is all it sends', () => {
+    const real = forwardedHeaders(
       { host: 'shop.example', 'x-real-ip': '203.0.113.7' },
       '::1',
       false,
     )
-    expect(told['x-real-ip']).toBe('203.0.113.7')
-    expect(told['x-forwarded-for']).toBe('203.0.113.7')
+    expect([real['x-real-ip'], real['x-forwarded-for']]).toEqual(['203.0.113.7', '203.0.113.7'])
+    const chain = forwardedHeaders(
+      { host: 'shop.example', 'x-forwarded-for': '6.6.6.6, 203.0.113.7' },
+      '::1',
+      false,
+    )
+    expect([chain['x-real-ip'], chain['x-forwarded-for']]).toEqual(['203.0.113.7', '203.0.113.7'])
+  })
+
+  it('is the proxy’s own address where its two headers name different visitors', () => {
+    // The outer proxy wrote one and let the other by as the visitor wrote it. Which, nobody
+    // here can tell: neither is passed on, and such requests are counted together.
+    for (const sent of [
+      { 'x-real-ip': '198.51.100.2', 'x-forwarded-for': '9.9.2.1' },
+      { 'x-real-ip': '9.9.3.1', 'x-forwarded-for': '6.6.6.6, 198.51.100.2' },
+    ]) {
+      const told = forwardedHeaders({ host: 'shop.example', ...sent }, '127.0.0.1', false)
+      expect([told['x-real-ip'], told['x-forwarded-for']]).toEqual(['127.0.0.1', '127.0.0.1'])
+    }
+  })
+
+  it('is the one header the operator names, whatever else a request carries', () => {
+    const sent = {
+      host: 'shop.example',
+      'x-real-ip': '198.51.100.2',
+      'x-forwarded-for': '9.9.2.1',
+      'cf-connecting-ip': '203.0.113.9',
+    }
+    const by = (named: string) => forwardedHeaders(sent, '127.0.0.1', false, named)['x-real-ip']
+    expect(by('x-real-ip')).toBe('198.51.100.2')
+    expect(by('x-forwarded-for')).toBe('9.9.2.1')
+    expect(by('cf-connecting-ip')).toBe('203.0.113.9')
+    // Named and missing: the request came some other way. The proxy's own address.
+    expect(by('fly-client-ip')).toBe('127.0.0.1')
+    // And a visitor's own connection is believed over anything it carries, named or not.
+    expect(forwardedHeaders(sent, '203.0.113.7', false, 'x-real-ip')['x-real-ip']).toBe(
+      '203.0.113.7',
+    )
   })
 
   it('is what a proxy elsewhere says, once the operator has said one of theirs is in front', () => {
-    const sent = { ...carried, 'x-forwarded-for': '203.0.113.7' }
+    const sent = { ...carried, 'x-forwarded-for': '203.0.113.7', 'x-real-ip': '203.0.113.7' }
     const told = forwardedHeaders(sent, '10.0.0.5', true)
     expect(told['x-real-ip']).toBe('203.0.113.7')
     expect(told['x-forwarded-for']).toBe('203.0.113.7')

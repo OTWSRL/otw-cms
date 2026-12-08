@@ -339,7 +339,7 @@ async function handle(
         error.details === undefined
           ? { error: error.message }
           : { error: error.message, details: error.details }
-      return Response.json(body, { status: error.status })
+      return Response.json(body, { status: error.status, headers: REFUSAL_HEADERS })
     }
     if (error instanceof ForbiddenError) return errorResponse(403, error.message)
     logger.error('API handler failed', { plugin: pluginId, route: match.route.key, error })
@@ -352,5 +352,12 @@ function errorResponse(
   message: string,
   headers?: Record<string, string>,
 ): Response {
-  return Response.json({ error: message }, { status, headers })
+  return Response.json({ error: message }, { status, headers: { ...REFUSAL_HEADERS, ...headers } })
 }
+
+/**
+ * What every refusal and failure is sent with. Kept by nobody: a 401, a 403 or a 404 is an
+ * answer to one caller, and a cache that kept it by address would give it to the next. Read
+ * as what it says it is: JSON, never a page a browser guesses at.
+ */
+const REFUSAL_HEADERS = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }

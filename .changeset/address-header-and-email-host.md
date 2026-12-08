@@ -1,0 +1,43 @@
+---
+'@otwdesign/core': minor
+'@otwdesign/next': minor
+'@otwdesign/cli': minor
+---
+
+Security, from the second round of the review of Commerce. Three things a site behind a proxy
+should read.
+
+**Whose address a visitor is counted by.** 1.24.1 believed the last address of
+`X-Forwarded-For` before `X-Real-IP`. That closed one proxy's hole and opened another's: where
+a proxy writes only `X-Real-IP` and passes the visitor's own `X-Forwarded-For` on, a visitor
+again chose the address every limit counts them by (sign-in, guesses, forms, an API key's
+allowed addresses). A site can't tell which header its proxy wrote, so:
+
+- **New: `CMS_ADDRESS_HEADER`** names the one header your proxy writes the visitor's address
+  in (`x-real-ip`, `x-forwarded-for`, `cf-connecting-ip`, …). Only that header is then
+  believed. Set it: it is the one setting that leaves nothing to guess. `cms serve` reads it
+  too, for the proxy in front of it.
+- Without it, the two headers are believed where they agree or only one is sent. Where they
+  name different visitors, neither is: such requests are counted together, and the log says
+  so. A site that trusts its proxy and names no header says so at every start.
+- On Vercel nothing needs setting: its `X-Forwarded-For` is the one read.
+
+If your proxy sets both headers to the visitor's address, as the hosting handbook's examples
+do, nothing changes for you.
+
+**Links in emails.** A site with no Site address filled it in when an administrator next used
+the admin (since 1.22.0); until then a sign-up or lost-password email linked to whatever host
+the request named, and a stranger's request could name one. Now, while the Site address is
+empty, those two forms send nothing and say why, unless the request came by this machine or a
+`.test` name. Set **Settings › General › Site address**, or sign in to the admin at the
+site's own address once.
+
+**Frames.** Every page is now sent with `frame-ancestors 'self'` and
+`X-Frame-Options: SAMEORIGIN`: only the site itself may show its pages in a frame. Before,
+only the account and the admin had a rule, and a page on a sibling address (same site,
+another origin) could frame a checkout or a form with the visitor signed in, and lead a
+click. A site meant to be shown inside other sites sets `CMS_FRAMES=any`, which frees its
+pages and never the account or the admin.
+
+Also: every refusal and failure of the API (`401`, `403`, `404`, `429`, `500`…) is sent with
+`Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.

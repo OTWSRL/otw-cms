@@ -396,8 +396,11 @@ describe('who a request comes from', () => {
 
   it('is what a trusted proxy says: the last address it added, or its X-Real-IP', async () => {
     const heard = await listening({ trustProxy: true })
-    // Both there: the one the proxy added, not an X-Real-IP it may have let by.
-    await from({ 'x-real-ip': '10.9.8.7', 'x-forwarded-for': '6.6.6.6, 203.0.113.7' }, '10.0.0.1')
+    // Both there and agreeing: the proxy's word, twice.
+    await from(
+      { 'x-real-ip': '203.0.113.7', 'x-forwarded-for': '6.6.6.6, 203.0.113.7' },
+      '10.0.0.1',
+    )
     // The first address is whatever the visitor sent; the last is the one the proxy saw.
     await from({ 'x-forwarded-for': '6.6.6.6, 198.51.100.4' }, '10.0.0.1')
     await from({ 'x-forwarded-for': 'not an address' }, '10.0.0.1')
@@ -408,6 +411,15 @@ describe('who a request comes from', () => {
       '10.0.0.1',
       '198.51.100.9',
     ])
+  })
+
+  it('is nobody’s where a proxy’s two headers name different visitors, unless one is named', async () => {
+    const heard = await listening({ trustProxy: true })
+    await from({ 'x-real-ip': '10.9.8.7', 'x-forwarded-for': '6.6.6.6, 203.0.113.7' }, '10.0.0.1')
+    expect(heard.map((summary) => summary.ip)).toEqual([null])
+    const named = await listening({ trustProxy: true, addressHeader: 'X-Real-IP' })
+    await from({ 'x-real-ip': '10.9.8.7', 'x-forwarded-for': '6.6.6.6, 203.0.113.7' }, '10.0.0.1')
+    expect(named.map((summary) => summary.ip)).toEqual(['10.9.8.7'])
   })
 
   it('can come from a proxy’s headers on a platform that is one, without trusting its host header', async () => {

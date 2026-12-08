@@ -60,6 +60,32 @@ export function isLoopback(hostname: string): boolean {
   )
 }
 
+/**
+ * A host nobody else can be sent to: the machine itself, or a name under `.test`, which is
+ * kept for testing and is never anyone's on the web.
+ */
+export function isOwnMachine(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.$/, '')
+  return isLoopback(host) || host === 'test' || host.endsWith('.test')
+}
+
+/**
+ * The address a visitor's request may put in an email, or `null` for none. The Site address,
+ * when the site has one. With none, the request's own host only where that is this machine
+ * or a test's name. Otherwise nothing: the host a stranger's request names would carry a
+ * sign-in token to wherever the stranger chose.
+ */
+export function mailOrigin(
+  policy: Pick<OriginPolicy, 'siteUrl'>,
+  requestOrigin: string,
+): string | null {
+  const site = policy.siteUrl()
+  if (site && URL.canParse(site)) return new URL(site).origin
+  return URL.canParse(requestOrigin) && isOwnMachine(new URL(requestOrigin).hostname)
+    ? new URL(requestOrigin).origin
+    : null
+}
+
 /** A site's address and nothing after it, exactly as a browser names it in `Origin`. */
 export function isBareOrigin(value: string): boolean {
   try {

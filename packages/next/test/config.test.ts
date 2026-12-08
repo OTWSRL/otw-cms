@@ -60,10 +60,33 @@ describe('withCms', () => {
         'X-Frame-Options': 'SAMEORIGIN',
       })
     }
+    // Every other page: by the site itself and by no other origin. A page of a sibling
+    // address would carry a signed-in visitor's cookies into a frame, where a click can be
+    // led: a checkout, a form, a button that changes something.
+    expect(of('/:path*')).toEqual({
+      'Content-Security-Policy': "frame-ancestors 'self'",
+      'X-Frame-Options': 'SAMEORIGIN',
+    })
+    // The rule for everything comes before the stricter ones, which then win for their pages.
+    const order = rules.map((rule) => rule.source)
+    expect(order.indexOf('/:path*')).toBeLessThan(order.indexOf('/account'))
+    expect(order.indexOf('/:path*')).toBeLessThan(order.indexOf('/admin'))
     // A site with no headers of its own gets the same.
     expect(await withCms({}, { config: join(dir, 'cms.config.json') }).headers!()).toEqual(
       FRAME_RULES,
     )
+  })
+
+  it('lets a site that is meant to be shown inside other sites say so, for its pages only', async () => {
+    await write({ plugins: [] })
+    const rules = await withCms(
+      {},
+      { config: join(dir, 'cms.config.json'), env: { CMS_FRAMES: 'any' } },
+    ).headers!()
+    const sources = rules.map((rule) => rule.source)
+    expect(sources).not.toContain('/:path*')
+    // The account and the admin are never anyone else's to frame.
+    expect(sources).toEqual(['/account', '/account/:path*', '/admin', '/admin/:path*'])
   })
 
   it('explains a broken plugin list', async () => {

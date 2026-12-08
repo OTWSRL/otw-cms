@@ -71,6 +71,7 @@ import {
   type LimitCheck,
 } from './api'
 import { clientAddress, clientKey, watchClientAddresses } from './client-address'
+import { addressHeaderName } from './tracing'
 import { imageAddress, imageFile, imageResponse, type ImageFile } from './image-files'
 import { AuthError, createAuthService, type AuthService } from './auth'
 import { createSignInService, type SignInService } from './sign-in'
@@ -134,7 +135,7 @@ import { createFlashCodec, type Flash, type FlashCodec } from './flash'
 import { HookBus } from './hooks'
 import { consoleLogger, withContext } from './logger'
 import { pendingMigrations, runMigrations } from './migrations'
-import { isBareOrigin, isLoopback, publicOrigin, type OriginPolicy } from './origins'
+import { isBareOrigin, isLoopback, mailOrigin, publicOrigin, type OriginPolicy } from './origins'
 import { apiKeyActions } from './api-key-actions'
 import { createApiKeyService, ScopeStore, type ApiKeyService } from './api-keys'
 import { connectRoutes } from './connect-routes'
@@ -218,6 +219,12 @@ export interface KernelOptions {
    * behind a proxy the site trusts, or on a platform that is one. Defaults to `trustProxy`.
    */
   addressFromProxy?: boolean
+  /**
+   * The one header the proxy in front writes the visitor's address in (`x-real-ip`,
+   * `x-forwarded-for`, `cf-connecting-ip`): only it is believed. Without it, `X-Forwarded-For`
+   * and `X-Real-IP` are believed where they agree or only one is sent.
+   */
+  addressHeader?: string
   logger?: Logger
   /** Throw when a plugin fails to boot instead of booting without it. Use in tests and CI. */
   strict?: boolean
@@ -651,16 +658,32 @@ async function boot(
   // starts; a site without it starts here, once some route declares a limit.
   const rateLimits = createRateLimiter(() => db.root)
   const addressFromProxy = options.addressFromProxy ?? options.trustProxy ?? false
+  const addressHeader = addressHeaderName(options.addressHeader)
+  if (options.addressHeader && !addressHeader) {
+    logger.error('CMS_ADDRESS_HEADER isn’t a header’s name, and is ignored', {
+      given: options.addressHeader.slice(0, 80),
+    })
+  }
+  if (addressFromProxy && !addressHeader) {
+    // Said at every start, because nothing else can tell: a proxy that writes one of the two
+    // headers and a visitor who writes the other look the same from here.
+    logger.warn(
+      'The site believes its proxy for each visitor’s address, and no header is named: X-Forwarded-For and X-Real-IP are believed where they agree or only one is sent. If your proxy writes neither, a visitor can choose the address their limits are counted by. Name the one header your proxy writes with CMS_ADDRESS_HEADER (see Hosting › Reverse proxy).',
+    )
+  }
   let limitsDeclared = false
   let saidUnknown = 0
+  let saidNoAddress = 0
   const limited: LimitCheck = async (request, what, limit) => {
-    const address = clientAddress(request.headers, addressFromProxy)
+    const address = clientAddress(request.headers, addressFromProxy, addressHeader)
     if (address === null && Date.now() - saidUnknown > 60_000) {
       saidUnknown = Date.now()
       // Without an address every visitor is counted as one: the limit still holds against a
       // flood, and one visitor can use up everyone's. Loud, so it's put right.
       logger.error(
-        'A rate limit could not tell where a request came from, so all visitors share one count. Behind a proxy or on a hosting platform, set CMS_TRUST_PROXY=1 (see Hosting › Reverse proxy).',
+        addressFromProxy
+          ? 'A rate limit could not tell where a request came from: the proxy’s X-Forwarded-For and X-Real-IP named different visitors, so neither was believed, and such requests share one count. Name the one header your proxy writes with CMS_ADDRESS_HEADER (see Hosting › Reverse proxy).'
+          : 'A rate limit could not tell where a request came from, so all visitors share one count. Behind a proxy or on a hosting platform, set CMS_TRUST_PROXY=1 (see Hosting › Reverse proxy).',
         { route: what },
       )
     }
@@ -1348,7 +1371,23 @@ async function boot(
     getUser: (id) => users.get(id),
   })
   for (const route of connectRoutes(connections)) registerApi(CORE, route)
-  for (const action of accountActions({ auth, signIns, accounts, users, connections })) {
+  for (const action of accountActions({
+    auth,
+    signIns,
+    accounts,
+    users,
+    connections,
+    mailOrigin: (requestOrigin) => {
+      const to = mailOrigin(origins, requestOrigin)
+      if (to === null && Date.now() - saidNoAddress > 60_000) {
+        saidNoAddress = Date.now()
+        logger.error(
+          'An email with a link was asked for, and the site has no address to put in it: nothing was sent. Set Settings › General › Site address, or open the admin at the site’s own address.',
+        )
+      }
+      return to
+    },
+  })) {
     registerAction(CORE, action)
   }
   for (const action of signInActions(signIns)) registerAction(CORE, action)
@@ -1380,7 +1419,7 @@ async function boot(
       keyId === null
         ? await rateLimits.take(
             'api key refused',
-            clientKey(clientAddress(request.headers, addressFromProxy)),
+            clientKey(clientAddress(request.headers, addressFromProxy, addressHeader)),
             WRONG_KEY_LIMIT,
           )
         : await rateLimits.take('api key', `key ${keyId}`, API_KEY_LIMIT)
@@ -1947,7 +1986,8 @@ async function boot(
   settingUp = undefined
   options.traces?.setListeners(traceListeners, {
     headers: [...traceHeaders],
-    proxied: options.addressFromProxy ?? options.trustProxy ?? false,
+    proxied: addressFromProxy,
+    addressHeader,
   })
   await options.traces?.setEnabled(tracingRequested)
   if (limitsDeclared) watchClientAddresses()
@@ -2096,7 +2136,11 @@ async function boot(
     apiKeys,
     connections,
     keyFor: (request, key, scope) =>
-      apiKeys.authenticate(key, scope, clientAddress(request.headers, addressFromProxy)),
+      apiKeys.authenticate(
+        key,
+        scope,
+        clientAddress(request.headers, addressFromProxy, addressHeader),
+      ),
     keyLimited,
     listedOrigins,
     limited,
