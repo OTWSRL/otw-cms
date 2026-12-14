@@ -68,8 +68,11 @@ export function proxySettings(env: Env): ProxySettings {
   const typed = env.CMS_TRUST_PROXY?.trim() ?? ''
   const trustProxy = ['1', 'true'].includes(typed)
   // Vercel is a proxy in front of every request, and writes the visitor's address itself, in
-  // X-Forwarded-For, whatever the visitor sent.
-  const onVercel = env.VERCEL === '1'
+  // X-Forwarded-For, whatever the visitor sent. An environment file pulled from Vercel says
+  // VERCEL=1 too, with VERCEL_ENV=development: on a machine that isn't Vercel that header is
+  // the visitor's to write, so it isn't read there.
+  const pulled = env.VERCEL === '1' && env.VERCEL_ENV === 'development'
+  const onVercel = env.VERCEL === '1' && !pulled
   const addressFromProxy = trustProxy || onVercel
   const addressHeader = env.CMS_ADDRESS_HEADER || (onVercel ? 'x-forwarded-for' : undefined)
   const notices = addressNotices(addressFromProxy, addressHeader)
@@ -78,6 +81,11 @@ export function proxySettings(env: Env): ProxySettings {
   if (typed !== '' && !trustProxy && !['0', 'false'].includes(typed)) {
     notices.unshift(
       `CMS_TRUST_PROXY holds “${typed.slice(0, 20)}”, which is not read as yes: the site trusts no proxy. Behind a proxy you run, write CMS_TRUST_PROXY=1.`,
+    )
+  }
+  if (pulled) {
+    notices.unshift(
+      'VERCEL=1 with VERCEL_ENV=development is an environment brought from Vercel, not Vercel: the site doesn’t read Vercel’s X-Forwarded-For here. (On a server of your own, take VERCEL out of the environment: with VERCEL_ENV=production it would be believed, and every visitor could write the address they are counted by.)',
     )
   }
   return { trustProxy, addressFromProxy, addressHeader, notices }

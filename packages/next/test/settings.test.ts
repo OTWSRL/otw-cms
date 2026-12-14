@@ -90,6 +90,18 @@ describe('proxySettings', () => {
     )
     // Only Vercel's own value is Vercel.
     expect(proxySettings({ VERCEL: 'true' }).addressFromProxy).toBe(false)
+    expect(proxySettings({ VERCEL: '1', VERCEL_ENV: 'production' }).addressFromProxy).toBe(true)
+    expect(proxySettings({ VERCEL: '1', VERCEL_ENV: 'preview' }).addressHeader).toBe(
+      'x-forwarded-for',
+    )
+    // An environment file pulled from Vercel onto another machine says VERCEL=1 as well: there
+    // X-Forwarded-For is the visitor's to write, so it isn't read, and the site says why.
+    expect(proxySettings({ VERCEL: '1', VERCEL_ENV: 'development' })).toEqual({
+      trustProxy: false,
+      addressFromProxy: false,
+      addressHeader: undefined,
+      notices: [expect.stringContaining('an environment brought from Vercel, not Vercel')],
+    })
   })
 
   it('says that every visitor is the proxy where a proxy is trusted and no header named', () => {

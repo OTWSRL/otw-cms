@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { subscribe } from 'node:diagnostics_channel'
-import { isIP } from 'node:net'
-import { addressSaid, cleanAddress } from './tracing'
+import { BlockList, isIP } from 'node:net'
+import { addressSaid, connectionNote, readConnectionNote } from './tracing'
 
 /*
  * Who a request comes from, for what limits how often one visitor may do something.
@@ -36,15 +36,26 @@ export function watchClientAddresses(): void {
   if (state.watching) return
   state.watching = true
   subscribe('http.server.request.start', (message) => {
-    const address = (message as { request?: { socket?: { remoteAddress?: unknown } } }).request
-      ?.socket?.remoteAddress
-    if (typeof address === 'string') connection.enterWith(address)
+    const request = (
+      message as { request?: { headers?: object; socket?: { remoteAddress?: unknown } } }
+    ).request
+    const address = request?.socket?.remoteAddress
+    // With whether it came with an X-Forwarded-For of its own, before the framework fills one in.
+    if (typeof address === 'string') connection.enterWith(connectionNote(address, request?.headers))
   })
 }
 
-/** Runs `fn` as a request that arrived from `address`. For the test kernel. */
-export function fromConnection<T>(address: string, fn: () => T): T {
-  return connection.run(address, fn)
+/**
+ * Runs `fn` as a request that arrived from `address`. For the test kernel. `forwardedFor: false`
+ * is a request that came without an `X-Forwarded-For`: whatever its headers hold under that
+ * name by then is the framework's fill.
+ */
+export function fromConnection<T>(
+  address: string,
+  fn: () => T,
+  { forwardedFor = true }: { forwardedFor?: boolean } = {},
+): T {
+  return connection.run(connectionNote(address, forwardedFor ? { 'x-forwarded-for': '' } : {}), fn)
 }
 
 /** A request's address, and whether it is the visitor's own. */
@@ -59,6 +70,12 @@ export interface AddressRead {
    * list that names the server or its network would let every visitor in.
    */
   visitor: boolean
+  /**
+   * Whether the request arrived with an `X-Forwarded-For` (before the framework fills one
+   * in); `null` where nobody noted. On a site that trusts no proxy it is the one sign of a
+   * proxy nobody told the site of.
+   */
+  forwardedFor: boolean | null
 }
 
 /**
@@ -71,10 +88,12 @@ export function readAddress(
   proxied: boolean,
   header: string | null = null,
 ): AddressRead {
-  const own = cleanAddress(connection.getStore())
-  if (!proxied) return { address: own, visitor: own !== null }
-  const said = addressSaid((name) => headers.get(name) ?? undefined, header)
-  return said === undefined ? { address: own, visitor: false } : { address: said, visitor: true }
+  const { address: own, forwardedFor } = readConnectionNote(connection.getStore())
+  if (!proxied) return { address: own, visitor: own !== null, forwardedFor }
+  const said = addressSaid((name) => headers.get(name) ?? undefined, header, forwardedFor)
+  return said === undefined
+    ? { address: own, visitor: false, forwardedFor }
+    : { address: said, visitor: true, forwardedFor }
 }
 
 /** The address a request is counted by, or `null` when nothing says: see `readAddress()`. */
@@ -105,4 +124,27 @@ export function clientKey(address: string | null): string {
     .slice(0, 4)
     .map((group) => group.replace(/^0+(?=.)/, '').toLowerCase())
     .join(':')}::/64`
+}
+
+// Where a proxy of the site's own would connect from: this machine, or a private network.
+const NEAR = new BlockList()
+NEAR.addSubnet('127.0.0.0', 8, 'ipv4')
+NEAR.addSubnet('10.0.0.0', 8, 'ipv4')
+NEAR.addSubnet('172.16.0.0', 12, 'ipv4')
+NEAR.addSubnet('192.168.0.0', 16, 'ipv4')
+NEAR.addSubnet('169.254.0.0', 16, 'ipv4')
+NEAR.addAddress('::1', 'ipv6')
+NEAR.addSubnet('fc00::', 7, 'ipv6')
+NEAR.addSubnet('fe80::', 10, 'ipv6')
+
+/**
+ * Whether a request looks as one that a proxy nobody told the site of passed on: it arrived
+ * with an `X-Forwarded-For`, on a connection from this machine or a private network, at a
+ * site that trusts no proxy. The site can't know (a visitor on the same network can write the
+ * header too), so it is something to say to the operator, never something to act on.
+ */
+export function fromUntoldProxy(read: AddressRead, proxied: boolean): boolean {
+  if (proxied || read.forwardedFor !== true || read.address === null) return false
+  const version = isIP(read.address)
+  return version !== 0 && NEAR.check(read.address, version === 4 ? 'ipv4' : 'ipv6')
 }

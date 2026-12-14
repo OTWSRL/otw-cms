@@ -168,9 +168,44 @@ function header(incoming: Incoming, name: string): string | undefined {
 const connections = new WeakMap<object, string>()
 let watching = false
 
-/** Notes the address a request's connection came from. Exported for the test kernel. */
+/**
+ * What is noted of a request as Node hands it over, before the framework touches it: the
+ * address its connection came from, and whether it arrived with an `X-Forwarded-For` of its
+ * own. Next.js writes that header itself, with the connection's address, on a request that has
+ * none; read afterwards, the framework's word can't be told from a proxy's, and a proxy that
+ * doesn't write the header would seem to have named itself as the visitor. One string, so
+ * noting costs a request nothing more than it did.
+ */
+export function connectionNote(address: string, headers: object | undefined): string {
+  const arrived = (headers as Record<string, unknown> | undefined)?.['x-forwarded-for']
+  return arrived === undefined ? `${WITHOUT_FORWARDED_FOR}${address}` : address
+}
+const WITHOUT_FORWARDED_FOR = '!'
+
+/** A note read back: `forwardedFor` is `null` where nothing was noted (no server of Node's). */
+export function readConnectionNote(noted: string | undefined): {
+  address: string | null
+  forwardedFor: boolean | null
+} {
+  if (noted === undefined) return { address: null, forwardedFor: null }
+  return noted.startsWith(WITHOUT_FORWARDED_FOR)
+    ? { address: cleanAddress(noted.slice(1)), forwardedFor: false }
+    : { address: cleanAddress(noted), forwardedFor: true }
+}
+
+/**
+ * An address no visitor has, which a proxy of the CMS's own (`cms serve`) writes where it
+ * doesn't know the visitor: the discard-only range of RFC 6666, which is routed nowhere. Read
+ * here as "nobody was named". It is an address, and not a missing header, for the sake of a
+ * release older than this rule: that one would fall back to its connection, which is the
+ * proxy, and let a key that is good "only from the server" in. An address in nobody's list
+ * keeps it out.
+ */
+export const UNKNOWN_VISITOR = '100::1'
+
+/** Notes a request's connection as it starts. Exported for the test kernel. */
 export function noteConnection(headers: object, address: string): void {
-  connections.set(headers, address)
+  connections.set(headers, connectionNote(address, headers))
 }
 
 function watchConnections(): void {
@@ -217,15 +252,22 @@ export function cleanAddress(value: string | undefined): string | null {
  * it starts (`addressNotices()`) and at the first limit it counts.
  *
  * `get` hands a header over whole: the proxy's word is at the end of `X-Forwarded-For`, and a
- * value cut short would end in whatever the visitor put there.
+ * value cut short would end in whatever the visitor put there. `forwardedFor` is whether the
+ * request arrived with that header (`connectionNote()`); `null` where nobody noted, which is
+ * a platform that hands requests over without a server of Node's, and writes the header itself.
  */
 export function addressSaid(
   get: (name: string) => string | undefined,
   named: string | null,
+  forwardedFor: boolean | null = null,
 ): string | undefined {
   if (!named) return undefined
+  // The request came without an X-Forwarded-For: what the header holds now is the framework's
+  // own fill, the connection's address, and no proxy's word.
+  if (named === 'x-forwarded-for' && forwardedFor === false) return undefined
   const value = get(named)
-  return cleanAddress(named === 'x-forwarded-for' ? value?.split(',').at(-1) : value) ?? undefined
+  const said = cleanAddress(named === 'x-forwarded-for' ? value?.split(',').at(-1) : value)
+  return said === null || said === UNKNOWN_VISITOR ? undefined : said
 }
 
 /** A header's name as the operator typed it for `CMS_ADDRESS_HEADER`, or `null` for none. */
@@ -274,10 +316,15 @@ export function addressNotices(proxied: boolean, typed: string | undefined): str
 function addressOf(incoming: Incoming | undefined, wants: RequestWants): string | null {
   if (!incoming) return null
   const { carrier } = incoming
-  const connection =
-    typeof carrier === 'object' && carrier !== null ? cleanAddress(connections.get(carrier)) : null
+  const { address: connection, forwardedFor } = readConnectionNote(
+    typeof carrier === 'object' && carrier !== null ? connections.get(carrier) : undefined,
+  )
   if (wants.proxied) {
-    const said = addressSaid((name) => wholeHeader(incoming, name), wants.addressHeader ?? null)
+    const said = addressSaid(
+      (name) => wholeHeader(incoming, name),
+      wants.addressHeader ?? null,
+      forwardedFor,
+    )
     if (said !== undefined) return said
   }
   return connection

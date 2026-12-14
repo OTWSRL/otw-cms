@@ -337,7 +337,7 @@ describe('helpers', () => {
 /** apps/web is the CMS's own site; it must stay what a new site is, so its tests prove the template. */
 describe('the template', () => {
   const web = resolve(import.meta.dirname, '../../../apps/web')
-  it.each(['src/app/(site)/layout.tsx', 'src/app/globals.css', 'next.config.ts'])(
+  it.each(['src/app/(site)/layout.tsx', 'src/app/globals.css'])(
     'matches apps/web’s %s',
     async (file) => {
       expect(await readFile(join(TEMPLATE, file), 'utf8')).toBe(
@@ -345,6 +345,19 @@ describe('the template', () => {
       )
     },
   )
+
+  it('matches apps/web’s next.config.ts, but for the headers apps/web sets for the browser tests', async () => {
+    // apps/web hands withCms() headers of its own, written as owners write them, so that
+    // e2e/frames.spec.ts can read what a built site sends for them. Everything else in the
+    // file is the template's, to the letter: the import, the comment, the wrapper.
+    const own = await readFile(join(web, 'next.config.ts'), 'utf8')
+    const given = /^export default withCms\(\{\n[\s\S]*\n\}\)\n$/m.exec(own)
+    expect(given, 'apps/web hands withCms() an object').not.toBeNull()
+    expect(given![0]).toContain('async headers()')
+    expect(own.replace(given![0], 'export default withCms({})\n')).toBe(
+      await readFile(join(TEMPLATE, 'next.config.ts'), 'utf8'),
+    )
+  })
 
   it('has every compiler option Next.js adds on a first build, so building doesn’t rewrite it', async () => {
     const { compilerOptions } = JSON.parse(await readFile(join(TEMPLATE, 'tsconfig.json'), 'utf8'))

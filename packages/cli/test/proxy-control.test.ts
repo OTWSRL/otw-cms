@@ -2,7 +2,8 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ControlError, createControlServer } from '../src/serve/control.ts'
-import { addressHeaderName, fromConnection, readAddress } from '@otwdesign/core'
+import { isIP } from 'node:net'
+import { addressHeaderName, fromConnection, readAddress, UNKNOWN_VISITOR } from '@otwdesign/core'
 import {
   addressProblem,
   addressProblemNotice,
@@ -65,11 +66,11 @@ describe('createProxy', () => {
       method: 'POST',
       // The visitor's Host (the proxy's address), not the release's port.
       host: `127.0.0.1:${port}`,
-      forwardedFor: '127.0.0.1',
+      // A connection from this machine may be a proxy's: nobody is named as the visitor.
+      forwardedFor: UNKNOWN_VISITOR,
       forwardedHost: `127.0.0.1:${port}`,
       body: 'hello',
-      // A connection from this machine may be a proxy's: nobody is named as the visitor.
-      realIp: null,
+      realIp: UNKNOWN_VISITOR,
     })
 
     target = green
@@ -153,7 +154,7 @@ describe('what the proxy tells a release about who is asking', () => {
     // A proxy writes one of the two headers and lets the other by as the visitor wrote it, or
     // is a tunnel that writes neither. Which, nothing here can tell, so neither is believed.
     // And the proxy's own address is not the visitor's: sent on in X-Real-IP it would open a
-    // key that is good "only from the server" to everyone. No X-Real-IP goes on at all.
+    // key that is good "only from the server" to everyone. The address for nobody goes on.
     for (const sent of [
       {},
       { 'x-real-ip': '203.0.113.7' },
@@ -163,16 +164,35 @@ describe('what the proxy tells a release about who is asking', () => {
       { 'x-real-ip': '9.9.3.1', 'x-forwarded-for': '127.0.0.1' },
     ]) {
       const told = forwardedHeaders({ host: 'shop.example', ...sent }, '127.0.0.1', false)
-      expect('x-real-ip' in told, JSON.stringify(sent)).toBe(false)
-      // The chain as the proxy saw it, which a release doesn't read for the visitor.
-      expect(told['x-forwarded-for']).toBe('127.0.0.1')
+      expect(told['x-real-ip'], JSON.stringify(sent)).toBe(UNKNOWN_VISITOR)
+      expect(told['x-forwarded-for']).toBe(UNKNOWN_VISITOR)
       expect(told['x-forwarded-host']).toBe('shop.example')
       expect(told['x-forwarded-proto']).toBe('http')
       // The same from a proxy elsewhere the operator vouched for.
       const far = forwardedHeaders({ host: 'shop.example', ...sent }, '10.0.0.5', true)
-      expect('x-real-ip' in far).toBe(false)
-      expect(far['x-forwarded-for']).toBe('10.0.0.5')
+      expect(far['x-real-ip']).toBe(UNKNOWN_VISITOR)
+      expect(far['x-forwarded-for']).toBe(UNKNOWN_VISITOR)
     }
+  })
+
+  it('names nobody in a way a release older than the rule keeps shut too', () => {
+    // The release behind this proxy may be the one on record from before an update, or one an
+    // administrator rolled back to. Such a release takes X-Real-IP for the visitor's address
+    // and, where the header is missing, falls back to its connection: this proxy, on this
+    // machine, which a key good "only from the server" lets in. So the header is never left
+    // out, and what stands for nobody is an address no list of an owner's holds: not this
+    // machine's, not a private network's, and routed nowhere.
+    const told = forwardedHeaders(
+      { host: 'shop.example', 'x-forwarded-for': '6.6.6.6' },
+      '127.0.0.1',
+      false,
+    )
+    const address = String(told['x-real-ip'])
+    expect(isIP(address)).toBe(6)
+    expect(address).toBe('100::1')
+    expect(address).not.toMatch(/^(::1|::ffff:|f[cde]|127\.|10\.|192\.168\.|172\.)/i)
+    // The proxy's own page headers aside, both address headers say the same.
+    expect(told['x-forwarded-for']).toBe(address)
   })
 
   it('reaches a release as the visitor only where the proxy knew the visitor', () => {
@@ -187,22 +207,24 @@ describe('what the proxy tells a release about who is asking', () => {
       )
     const sent = { host: 'shop.example', 'x-real-ip': '203.0.113.7', 'x-forwarded-for': '6.6.6.6' }
     // A visitor's own connection, whatever they wrote.
-    expect(read(forwardedHeaders(sent, '198.51.100.4', false))).toEqual({
+    expect(read(forwardedHeaders(sent, '198.51.100.4', false))).toMatchObject({
       address: '198.51.100.4',
       visitor: true,
     })
     // A proxy on this machine whose header is named.
-    expect(read(forwardedHeaders(sent, '127.0.0.1', false, 'x-real-ip'))).toEqual({
+    expect(read(forwardedHeaders(sent, '127.0.0.1', false, 'x-real-ip'))).toMatchObject({
       address: '203.0.113.7',
       visitor: true,
     })
-    // The same proxy with no header named, or without the named one: counted as this
-    // machine, and the visitor's to nothing that allows by address.
-    expect(read(forwardedHeaders(sent, '127.0.0.1', false))).toEqual({
+    // The same proxy with no header named, or without the named one: the address for nobody
+    // arrives, which a release reads as no visitor: counted as this machine, and let into
+    // nothing that allows by address.
+    expect(forwardedHeaders(sent, '127.0.0.1', false)['x-real-ip']).toBe(UNKNOWN_VISITOR)
+    expect(read(forwardedHeaders(sent, '127.0.0.1', false))).toMatchObject({
       address: '127.0.0.1',
       visitor: false,
     })
-    expect(read(forwardedHeaders(sent, '127.0.0.1', false, 'cf-connecting-ip'))).toEqual({
+    expect(read(forwardedHeaders(sent, '127.0.0.1', false, 'cf-connecting-ip'))).toMatchObject({
       address: '127.0.0.1',
       visitor: false,
     })
@@ -234,6 +256,16 @@ describe('what the proxy tells a release about who is asking', () => {
     )
     expect(problem({ 'x-real-ip': 'unix:' }, '127.0.0.1', false, 'x-real-ip')).toBe('missing')
     expect(problem({}, '10.0.0.5', true, 'cf-connecting-ip')).toBe('missing')
+    // The shortest proxy block writes the site's address and nothing of the visitor's.
+    expect(problem({ 'x-forwarded-host': 'shop.example' }, '127.0.0.1', false, 'x-real-ip')).toBe(
+      'missing',
+    )
+    expect(problem({ 'x-forwarded-proto': 'https' }, '127.0.0.1', false, null)).toBe('unnamed')
+    expect(problem({ 'x-forwarded-host': 'shop.example' }, '10.0.0.5', false, null)).toBe(
+      'untrusted',
+    )
+    // A request from this machine with nothing of a proxy's is a script's own: no problem.
+    expect(problem({}, '127.0.0.1', false, 'x-real-ip')).toBeNull()
     // Named and there: in order.
     expect(problem({ 'x-real-ip': '203.0.113.7' }, '127.0.0.1', false, 'x-real-ip')).toBeNull()
     expect(
@@ -311,7 +343,7 @@ describe('what the proxy tells a release about who is asking', () => {
     expect(by('x-forwarded-for')).toBe('9.9.2.1')
     expect(by('cf-connecting-ip')).toBe('203.0.113.9')
     // Named and missing: the request came some other way. Nobody is named to the release.
-    expect(by('fly-client-ip')).toBeUndefined()
+    expect(by('fly-client-ip')).toBe(UNKNOWN_VISITOR)
     // And a visitor's own connection is believed over anything it carries, named or not.
     expect(forwardedHeaders(sent, '203.0.113.7', false, 'x-real-ip')['x-real-ip']).toBe(
       '203.0.113.7',
@@ -328,20 +360,29 @@ describe('what the proxy tells a release about who is asking', () => {
     expect(forwardedHeaders(sent, '192.168.1.9', false)['x-forwarded-for']).toBe('192.168.1.9')
   })
 
-  it('says each kind of problem once, however many requests show it', async () => {
+  it('says each kind of problem, and says it again only while it lasts and ten minutes on', async () => {
     const live = await release('one')
     const warned: string[] = []
-    const port = await listen(createProxy(() => live, { warn: (message) => warned.push(message) }))
+    let clock = 1_000_000
+    const port = await listen(
+      createProxy(() => live, { warn: (message) => warned.push(message), now: () => clock }),
+    )
     const get = (headers: Record<string, string>) =>
       fetch(`http://127.0.0.1:${port}/`, { headers }).then((response) => response.json())
-    // The test's own connection is from this machine: a proxy's, once it carries one's word.
-    expect((await get({})).realIp).toBeNull()
+    // The test's own connection is from this machine: a script's, until it carries a proxy's word.
+    expect((await get({})).realIp).toBe(UNKNOWN_VISITOR)
     expect(warned).toEqual([])
     const first = await get({ 'x-forwarded-for': '203.0.113.7' })
-    expect(first.realIp).toBeNull()
+    expect(first.realIp).toBe(UNKNOWN_VISITOR)
     await get({ 'x-real-ip': '203.0.113.8' })
     await get({ via: '1.1 edge' })
+    await get({ 'x-forwarded-proto': 'https' })
     expect(warned).toEqual([expect.stringContaining('CMS_ADDRESS_HEADER names no header')])
+    // Still so ten minutes later: said again, once.
+    clock += 10 * 60_000
+    await get({ 'x-forwarded-host': 'shop.example' })
+    await get({ 'x-forwarded-for': '203.0.113.7' })
+    expect(warned).toHaveLength(2)
   })
 
   it('says when the named header isn’t on a proxy’s request, and names the visitor when it is', async () => {
@@ -356,9 +397,12 @@ describe('what the proxy tells a release about who is asking', () => {
     const get = (headers: Record<string, string>) =>
       fetch(`http://127.0.0.1:${port}/`, { headers }).then((response) => response.json())
     expect((await get({ 'x-real-ip': '203.0.113.7' })).realIp).toBe('203.0.113.7')
+    // A health check from this machine carries nothing of a proxy's: nobody's problem, and it
+    // doesn't use up the line a proxy's missing header is said in.
+    expect((await get({})).realIp).toBe(UNKNOWN_VISITOR)
     expect(warned).toEqual([])
-    expect((await get({ 'x-forwarded-for': '203.0.113.8' })).realIp).toBeNull()
-    await get({ 'x-forwarded-for': '203.0.113.9' })
+    expect((await get({ 'x-forwarded-for': '203.0.113.8' })).realIp).toBe(UNKNOWN_VISITOR)
+    await get({ 'x-forwarded-proto': 'https' })
     expect(warned).toEqual([
       expect.stringContaining('without the header CMS_ADDRESS_HEADER names (x-real-ip)'),
     ])

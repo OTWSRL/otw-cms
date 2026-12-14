@@ -1,11 +1,12 @@
 import { FormButton, ListTable, Notice, SubmitButton } from '@otwdesign/admin-ui'
-import type {
-  Kernel,
-  PluginUpdate,
-  ReleaseRecord,
-  UpdateCheck,
-  UpdateJob,
-  UpdateOverview,
+import {
+  staleServeNotice,
+  type Kernel,
+  type PluginUpdate,
+  type ReleaseRecord,
+  type UpdateCheck,
+  type UpdateJob,
+  type UpdateOverview,
 } from '@otwdesign/core'
 import { AutoRefresh } from '../auto-refresh'
 import { AdminScreen } from '../screen'
@@ -92,8 +93,15 @@ function ManualUpdates({ kernel }: { kernel: Kernel }) {
 function ServeUpdates({ kernel, overview }: { kernel: Kernel; overview: Serve }) {
   const { lastCheck, job, current } = overview
   const action = (name: string) => kernel.actionUrl('core', name)
+  // The site is the newer of the two after an update, so it is the one to say this.
+  const stale = staleServeNotice(overview.serveVersion, kernel.coreVersion)
   return (
     <>
+      {stale && (
+        <Notice type="warning" title="cms serve itself is older than this site">
+          <p>{stale}</p>
+        </Notice>
+      )}
       {job && <JobProgress job={job} />}
       <div className="para update-last-checked">
         {lastCheck

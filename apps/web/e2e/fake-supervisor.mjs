@@ -1,5 +1,6 @@
 // Stands in for `cms serve`'s control port in the e2e suite, so the Updates screen can be
 // driven without building releases. Same routes and token check as the real one.
+import { readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 
 const PORT = Number(process.env.FAKE_SUPERVISOR_PORT ?? 3199)
@@ -12,6 +13,10 @@ const UPDATE_STEPS = [
   'Switch',
   'Finish',
 ]
+
+const OWN_VERSION = JSON.parse(
+  readFileSync(new URL('../../../packages/cli/package.json', import.meta.url), 'utf8'),
+).version
 
 const release = (id, version, status) => ({
   id,
@@ -114,6 +119,8 @@ const routes = {
       200,
       {
         channel: 'serve',
+        // As a `cms serve` in step with the site says of itself.
+        serveVersion: OWN_VERSION,
         database: 'embedded',
         current: state.releases.find((r) => r.status === 'live'),
         releases: state.releases,

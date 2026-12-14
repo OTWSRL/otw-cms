@@ -89,6 +89,7 @@ export {
   addressHeaderName,
   addressNotices,
   addressSaid,
+  UNKNOWN_VISITOR,
 } from './tracing'
 export {
   fromConnection,
@@ -104,6 +105,7 @@ export {
 } from './site-migrations'
 export {
   availableUpdates,
+  staleServeNotice,
   type AutoUpdateMode,
   type PackageChange,
   type PluginUpdate,

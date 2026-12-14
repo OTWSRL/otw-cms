@@ -86,6 +86,11 @@ export interface UpdateRequest {
 export type UpdateOverview =
   | {
       channel: 'serve'
+      /**
+       * The version of the `cms serve` that answered: the program in front of the site, which
+       * an update from the admin doesn't replace. One from before 1.26.0 doesn't say.
+       */
+      serveVersion?: string
       database: 'embedded' | 'postgres'
       current: ReleaseRecord | null
       releases: ReleaseRecord[]
@@ -124,4 +129,32 @@ export interface UpdateService {
   install?(packageName: string): Promise<string>
   /** Takes a plugin's package off the site and rebuilds it, like WordPress's Delete. */
   remove?(packageName: string): Promise<string>
+}
+
+const numbers = (version: string) => version.split(/[.+-]/, 3).map((part) => Number(part) || 0)
+const older = (a: string, b: string) => {
+  const [left, right] = [numbers(a), numbers(b)]
+  for (let i = 0; i < 3; i++) {
+    if ((left[i] ?? 0) !== (right[i] ?? 0)) return (left[i] ?? 0) < (right[i] ?? 0)
+  }
+  return false
+}
+
+/**
+ * What an administrator is told when the `cms serve` in front of the site is older than the
+ * site it serves, or `null`. An update from the admin builds a new release and switches to it;
+ * the program that did so is the site's own install on the server, which nothing replaced. So
+ * its part of the newer version (its proxy, its update steps) isn't running until someone
+ * installs in the site's folder and starts it again.
+ *
+ * Said by the site, which is always the newer of the two: the older `cms serve` can't know
+ * what a later version would have it say.
+ */
+export function staleServeNotice(
+  serveVersion: string | undefined,
+  siteVersion: string,
+): string | null {
+  if (serveVersion !== undefined && !older(serveVersion, siteVersion)) return null
+  const theirs = serveVersion === undefined ? 'from before 1.26.0' : `version ${serveVersion}`
+  return `cms serve itself is ${theirs}, and this site is ${siteVersion}. An update from the admin replaces the site, not cms serve: on the server, install in the site’s folder (npm install, or your package manager’s) and start cms serve again, so that its own part of ${siteVersion} runs too. Until then the proxy in front of the site is the older one.`
 }

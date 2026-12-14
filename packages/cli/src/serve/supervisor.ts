@@ -236,6 +236,7 @@ export class Supervisor {
     const current = this.#current()
     return {
       channel: 'serve',
+      serveVersion: this.#options.ownVersion,
       database: this.#options.database,
       current: current ? strip(current) : null,
       releases: this.#state.releases.map(strip),

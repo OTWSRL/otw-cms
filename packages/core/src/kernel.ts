@@ -71,7 +71,14 @@ import {
   type ApiEntry,
   type LimitCheck,
 } from './api'
-import { clientAddress, clientKey, readAddress, watchClientAddresses } from './client-address'
+import {
+  clientAddress,
+  clientKey,
+  fromUntoldProxy,
+  readAddress,
+  watchClientAddresses,
+  type AddressRead,
+} from './client-address'
 import { addressHeaderName, addressNotices, NAME_THE_HEADER } from './tracing'
 import { imageAddress, imageFile, imageResponse, type ImageFile } from './image-files'
 import { AuthError, createAuthService, type AuthService } from './auth'
@@ -682,8 +689,23 @@ async function boot(
     addressHeader
       ? `the header CMS_ADDRESS_HEADER names (${addressHeader}) held no address`
       : 'CMS_ADDRESS_HEADER names no header'
+  let saidUntold = 0
+  /**
+   * Said where an address decides something and the request looks as if a proxy nobody told
+   * the site of had passed it on: every visitor is then that proxy, for a limit and for a
+   * key's list alike, and only the operator can say whether one is there.
+   */
+  const sayUntoldProxy = (read: AddressRead) => {
+    if (!fromUntoldProxy(read, addressFromProxy) || Date.now() - saidUntold < 600_000) return
+    saidUntold = Date.now()
+    logger.error(
+      `A request arrived with an X-Forwarded-For from ${read.address}, and the site trusts no proxy. If a proxy of yours is in front (nginx, Caddy, a load balancer), every visitor is counted as that proxy: they share each rate limit, and an API key’s allowed addresses are asked about the proxy’s address, not the caller’s. Set CMS_TRUST_PROXY=1 and name the header it writes with CMS_ADDRESS_HEADER (see Hosting › Reverse proxy). If nothing of yours is in front, nothing needs doing.`,
+    )
+  }
   const limited: LimitCheck = async (request, what, limit, how) => {
-    const { address, visitor } = readAddress(request.headers, addressFromProxy, addressHeader)
+    const read = readAddress(request.headers, addressFromProxy, addressHeader)
+    const { address, visitor } = read
+    sayUntoldProxy(read)
     if (how === 'give-back') {
       await rateLimits.giveBack(what, clientKey(address), limit)
       return null
@@ -726,8 +748,9 @@ async function boot(
    * from the server" to everyone who comes through it.
    */
   const addressToAllow = (request: Request): string | null => {
-    const { address, visitor } = readAddress(request.headers, addressFromProxy, addressHeader)
-    return visitor ? address : null
+    const read = readAddress(request.headers, addressFromProxy, addressHeader)
+    sayUntoldProxy(read)
+    return read.visitor ? read.address : null
   }
   const keyRefusedByAddress = (request: Request) => {
     const { visitor } = readAddress(request.headers, addressFromProxy, addressHeader)
@@ -2056,7 +2079,8 @@ async function boot(
     addressHeader,
   })
   await options.traces?.setEnabled(tracingRequested)
-  if (limitsDeclared) watchClientAddresses()
+  // Behind a proxy too, whatever is declared: a key's list and the request log read the note.
+  if (limitsDeclared || addressFromProxy) watchClientAddresses()
   sealed = true
   stores.capabilities.seal()
   const label = (pluginId: string) => displayName(installed.get(pluginId), pluginId)

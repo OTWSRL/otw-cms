@@ -433,6 +433,21 @@ describe('who a request comes from', () => {
     ])
   })
 
+  it('doesn’t take the framework’s own X-Forwarded-For for the proxy’s word', async () => {
+    const heard = await listening({ trustProxy: true, addressHeader: 'x-forwarded-for' })
+    // The request arrives without the header and is noted; then the framework writes one into
+    // the same headers, with the connection's address, before anything reads them.
+    const arrived: Record<string, string> = { 'x-real-ip': '203.0.113.7' }
+    noteConnection(arrived, '10.0.0.1')
+    arrived['x-forwarded-for'] = '10.0.0.1'
+    await context.with(propagation.extract(context.active(), arrived), () =>
+      request('/who', async () => {}, false),
+    )
+    // One that arrived with the header: the proxy's word, at its end.
+    await from({ 'x-forwarded-for': '6.6.6.6, 203.0.113.8' }, '10.0.0.1')
+    expect(heard.map((summary) => summary.ip)).toEqual(['10.0.0.1', '203.0.113.8'])
+  })
+
   it('reads the proxy’s address from the end of X-Forwarded-For, however long a visitor made it', async () => {
     const heard = await listening({ trustProxy: true, addressHeader: 'x-forwarded-for' })
     // A visitor's own list, as long as what a listener is handed of a header and ending in an

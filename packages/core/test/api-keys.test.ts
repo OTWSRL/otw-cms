@@ -291,6 +291,29 @@ describe('an API key', () => {
       403,
     )
 
+    // X-Forwarded-For named, behind a proxy that doesn't write it: the framework fills the
+    // header in with the proxy's own address, which is no visitor's.
+    const forwarded = await site({
+      plugins: [shop],
+      addressFromProxy: true,
+      addressHeader: 'x-forwarded-for',
+    })
+    const fifth = await forwarded.make(forwarded.admin.user, ['shop.orders:read'], allowed)
+    const filled = await fromConnection(
+      '10.0.0.5',
+      () =>
+        call(forwarded.kernel, '/orders', fifth.key, {
+          headers: { 'x-forwarded-for': '10.0.0.5' },
+        }),
+      { forwardedFor: false },
+    )
+    expect(filled.status).toBe(403)
+    // The same header written by the proxy, for a visitor on the list.
+    expect(
+      (await through(forwarded.kernel, fifth.key, { 'x-forwarded-for': '6.6.6.6, 10.0.0.9' }))
+        .status,
+    ).toBe(200)
+
     // With no proxy in front the connection is the visitor's own.
     const direct = await site()
     const third = await direct.make(direct.admin.user, ['shop.orders:read'], allowed)

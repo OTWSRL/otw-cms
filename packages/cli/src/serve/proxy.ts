@@ -1,5 +1,5 @@
 import { Agent, createServer, request, type IncomingHttpHeaders, type Server } from 'node:http'
-import { addressHeaderName, addressSaid } from '@otwdesign/core'
+import { addressHeaderName, addressSaid, UNKNOWN_VISITOR } from '@otwdesign/core'
 
 const MAINTENANCE = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -48,9 +48,13 @@ const isLoopback = (address: string) =>
  *   which of its headers a proxy wrote (`addressSaid()` in the core says why).
  *
  * Where it doesn't know (a proxy's connection with no header named, or without the named
- * header) it writes none. The release then counts the request with every other such one, and
- * lets it into nothing that is allowed by address: sending the proxy's own address on as the
- * visitor's would open an API key that is good "only from the server" to every visitor.
+ * header) it writes the address that stands for nobody (`UNKNOWN_VISITOR`). A release counts
+ * such a request with every other one, and lets it into nothing that is allowed by address:
+ * sending the proxy's own address on as the visitor's would open an API key that is good "only
+ * from the server" to every visitor. It writes that address, and doesn't leave the header out,
+ * because the release behind it may be older than this rule (the one on record at a restart,
+ * one an administrator rolled back to): that one falls back to its connection where the
+ * header is missing, which is this proxy, on this machine.
  */
 export function forwardedHeaders(
   incoming: IncomingHttpHeaders,
@@ -70,10 +74,9 @@ export function forwardedHeaders(
     }
     headers[name] = value
   }
-  const visitor = proxied ? saidBy(incoming, named) : peer
-  if (visitor !== undefined) headers['x-real-ip'] = visitor
-  // The chain as this proxy saw it, for whoever reads it; the release reads X-Real-IP.
-  headers['x-forwarded-for'] = visitor ?? peer
+  const visitor = (proxied ? saidBy(incoming, named) : peer) ?? UNKNOWN_VISITOR
+  headers['x-real-ip'] = visitor
+  headers['x-forwarded-for'] = visitor
   headers['x-forwarded-proto'] ??= 'http'
   // An outer proxy's (nginx terminating TLS, say) says more than ours can.
   headers['x-forwarded-host'] ??= incoming.host ?? ''
@@ -112,7 +115,10 @@ export function addressProblem(
       // connection from this machine may be a script's own: a proxy's shows by its headers.
       return outerProxy || carriesProxyWord(incoming, null) ? 'unnamed' : null
     }
-    return saidBy(incoming, named) === undefined ? 'missing' : null
+    if (saidBy(incoming, named) !== undefined) return null
+    // A request from this machine that carries nothing of a proxy's is a script's own, or a
+    // health check: not a proxy that forgot its header.
+    return outerProxy || carriesProxyWord(incoming, null) ? 'missing' : null
   }
   return carriesProxyWord(incoming, named) ? 'untrusted' : null
 }
@@ -121,6 +127,10 @@ export function addressProblem(
 const PROXY_WORDS = [
   'x-real-ip',
   'x-forwarded-for',
+  'x-forwarded-host',
+  'x-forwarded-proto',
+  'x-forwarded-port',
+  'x-original-forwarded-for',
   'forwarded',
   'via',
   'cf-connecting-ip',
@@ -131,6 +141,9 @@ const PROXY_WORDS = [
 ]
 const carriesProxyWord = (incoming: IncomingHttpHeaders, named: string | null) =>
   [...PROXY_WORDS, ...(named ? [named] : [])].some((name) => incoming[name] !== undefined)
+
+/** How long before the same kind of problem is said again. */
+const SAY_AGAIN_MS = 10 * 60_000
 
 const NAME_IT =
   'Set CMS_ADDRESS_HEADER in the environment of cms serve to the one header that proxy sets on every request: x-forwarded-for where it writes X-Forwarded-For (most proxies and load balancers), x-real-ip where it writes X-Real-IP, or your platform’s own.'
@@ -187,8 +200,10 @@ export interface ProxyOptions {
    * (`CMS_ADDRESS_HEADER`). Without it none is believed: see `forwardedHeaders()`.
    */
   addressHeader?: string | null
-  /** Told once for each kind of `AddressProblem` a request shows. */
+  /** Told of each kind of `AddressProblem` a request shows, ten minutes apart at most. */
   warn?: (message: string) => void
+  /** The time, for tests. */
+  now?: () => number
 }
 
 /**
@@ -199,15 +214,19 @@ export function createProxy(target: () => number | null, options: ProxyOptions =
   const agent = new Agent({ keepAlive: true })
   const outerProxy = options.outerProxy === true
   const named = options.addressHeader ?? null
-  // `unnamed` was said at start where the operator named a proxy and no header.
-  const said = new Set<AddressProblem>(outerProxy && named === null ? ['unnamed'] : [])
+  const now = options.now ?? Date.now
+  // When each kind of problem was last said. `unnamed` was said at start where the operator
+  // named a proxy and no header.
+  const said = new Map<AddressProblem, number>(
+    outerProxy && named === null ? [['unnamed', now()]] : [],
+  )
   return createServer((incoming, outgoing) => {
     const peer = incoming.socket.remoteAddress ?? ''
-    // Only the operator can put these right, so each kind is said, once: a proxy on another
-    // machine that nobody told us of looks like one visitor sending a proxy's headers.
-    const problem = said.size < 3 ? addressProblem(incoming.headers, peer, outerProxy, named) : null
-    if (problem && !said.has(problem)) {
-      said.add(problem)
+    // Only the operator can put these right, so each kind is said, and said again while it
+    // lasts: a proxy that stops writing its header a month on is reported like the first.
+    const problem = addressProblem(incoming.headers, peer, outerProxy, named)
+    if (problem && now() - (said.get(problem) ?? -Infinity) >= SAY_AGAIN_MS) {
+      said.set(problem, now())
       options.warn?.(addressProblemNotice(problem, peer, named))
     }
     const port = target()

@@ -6,10 +6,13 @@ import {
   clientAddress,
   clientKey,
   fromConnection,
+  fromUntoldProxy,
+  readAddress,
   watchClientAddresses,
 } from '../src/client-address'
 import { createKernel } from '../src/kernel'
 import { checkedRateLimit, createRateLimiter } from '../src/rate-limit'
+import { UNKNOWN_VISITOR } from '../src/tracing'
 import { bootKernel, createDb, memoryLogger, ORIGIN, plugin } from './helpers'
 
 const MINUTE = { limit: 3, windowSeconds: 60 }
@@ -402,6 +405,99 @@ describe('an API route with a rate limit', () => {
     expect((await post('203.0.113.7', { 'x-real-ip': '198.51.100.99' })).status).toBe(429)
   })
 
+  it('never takes the framework’s own X-Forwarded-For for the proxy’s word', async () => {
+    // Next.js writes X-Forwarded-For itself, with the connection's address, on a request that
+    // came without one. Behind a proxy that doesn't write that header (X-Real-IP alone, a bare
+    // forwarder) the header the operator named is then never missing: it names the proxy, as
+    // if the proxy were the visitor. So what counts is whether the request arrived with one.
+    const { kernel, logger } = await boot({
+      addressFromProxy: true,
+      addressHeader: 'x-forwarded-for',
+    })
+    const post = (headers: Record<string, string>, forwardedFor: boolean) =>
+      fromConnection(
+        '10.0.0.1',
+        () =>
+          kernel.handleApi(
+            new Request(`${ORIGIN}/api/p/shop/coupons`, {
+              method: 'POST',
+              headers: { origin: ORIGIN, ...headers },
+            }),
+          ),
+        { forwardedFor },
+      )
+    // As the framework leaves it: the proxy's own address in the header, written by nobody.
+    const filled = { 'x-forwarded-for': '10.0.0.1' }
+    expect(
+      fromConnection('10.0.0.1', () => readAddress(new Headers(filled), true, 'x-forwarded-for'), {
+        forwardedFor: false,
+      }),
+    ).toMatchObject({ address: '10.0.0.1', visitor: false })
+    await post(filled, false)
+    await post(filled, false)
+    expect((await post(filled, false)).status).toBe(429)
+    // And the log says the named header isn't on the request, though the framework put one there.
+    expect(
+      logger.entries.filter((entry) => entry.level === 'error').map((entry) => entry.message),
+    ).toEqual([
+      expect.stringContaining(
+        'the header CMS_ADDRESS_HEADER names (x-forwarded-for) held no address',
+      ),
+    ])
+    // A request that did arrive with one is the visitor the proxy named, counted apart.
+    expect((await post({ 'x-forwarded-for': '6.6.6.6, 203.0.113.9' }, true)).status).toBe(200)
+    expect(
+      fromConnection('10.0.0.1', () =>
+        readAddress(new Headers({ 'x-forwarded-for': '203.0.113.9' }), true, 'x-forwarded-for'),
+      ),
+    ).toMatchObject({ address: '203.0.113.9', visitor: true })
+    // Where nothing noted the request (a platform with no server of Node's, which writes the
+    // header itself), the header is the platform's word, as before.
+    expect(
+      readAddress(new Headers({ 'x-forwarded-for': '203.0.113.9' }), true, 'x-forwarded-for'),
+    ).toMatchObject({ address: '203.0.113.9', visitor: true })
+  })
+
+  it('reads the address a proxy of the CMS’s own writes for "nobody" as nobody', () => {
+    // `cms serve` writes it where it doesn't know the visitor. It is an address so that a
+    // release older than this rule keeps a listed key shut; here it names no visitor.
+    const read = (value: string) =>
+      fromConnection('127.0.0.1', () =>
+        readAddress(new Headers({ 'x-real-ip': value }), true, 'x-real-ip'),
+      )
+    expect(read(UNKNOWN_VISITOR)).toMatchObject({ address: '127.0.0.1', visitor: false })
+    expect(read(` ${UNKNOWN_VISITOR.toUpperCase()} `)).toMatchObject({
+      address: '127.0.0.1',
+      visitor: false,
+    })
+    expect(read('[100::1]:443')).toMatchObject({ address: '127.0.0.1', visitor: false })
+    expect(read('100::2')).toMatchObject({ address: '100::2', visitor: true })
+    // No visitor can come from it: it is routed nowhere (RFC 6666).
+    expect(UNKNOWN_VISITOR).toBe('100::1')
+  })
+
+  it('knows what a proxy nobody told it of looks like, to say so and never to act on', () => {
+    const read = (address: string | null, forwardedFor: boolean | null) => ({
+      address,
+      visitor: true,
+      forwardedFor,
+    })
+    // Arrived with an X-Forwarded-For, from this machine or a private network, no proxy trusted.
+    for (const near of ['127.0.0.1', '10.0.0.5', '172.16.9.9', '192.168.1.1', '::1', 'fd00::5']) {
+      expect(fromUntoldProxy(read(near, true), false), near).toBe(true)
+    }
+    // From anywhere else it is a visitor writing headers, as visitors may.
+    for (const far of ['203.0.113.7', '2001:db8::1', '172.32.0.1']) {
+      expect(fromUntoldProxy(read(far, true), false), far).toBe(false)
+    }
+    // Without the header (the framework's own fill is not one), unnoted, or unknown: nothing.
+    expect(fromUntoldProxy(read('127.0.0.1', false), false)).toBe(false)
+    expect(fromUntoldProxy(read('127.0.0.1', null), false)).toBe(false)
+    expect(fromUntoldProxy(read(null, true), false)).toBe(false)
+    // A site that was told of its proxy has other things said to it.
+    expect(fromUntoldProxy(read('127.0.0.1', true), true)).toBe(false)
+  })
+
   it('counts by what the proxy says in the header the site names', async () => {
     const { post } = await boot({ addressFromProxy: true, addressHeader: 'x-forwarded-for' })
     for (let n = 0; n < 2; n++) await post('10.0.0.1', { 'x-forwarded-for': '203.0.113.7' })
@@ -511,7 +607,17 @@ describe('on a real server', () => {
       expect(await get({ 'x-forwarded-for': '198.51.100.9' })).toBe(200)
       expect(await get({ 'x-real-ip': '198.51.100.9' })).toBe(429)
       expect(seen).toEqual(['127.0.0.1', '127.0.0.1'])
-      expect(logger.entries.filter((entry) => entry.level === 'error')).toEqual([])
+      // The second request arrived with an X-Forwarded-For from this machine, at a site that
+      // trusts no proxy. That is what a proxy nobody told the site of looks like, so the site
+      // says so, once: if one is there, every visitor is that proxy. (A request that came
+      // without the header, and has the framework's own by now, says nothing: the first.)
+      expect(
+        logger.entries.filter((entry) => entry.level === 'error').map((entry) => entry.message),
+      ).toEqual([
+        expect.stringContaining(
+          'arrived with an X-Forwarded-For from 127.0.0.1, and the site trusts no proxy',
+        ),
+      ])
     } finally {
       await new Promise((resolve) => server.close(resolve))
     }
