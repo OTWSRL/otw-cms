@@ -48,11 +48,14 @@ describe('scaffold', () => {
       '@acme/lms': '^2.4.0',
       '@otwdesign/plugin-commerce': '^1.7.2',
       '@otwdesign/admin-ui': '^0.3.1',
+      // The `cms` command is part of the site, on a server installed without development
+      // dependencies too: missing there, `npx cms` would fetch whatever npm has under that name.
+      '@otwdesign/cli': '^0.3.1',
       '@otwdesign/next': '^0.3.1',
       '@otwdesign/sdk': '^0.3.1',
       next: expect.stringMatching(/^\^16\./),
     })
-    expect(manifest.devDependencies['@otwdesign/cli']).toBe('^0.3.1')
+    expect(manifest.devDependencies['@otwdesign/cli']).toBeUndefined()
     expect(manifest.scripts.build).toBe('cms generate && next build')
     expect(manifest.scripts['build:deploy']).toBe(
       'cms generate && cms migrate --no-backup && next build',
@@ -97,12 +100,35 @@ describe('scaffold', () => {
     const target = join(parent, 'site')
     await scaffold({ target, version: '0.1.0', packageManager: 'npm' })
     const readme = await read(target, 'README.md')
-    expect(readme).toContain('npx cms update --check')
+    expect(readme).toContain('npx --no cms update --check')
     expect(readme).toContain('npm run build')
     const workflow = await read(target, '.github/workflows/cms-update.yml')
     expect(workflow).toContain("run: 'npm ci'")
-    expect(workflow).toContain('npx cms update $PACKAGES $PLUGINS_ONLY --commit')
+    expect(workflow).toContain('npx --no cms update $PACKAGES $PLUGINS_ONLY --commit')
   })
+
+  it.each(['pnpm', 'npm', 'yarn', 'bun'] as const)(
+    'never has %s fetch a package named cms: the command is the site’s own or nothing',
+    async (packageManager) => {
+      const target = join(parent, `own-${packageManager}`)
+      await scaffold({ target, version: '0.1.0', packageManager })
+      const written = [
+        await read(target, 'README.md'),
+        await read(target, '.github/workflows/cms-update.yml'),
+        await read(target, 'Dockerfile'),
+      ]
+        .join('\n')
+        // The README's own warning names the two spellings it warns of.
+        .replace('a bare `npx cms` or `bunx cms` downloads', '')
+      // npx and bunx download a package they don't find in the site, and the name `cms` on npm
+      // is someone else's. Each is told not to; pnpm and yarn only ever run what is installed.
+      expect(written).not.toMatch(/\bnpx (?!--no )/)
+      expect(written).not.toMatch(/\bbunx (?!--no-install )/)
+      expect(written).not.toMatch(/"npx", (?!"--no", )/)
+      expect(written).not.toMatch(/"bunx", (?!"--no-install", )/)
+      expect(written).toMatch(/\b(pnpm|yarn|npx --no|bunx --no-install) cms update --check/)
+    },
+  )
 
   it.each([
     [
@@ -110,7 +136,7 @@ describe('scaffold', () => {
       'RUN corepack enable && pnpm install --frozen-lockfile && pnpm build',
       '["pnpm", "cms", "migrate"]',
     ],
-    ['npm', 'RUN npm ci && npm run build', '["npx", "cms", "migrate"]'],
+    ['npm', 'RUN npm ci && npm run build', '["npx", "--no", "cms", "migrate"]'],
     [
       'yarn',
       'RUN corepack enable && yarn install --immutable && yarn build',
@@ -119,7 +145,7 @@ describe('scaffold', () => {
     [
       'bun',
       'RUN npm install --global bun && bun install --frozen-lockfile && bun run build',
-      '["bunx", "cms", "migrate"]',
+      '["bunx", "--no-install", "cms", "migrate"]',
     ],
   ] as const)(
     'writes a Dockerfile that builds with %s, into an image of the standalone server',
@@ -153,10 +179,10 @@ describe('scaffold', () => {
     const repo = resolve(import.meta.dirname, '../../..')
     const target = join(parent, 'linked')
     await scaffold({ target, version: '0.1.0', plugins: ['mail-file'], link: repo })
-    const { dependencies, devDependencies } = JSON.parse(await read(target, 'package.json'))
+    const { dependencies } = JSON.parse(await read(target, 'package.json'))
     expect(dependencies['@otwdesign/next']).toMatch(/^link:.*\/packages\/next$/)
     expect(dependencies['@otwdesign/plugin-mail-file']).toMatch(/^link:.*\/plugins\/mail-file$/)
-    expect(devDependencies['@otwdesign/cli']).toMatch(/^link:.*\/packages\/cli$/)
+    expect(dependencies['@otwdesign/cli']).toMatch(/^link:.*\/packages\/cli$/)
   })
 
   it('stops before writing anything when a plugin isn’t on npm', async () => {

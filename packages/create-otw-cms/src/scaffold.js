@@ -10,9 +10,12 @@ export const TEMPLATE = resolve(HERE, '../template')
 
 /** @typedef {'pnpm' | 'npm' | 'yarn' | 'bun'} PackageManager */
 
-/** The CMS's packages, released together with this scaffolder under one version. */
-const CORE = ['@otwdesign/next', '@otwdesign/sdk', '@otwdesign/admin-ui']
-const CORE_DEV = ['@otwdesign/cli']
+/**
+ * The CMS's packages, released together with this scaffolder under one version. The `cms` command
+ * (`@otwdesign/cli`) is among what a site runs on, not a development tool: a server installed
+ * without development dependencies starts, migrates and updates the site with it.
+ */
+const CORE = ['@otwdesign/next', '@otwdesign/sdk', '@otwdesign/admin-ui', '@otwdesign/cli']
 
 /** Versions of what a site needs besides the CMS, tested with this release. */
 const THIRD_PARTY = {
@@ -99,7 +102,12 @@ export function detectPackageManager(userAgent = process.env.npm_config_user_age
   return /** @type {PackageManager} */ (['pnpm', 'yarn', 'bun'].includes(name) ? name : 'npm')
 }
 
-/** Each package manager's commands. `exec` runs a package's command, such as `cms`. */
+/**
+ * Each package manager's commands. `exec` runs a command the site has installed, such as `cms`,
+ * and nothing else: npx and bunx download a package they don't find in the site, and the name
+ * `cms` on npm is someone else's. `--no` and `--no-install` have them stop there; pnpm and yarn
+ * only ever run what is installed.
+ */
 const COMMANDS = {
   pnpm: {
     run: 'pnpm',
@@ -108,7 +116,7 @@ const COMMANDS = {
   },
   npm: {
     run: 'npm run',
-    exec: 'npx',
+    exec: 'npx --no',
     ciInstall: 'npm ci',
   },
   yarn: {
@@ -118,13 +126,13 @@ const COMMANDS = {
   },
   bun: {
     run: 'bun run',
-    exec: 'bunx',
+    exec: 'bunx --no-install',
     ciInstall: 'npm install --global bun && bun install --frozen-lockfile',
   },
 }
 
 /**
- * A Dockerfile command in exec form, `["npx", "cms", "migrate"]`, so arguments given to
+ * A Dockerfile command in exec form, `["npx", "--no", "cms", "migrate"]`, so arguments given to
  * `docker run` are appended.
  *
  * @param {readonly string[]} words
@@ -218,10 +226,7 @@ function packageJson({ name, version, plugins, pluginVersions, link, target }) {
       ...Object.fromEntries([...CORE, ...plugins].map((pkg) => [pkg, spec(pkg)])),
       ...THIRD_PARTY,
     }),
-    devDependencies: sorted({
-      ...Object.fromEntries(CORE_DEV.map((pkg) => [pkg, spec(pkg)])),
-      ...THIRD_PARTY_DEV,
-    }),
+    devDependencies: sorted(THIRD_PARTY_DEV),
   }
 }
 

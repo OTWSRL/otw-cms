@@ -45,6 +45,11 @@ under Plugins in the admin.
 
 ## Updating
 
+The `cms` command is this site's own, from `@otwdesign/cli` in its dependencies. Run it from the
+site's folder, after installing, and as written here: a bare `npx cms` or `bunx cms` downloads
+the package named `cms` from npm when the site's isn't installed, and that package is someone
+else's.
+
 ```sh
 {{exec}} cms plugin add @acme/forum   # add a plugin; `cms plugin remove` takes one off
 {{exec}} cms update --check   # what's new, and which plugins support it

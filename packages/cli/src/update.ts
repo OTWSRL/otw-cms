@@ -542,9 +542,33 @@ async function rewriteJson<T>(file: string, change: (json: T) => void): Promise<
   await writeFile(file, `${JSON.stringify(json, null, indent)}\n`)
 }
 
+/** The package the `cms` command comes in. */
+const COMMAND_PACKAGE = '@otwdesign/cli'
+
+/**
+ * Moves the `cms` command from a site's development dependencies to what it runs on, when the
+ * update changes it; says whether it did. A site made before 1.25.1 lists it as a development
+ * dependency. A server installed without those has no `cms` of its own, and `npx cms` there
+ * downloads whatever npm has under that name, which is someone else's package.
+ */
+function commandComesOver(
+  manifest: PackageJson,
+  changes: readonly UpdatePlan['changes'][number][],
+): boolean {
+  const spec = manifest.devDependencies?.[COMMAND_PACKAGE]
+  const updated = changes.some((change) => change.name === COMMAND_PACKAGE && change.to !== '')
+  if (spec === undefined || !updated) return false
+  delete manifest.devDependencies![COMMAND_PACKAGE]
+  if (Object.keys(manifest.devDependencies!).length === 0) delete manifest.devDependencies
+  // Listed in both by hand: the one the site runs on stands.
+  manifest.dependencies = { [COMMAND_PACKAGE]: spec, ...manifest.dependencies }
+  return true
+}
+
 /**
  * Rewrites package.json in place, leaving everything else in it as it was. A plugin that is
- * added or removed is also added to or removed from cms.config.json's `plugins`.
+ * added or removed is also added to or removed from cms.config.json's `plugins`. An update of
+ * the CMS also moves the `cms` command to the site's dependencies (`commandComesOver()`).
  */
 export async function writeChanges(
   root: string,
@@ -568,8 +592,9 @@ export async function writeChanges(
         }
       }
     }
+    const moved = commandComesOver(manifest, changes)
     // npm keeps dependencies in order; one added by hand goes where npm would have put it.
-    if (added.length > 0 && manifest.dependencies) {
+    if ((added.length > 0 || moved) && manifest.dependencies) {
       manifest.dependencies = Object.fromEntries(
         Object.entries(manifest.dependencies).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
       )

@@ -436,10 +436,62 @@ describe('writeChanges', () => {
     expect(JSON.parse(written)).toEqual({
       name: 'site',
       scripts: { build: 'cms generate && next build' },
-      dependencies: { '@otwdesign/next': '^0.1.4', '@acme/lms': '1.1.0', next: '^16.4.0' },
-      devDependencies: { '@otwdesign/cli': '~0.1.4' },
+      // The `cms` command comes over to what the site runs on, its spec's style kept.
+      dependencies: {
+        '@acme/lms': '1.1.0',
+        '@otwdesign/cli': '~0.1.4',
+        '@otwdesign/next': '^0.1.4',
+        next: '^16.4.0',
+      },
     })
     expect(written).toMatch(/^ {4}"name"/m)
+  })
+
+  it('moves the cms command out of the development dependencies when the CMS is updated', async () => {
+    // A site made before 1.25.1 lists @otwdesign/cli as a development dependency. A server
+    // installed without those has no `cms` of its own, and `npx cms` there fetches the package
+    // of that name from npm, which is someone else's.
+    const manifest = (extra: object) =>
+      writeFile(
+        join(root, 'package.json'),
+        `${JSON.stringify({
+          name: 'site',
+          dependencies: { '@otwdesign/next': '^1.25.0', next: '^16.4.6' },
+          devDependencies: { '@otwdesign/cli': '^1.25.0', typescript: '~6.0.3' },
+          ...extra,
+        })}\n`,
+      )
+    const read = async () => JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
+
+    await manifest({})
+    await writeChanges(root, [
+      { name: '@otwdesign/next', from: '1.25.0', to: '1.25.1' },
+      { name: '@otwdesign/cli', from: '1.25.0', to: '1.25.1' },
+    ])
+    expect(await read()).toEqual({
+      name: 'site',
+      dependencies: { '@otwdesign/cli': '^1.25.1', '@otwdesign/next': '^1.25.1', next: '^16.4.6' },
+      devDependencies: { typescript: '~6.0.3' },
+    })
+
+    // An update that leaves the CMS alone leaves the command where it is.
+    await manifest({})
+    await writeChanges(root, [{ name: 'next', from: '16.4.6', to: '16.4.7' }])
+    expect((await read()).devDependencies).toEqual({
+      '@otwdesign/cli': '^1.25.0',
+      typescript: '~6.0.3',
+    })
+
+    // Listed in both places by hand: the one the site runs on is kept, the other goes.
+    await manifest({
+      dependencies: { '@otwdesign/cli': '1.25.0', '@otwdesign/next': '^1.25.0' },
+    })
+    await writeChanges(root, [{ name: '@otwdesign/cli', from: '1.25.0', to: '1.25.1' }])
+    expect(await read()).toEqual({
+      name: 'site',
+      dependencies: { '@otwdesign/cli': '1.25.1', '@otwdesign/next': '^1.25.0' },
+      devDependencies: { typescript: '~6.0.3' },
+    })
   })
 
   it.each([
