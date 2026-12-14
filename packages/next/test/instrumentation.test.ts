@@ -1,3 +1,4 @@
+import type * as Core from '@otwdesign/core'
 import { afterEach, expect, it, vi } from 'vitest'
 
 // Next.js compiles the site's instrumentation.ts for the Edge runtime too, where the CMS's
@@ -7,11 +8,20 @@ vi.mock('../src/runtime/tracing', () => {
   loaded.tracing = true
   return { registerTracing: vi.fn() }
 })
+// The rest of the core as it is; the one call is watched.
+const watched = vi.hoisted(() => ({ calls: 0 }))
+vi.mock('@otwdesign/core', async (original) => ({
+  ...(await original<typeof Core>()),
+  watchClientAddresses: () => {
+    watched.calls++
+  },
+}))
 
 afterEach(() => {
   vi.unstubAllEnvs()
   vi.resetModules()
   loaded.tracing = false
+  watched.calls = 0
 })
 
 it('loads nothing Node-only on the Edge runtime', async () => {
@@ -27,6 +37,18 @@ it('installs tracing on the Node.js runtime', async () => {
   await register()
   const { registerTracing } = await import('../src/runtime/tracing')
   expect(registerTracing).toHaveBeenCalledOnce()
+})
+
+it('notes each request’s connection from the server’s start, so the first is counted like the rest', async () => {
+  vi.stubEnv('NEXT_RUNTIME', 'nodejs')
+  const { register } = await import('../src/instrumentation')
+  expect(watched.calls).toBe(0)
+  await register()
+  expect(watched.calls).toBe(1)
+  // On the Edge runtime there is no server of Node's to watch.
+  vi.stubEnv('NEXT_RUNTIME', 'edge')
+  await register()
+  expect(watched.calls).toBe(1)
 })
 
 it('says what the proxy settings leave wrong when the server starts, before any request', async () => {

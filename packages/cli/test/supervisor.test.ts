@@ -198,6 +198,8 @@ describe('Supervisor', () => {
     expect(job!.summary).toContain(`Updated: ${FORUM} 1.0.0 → 1.1.0.`)
     expect(job!.summary).toContain('cms serve itself is still version 1.25.0')
     expect(job!.summary).toContain('start cms serve again')
+    // And it says its own version to the site, which is the one to tell an administrator.
+    expect(supervisor.overview().serveVersion).toBe('1.25.0')
 
     // The same version on both sides: nothing more to say.
     const same = harness()

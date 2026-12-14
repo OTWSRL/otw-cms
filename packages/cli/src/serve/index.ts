@@ -67,11 +67,59 @@ async function standaloneSite(root: string): Promise<void> {
 }
 
 /** The version of this program: the `cms serve` that is running, whatever it goes on to build. */
-const OWN_VERSION = (
+export const OWN_VERSION = (
   JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as {
     version: string
   }
 ).version
+
+/**
+ * What every release is started with beside the site's own environment: where `cms serve`
+ * listens for it, and that the proxy in front is `cms serve`'s own, which says who is asking
+ * in `X-Real-IP` whatever a proxy further out writes.
+ */
+export function releaseEnvironment({
+  controlUrl,
+  token,
+  dataDir,
+  uploadsDir,
+}: {
+  controlUrl: string
+  token: string
+  /** The embedded database's folder; `null` with Postgres. */
+  dataDir: string | null
+  uploadsDir: string
+}): Record<string, string> {
+  return {
+    CMS_SUPERVISOR_URL: controlUrl,
+    CMS_SUPERVISOR_TOKEN: token,
+    ...RELEASE_ADDRESS_ENV,
+    // Every release uses the site's database and uploads, wherever its own copy of the code is.
+    ...(dataDir === null ? {} : { CMS_DATA_DIR: dataDir }),
+    CMS_UPLOADS_DIR: uploadsDir,
+  }
+}
+
+/**
+ * The public proxy, told what the operator said of a proxy of their own in front of it
+ * (`CMS_TRUST_PROXY` and `CMS_ADDRESS_HEADER` in the environment of `cms serve`). What is wrong
+ * in those settings is said at once, before any request, and what requests show later through
+ * the same `output`.
+ */
+export function publicProxy(
+  env: Record<string, string | undefined>,
+  target: () => number | null,
+  output: (line: string) => void,
+) {
+  const { outerProxy, addressHeader, notices } = proxyOptionsFromEnv(env)
+  for (const notice of notices) output(notice)
+  return createProxy(target, { outerProxy, addressHeader, warn: output })
+}
+
+/** What the supervisor is told of where it runs: the database's kind, and its own version. */
+export function supervisorOptions(database: 'embedded' | 'postgres') {
+  return { database, ownVersion: OWN_VERSION }
+}
 
 /**
  * `cms serve`: runs the site from built releases behind a proxy on the public port, and applies
@@ -95,16 +143,12 @@ export async function serve(options: ServeOptions): Promise<void> {
   control.listen(0, '127.0.0.1')
   await once(control, 'listening')
   const controlUrl = `http://127.0.0.1:${(control.address() as AddressInfo).port}`
-  const releaseEnv = {
-    CMS_SUPERVISOR_URL: controlUrl,
-    CMS_SUPERVISOR_TOKEN: token,
-    // The proxy in front is ours: the visitor's origin comes from its X-Forwarded headers,
-    // and their address from the X-Real-IP it writes itself, whatever the outer proxy's is.
-    ...RELEASE_ADDRESS_ENV,
-    // Every release uses the site's database and uploads, wherever its own copy of the code is.
-    ...(database === 'embedded' ? { CMS_DATA_DIR: dataDir } : {}),
-    CMS_UPLOADS_DIR: resolve(root, env.CMS_UPLOADS_DIR || '.data/uploads'),
-  }
+  const releaseEnv = releaseEnvironment({
+    controlUrl,
+    token,
+    dataDir: database === 'embedded' ? dataDir : null,
+    uploadsDir: resolve(root, env.CMS_UPLOADS_DIR || '.data/uploads'),
+  })
 
   const supervisor = new Supervisor(
     await loadState(stateFile),
@@ -136,7 +180,7 @@ export async function serve(options: ServeOptions): Promise<void> {
       save: (state) => saveState(stateFile, state),
       now: () => new Date(),
     },
-    { database, ownVersion: OWN_VERSION },
+    supervisorOptions(database),
   )
 
   Object.assign(routes, {
@@ -160,11 +204,7 @@ export async function serve(options: ServeOptions): Promise<void> {
   })
 
   await supervisor.start(output)
-  // Said by the operator, for `cms serve` itself: a proxy of theirs is in front, and which
-  // header it writes. (A proxy on this machine is known by its connection.)
-  const { outerProxy, addressHeader, notices } = proxyOptionsFromEnv(env)
-  for (const notice of notices) output(notice)
-  const proxy = createProxy(() => supervisor.target(), { outerProxy, addressHeader, warn: output })
+  const proxy = publicProxy(env, () => supervisor.target(), output)
   proxy.listen(options.port, options.hostname)
   await once(proxy, 'listening')
   output(`cms: serving on http://${options.hostname}:${options.port} (${database} database)`)

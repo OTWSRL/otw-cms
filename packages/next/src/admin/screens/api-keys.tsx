@@ -117,7 +117,7 @@ export async function ApiKeysScreen({ kernel, user: me, searchParams }: ScreenCo
             <FormField
               label="Only from"
               htmlFor="key-addresses"
-              description="Addresses or ranges it may be used from, such as 203.0.113.7 or 203.0.113.0/24, one to a line. Empty: from anywhere."
+              description="Addresses or ranges it may be used from, such as 203.0.113.7 or 203.0.113.0/24, one to a line. Empty: from anywhere. Behind a reverse proxy this is the caller’s address as your proxy reports it, which the site knows only once CMS_ADDRESS_HEADER names the proxy’s header; a key for the server itself (127.0.0.1) can’t be told from the proxy there, and is refused."
             >
               <textarea id="key-addresses" name="addresses" rows={3} className="regular-text" />
             </FormField>

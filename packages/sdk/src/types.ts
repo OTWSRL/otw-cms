@@ -996,7 +996,9 @@ export interface ApiRoute {
    * site's frame can have a visitor's click led onto its button, and no header on the page
    * stops every way into such a frame; the door that acts does. Set it only for what is
    * meant to work inside a frame (a widget shown on other sites, a payment provider's
-   * challenge that posts back), and decide in the handler what such a click may do.
+   * challenge that posts back), and decide in the handler what such a click may do. It is
+   * about forms only: no browser marks a script's request (`fetch()`, `sendBeacon`) as sent
+   * from a framed page, so one reaches the handler either way, with this or without.
    */
   embeddable?: boolean
   handler: ApiHandler
@@ -1081,7 +1083,9 @@ export interface SiteAction {
    * site's frame can have a visitor's click led onto its button, and no header on the page
    * stops every way into such a frame; the door that acts does. Set it only for what is
    * meant to work inside a frame (a widget shown on other sites, a payment provider's
-   * challenge that posts back), and decide in the handler what such a click may do.
+   * challenge that posts back), and decide in the handler what such a click may do. It is
+   * about forms only: no browser marks a script's request (`fetch()`, `sendBeacon`) as sent
+   * from a framed page, so one reaches the handler either way, with this or without.
    */
   embeddable?: boolean
   handler: (input: SiteActionInput) => SiteActionResult | void | Promise<SiteActionResult | void>
