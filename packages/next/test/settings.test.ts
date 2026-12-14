@@ -1,11 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { resolve } from 'node:path'
-import {
-  activePluginsFromEnv,
-  framesNotice,
-  migrationModeFromEnv,
-  uploadsFromEnv,
-} from '../src/runtime/settings'
+import { activePluginsFromEnv, migrationModeFromEnv, uploadsFromEnv } from '../src/runtime/settings'
 
 describe('activePluginsFromEnv', () => {
   it('leaves activation to the database when unset or blank', () => {
@@ -51,30 +46,5 @@ describe('uploadsFromEnv', () => {
     for (const value of ['0', '-1', '64MB', '20000']) {
       expect(() => uploadsFromEnv({ CMS_MAX_UPLOAD_MB: value })).toThrow('CMS_MAX_UPLOAD_MB')
     }
-  })
-})
-
-describe('framesNotice', () => {
-  it('says nothing while CMS_FRAMES is what the site was built with', () => {
-    expect(framesNotice({}, 'own')).toBeNull()
-    expect(framesNotice({ CMS_FRAMES: 'any' }, 'any')).toBeNull()
-    // Only the one word frees a site's pages, at build and at start alike.
-    expect(framesNotice({ CMS_FRAMES: 'none' }, 'own')).toBeNull()
-  })
-
-  it('says the site is still open to frames when the variable was taken away after the build', () => {
-    expect(framesNotice({}, 'any')).toMatch(/they still can.*Build it again without CMS_FRAMES/)
-    expect(framesNotice({ CMS_FRAMES: 'own' }, 'any')).toMatch(/they still can/)
-  })
-
-  it('says the site is still closed when the variable was only set where it starts', () => {
-    expect(framesNotice({ CMS_FRAMES: 'any' }, 'own')).toMatch(
-      /still can’t.*Build it again with CMS_FRAMES=any/,
-    )
-  })
-
-  it('says nothing for a site withCms() didn’t build', () => {
-    expect(framesNotice({ CMS_FRAMES: 'any' }, undefined)).toBeNull()
-    expect(framesNotice({}, '')).toBeNull()
   })
 })

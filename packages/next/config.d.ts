@@ -14,12 +14,11 @@ export declare function withCms(
 ): NextConfig
 
 /**
- * Which pages may be put in a frame, and by whom: every page by the site itself only
- * (X-Frame-Options alone, and not the API or the uploads, which answer with headers of their
- * own), the account's by nobody, the admin by itself. `withCms()` puts the rule for every page
- * before the site's own headers and the account's and the admin's after them. `CMS_FRAMES=any`,
- * read when the site is built, leaves out the rule for every page, for a site meant to be shown
- * inside others; the account and the admin keep theirs.
+ * Who may put which of the site's answers in a frame: every answer by the site itself only
+ * (`X-Frame-Options: SAMEORIGIN`, and nothing else, so a policy set elsewhere stays), the
+ * account's pages by nobody, the admin by itself. `withCms()` adds them after the site's own
+ * headers, so `X-Frame-Options` is always the CMS's; a site frees a page for another site with
+ * a `Content-Security-Policy: frame-ancestors …` of its own, which browsers follow in its place.
  */
 export declare const FRAME_RULES: readonly {
   source: string

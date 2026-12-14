@@ -23,7 +23,7 @@ test('a page is framed by the site itself only, and keeps whatever policy it has
   const home = await headersOf(request, '/')
   expect(home.status).toBe(200)
   expect(home.frame).toBe('SAMEORIGIN')
-  // The rule for every page says who may frame it and nothing else: a policy the site or a
+  // The rule for every answer says who may frame it and nothing else: a policy the site or a
   // route sets for itself isn't replaced by one of ours.
   expect(home.policy).toBeUndefined()
 })
@@ -71,6 +71,26 @@ test('a route that sets a policy of its own keeps it', async ({ request }) => {
   const mark = await headersOf(request, '/api/p/core/sign-in/courier/image')
   expect(mark.status).toBe(200)
   expect(mark.policy).toBe(SANDBOX)
-  // An API route answers for itself: no frame rule of the pages' is laid over it.
-  expect(mark.frame).toBeUndefined()
+  // Who may frame it is said beside the route's own policy, not in its place.
+  expect(mark.frame).toBe('SAMEORIGIN')
+})
+
+test('no address is left without the rule: what isn’t a route is a page', async ({ request }) => {
+  // Only /api/p/… is the API and only a stored file is an upload. Every other address under
+  // those names, in any letter case, is the site's own not-found page, in the site's layout
+  // with its links: framed, it would be a way to every page those links reach.
+  for (const path of [
+    '/api/nothing-here',
+    '/api/p',
+    '/API/x',
+    '/Api/P/core/media',
+    '/uploads',
+    '/uploads/2026/12/none.png',
+    '/UPLOADS/x',
+    '/nothing-here',
+    '/robots.txt',
+  ]) {
+    const answer = await headersOf(request, path)
+    expect(answer.frame, `${path} (${answer.status})`).toMatch(/^(SAMEORIGIN|DENY)$/)
+  }
 })

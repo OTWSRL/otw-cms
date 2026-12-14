@@ -1,7 +1,7 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CORE_PACKAGES, FRAME_RULES, withCms } from '../config.js'
 
 describe('withCms', () => {
@@ -35,43 +35,55 @@ describe('withCms', () => {
     expect(config.poweredByHeader).toBe(false)
   })
 
-  it('keeps other sites from framing the account and the admin, whatever the site’s own headers', async () => {
+  it('lets only the site itself frame any answer, after whatever headers the site sets', async () => {
     await write({ plugins: [] })
-    const mine = { source: '/:path*', headers: [{ key: 'X-Frame-Options', value: 'DENY' }] }
-    const config = withCms(
-      { headers: async () => [mine] },
-      { config: join(dir, 'cms.config.json') },
-    )
+    const mine = [
+      { source: '/blog/:path*', headers: [{ key: 'X-Mine', value: '1' }] },
+      // An owner's own frame header for every page, in a letter case of their own: an obsolete
+      // value no browser follows, which alone would leave every page open.
+      {
+        source: '/:path*',
+        headers: [{ key: 'X-FRAME-Options', value: 'ALLOW-FROM https://a.example' }],
+      },
+      {
+        source: '/:path*',
+        headers: [{ key: 'Content-Security-Policy', value: "default-src 'self'" }],
+      },
+    ]
+    const config = withCms({ headers: async () => mine }, { config: join(dir, 'cms.config.json') })
     const rules = await config.headers!()
     const of = (rule: (typeof rules)[number]) =>
       Object.fromEntries(rule.headers.map((each) => [each.key, each.value]))
 
-    // Every page: by the site itself and by no other origin. A page of a sibling address would
-    // carry a signed-in visitor's cookies into a frame, where a click can be led. It says who
-    // may frame the page and nothing more: a Content-Security-Policy here would replace the one
-    // an upload, a plugin's route or the site's own configuration sets.
-    expect(of(rules[0]!)).toEqual({ 'X-Frame-Options': 'SAMEORIGIN' })
-    // Routes that answer for themselves are left to: the API and the uploads.
-    const every = new RegExp(`^${rules[0]!.source.replace('/(', '/(?:')}$`)
-    for (const path of ['/', '/blog/first', '/apiary', '/uploads', '/account']) {
-      expect(every.test(path), path).toBe(true)
-    }
-    for (const path of ['/api/p/core/media', '/uploads/2026/12/a.png']) {
-      expect(every.test(path), path).toBe(false)
-    }
-
-    // The site's own come after it, and win for the pages they name.
-    expect(rules[1]).toEqual(mine)
-
-    // The account and the admin come last: nothing a site sets for every page loosens them.
-    const last = rules.slice(2)
-    expect(last.map(of)).toEqual([
-      { 'Content-Security-Policy': "frame-ancestors 'none'", 'X-Frame-Options': 'DENY' },
-      { 'Content-Security-Policy': "frame-ancestors 'none'", 'X-Frame-Options': 'DENY' },
-      { 'Content-Security-Policy': "frame-ancestors 'self'", 'X-Frame-Options': 'SAMEORIGIN' },
-      { 'Content-Security-Policy': "frame-ancestors 'self'", 'X-Frame-Options': 'SAMEORIGIN' },
+    // The site's own come first, their names in lower case: Next.js takes two spellings of one
+    // name for two headers, and the order of the rules then decides nothing.
+    expect(rules.slice(0, 3).map(of)).toEqual([
+      { 'x-mine': '1' },
+      { 'x-frame-options': 'ALLOW-FROM https://a.example' },
+      { 'content-security-policy': "default-src 'self'" },
     ])
-    expect(last.slice(2).map((rule) => rule.source)).toEqual(['/admin', '/admin/:path*'])
+    expect(rules.slice(0, 3).map((rule) => rule.source)).toEqual(mine.map((rule) => rule.source))
+
+    // Then every answer, with no address left out: by the site itself and by no other origin.
+    // It says who may frame it and nothing more: a Content-Security-Policy here would replace
+    // the one an upload, a plugin's route or the site's own configuration sets.
+    expect(rules[3]).toEqual({
+      source: '/:path*',
+      headers: [{ key: 'x-frame-options', value: 'SAMEORIGIN' }],
+    })
+
+    // The account and the admin come last.
+    expect(rules.slice(4).map(of)).toEqual([
+      { 'content-security-policy': "frame-ancestors 'none'", 'x-frame-options': 'DENY' },
+      { 'content-security-policy': "frame-ancestors 'none'", 'x-frame-options': 'DENY' },
+      { 'content-security-policy': "frame-ancestors 'self'", 'x-frame-options': 'SAMEORIGIN' },
+      { 'content-security-policy': "frame-ancestors 'self'", 'x-frame-options': 'SAMEORIGIN' },
+    ])
+    expect(rules.slice(6).map((rule) => rule.source)).toEqual(['/admin', '/admin/:path*'])
+    // Every name the CMS sets is lower case too, so one name is one header.
+    for (const rule of rules) {
+      for (const { key } of rule.headers) expect(key).toBe(key.toLowerCase())
+    }
     // A site with no headers of its own gets the same.
     expect(await withCms({}, { config: join(dir, 'cms.config.json') }).headers!()).toEqual(
       FRAME_RULES,
@@ -104,31 +116,27 @@ describe('withCms', () => {
     expect(under!.source).toBe(`${one!.source}/:path*`)
   })
 
-  it('lets a site that is meant to be shown inside other sites say so, for its pages only', async () => {
+  it('no longer takes CMS_FRAMES for leave to frame the site, and says so once', async () => {
     await write({ plugins: [] })
-    const rules = await withCms(
-      {},
-      { config: join(dir, 'cms.config.json'), env: { CMS_FRAMES: 'any' } },
-    ).headers!()
-    // The rule for every page is gone. The account, by every spelling, and the admin are never
-    // anyone else's to frame.
-    expect(rules).toEqual(FRAME_RULES.slice(1))
-    expect(rules.map((rule) => rule.headers[0]!.value)).toEqual([
-      "frame-ancestors 'none'",
-      "frame-ancestors 'none'",
-      "frame-ancestors 'self'",
-      "frame-ancestors 'self'",
-    ])
-  })
-
-  it('says how the site was built, so a start can tell when the setting changed since', async () => {
-    await write({ plugins: [] })
-    const built = (env: Record<string, string>) =>
-      withCms({ env: { MINE: '1' } }, { config: join(dir, 'cms.config.json'), env }).env
-    expect(built({})).toEqual({ MINE: '1', CMS_FRAMES_AT_BUILD: 'own' })
-    expect(built({ CMS_FRAMES: 'any' })).toEqual({ MINE: '1', CMS_FRAMES_AT_BUILD: 'any' })
-    // Only the one word frees a site's pages.
-    expect(built({ CMS_FRAMES: 'ANY ' })).toEqual({ MINE: '1', CMS_FRAMES_AT_BUILD: 'own' })
+    const said = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      // Unset: nothing to say.
+      withCms({}, { config: join(dir, 'cms.config.json'), env: {} })
+      expect(said).not.toHaveBeenCalled()
+      for (const value of ['any', 'ANY', '1']) {
+        const rules = await withCms(
+          {},
+          { config: join(dir, 'cms.config.json'), env: { CMS_FRAMES: value } },
+        ).headers!()
+        // With one page free to be framed, its links lead to every other page in that frame:
+        // the rule for every answer stays, whatever the variable says.
+        expect(rules, value).toEqual(FRAME_RULES)
+      }
+      expect(said).toHaveBeenCalledTimes(1)
+      expect(String(said.mock.calls[0]![0])).toContain('CMS_FRAMES is no longer read')
+    } finally {
+      said.mockRestore()
+    }
   })
 
   it('explains a broken plugin list', async () => {
