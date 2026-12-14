@@ -53,6 +53,9 @@ importers:
       '@otwdesign/admin-ui':
         specifier: workspace:*
         version: link:../../packages/admin-ui
+      '@otwdesign/cli':
+        specifier: workspace:*
+        version: link:../../packages/cli
       '@otwdesign/next':
         specifier: workspace:*
         version: link:../../packages/next
@@ -84,9 +87,6 @@ importers:
       '@opentelemetry/api':
         specifier: ~1.9.0
         version: 1.9.1
-      '@otwdesign/cli':
-        specifier: workspace:*
-        version: link:../../packages/cli
       '@playwright/test':
         specifier: ^1.64.1
         version: 1.64.1

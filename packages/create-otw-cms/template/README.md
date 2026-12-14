@@ -26,7 +26,7 @@ under Plugins in the admin.
 
 ## Hosting
 
-- **Your own server:** `{{exec}} cms serve` (instead of `{{run}} build` and `{{run}} start`). It
+- **Your own server:** `{{cms}} serve` (instead of `{{run}} build` and `{{run}} start`). It
   builds the site into a release, serves it on `PORT` (3000), and lets administrators update from
   Dashboard › Updates: it builds the update beside the running site, migrates the database (after
   a backup), switches over, and keeps the previous release for rollback. Keep it running with
@@ -45,20 +45,20 @@ under Plugins in the admin.
 
 ## Updating
 
-The `cms` command is this site's own, from `@otwdesign/cli` in its dependencies. Run it from the
-site's folder, after installing, and as written here: a bare `npx cms` or `bunx cms` downloads
-the package named `cms` from npm when the site's isn't installed, and that package is someone
-else's.
+The `cms` command is this site's own: `@otwdesign/cli`, in its dependencies. It is started by
+its file, from the site's folder, after installing. Don't start it as `npx cms` or `bunx cms`:
+the package named `cms` on npm is someone else's, and both run that one wherever this site's
+own isn't installed.
 
 ```sh
-{{exec}} cms plugin add @acme/forum   # add a plugin; `cms plugin remove` takes one off
-{{exec}} cms update --check   # what's new, and which plugins support it
-{{exec}} cms update           # update core and plugins, install and regenerate
-{{exec}} cms migrate          # back up the database, then migrate (stop the site first)
+{{cms}} plugin add @acme/forum   # add a plugin; `cms plugin remove` takes one off
+{{cms}} update --check   # what's new, and which plugins support it
+{{cms}} update           # update core and plugins, install and regenerate
+{{cms}} migrate          # back up the database, then migrate (stop the site first)
 {{run}} build                # then restart
 ```
 
-`{{exec}} cms update forum` updates one plugin (`core` for the CMS itself), and `--plugins-only`
+`{{cms}} update forum` updates one plugin (`core` for the CMS itself), and `--plugins-only`
 leaves the CMS alone. Plugins from a private or paid registry update with the registry and token
 in your `.npmrc`, as npm installs them.
 
@@ -68,6 +68,6 @@ releases on its own.
 On hosts that build from git, set `CMS_GITHUB_REPO` and `CMS_GITHUB_TOKEN` (see `.env.example`):
 Dashboard › Updates then starts `.github/workflows/cms-update.yml`, which opens a pull request
 with the update; it also runs weekly. Give it an `NPM_TOKEN` secret for private plugins. Or, by
-hand, `{{exec}} cms update --commit` puts the update on a new branch: push
+hand, `{{cms}} update --commit` puts the update on a new branch: push
 it and open a pull request. Migrations run in the deploy step as above, or from the admin's
 "Database update required" notice.

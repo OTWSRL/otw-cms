@@ -547,7 +547,7 @@ const COMMAND_PACKAGE = '@otwdesign/cli'
 
 /**
  * Moves the `cms` command from a site's development dependencies to what it runs on, when the
- * update changes it; says whether it did. A site made before 1.25.1 lists it as a development
+ * update changes it; says whether it did. A site made before 1.26.0 lists it as a development
  * dependency. A server installed without those has no `cms` of its own, and `npx cms` there
  * downloads whatever npm has under that name, which is someone else's package.
  */
@@ -561,9 +561,13 @@ function commandComesOver(
   delete manifest.devDependencies![COMMAND_PACKAGE]
   if (Object.keys(manifest.devDependencies!).length === 0) delete manifest.devDependencies
   // Listed in both by hand: the one the site runs on stands.
-  manifest.dependencies = { [COMMAND_PACKAGE]: spec, ...manifest.dependencies }
+  manifest.dependencies = { ...manifest.dependencies }
+  manifest.dependencies[COMMAND_PACKAGE] ??= spec
   return true
 }
+
+const inOrder = (names: readonly string[]) =>
+  names.every((name, i) => i === 0 || names[i - 1]! < name)
 
 /**
  * Rewrites package.json in place, leaving everything else in it as it was. A plugin that is
@@ -573,10 +577,13 @@ function commandComesOver(
 export async function writeChanges(
   root: string,
   changes: readonly UpdatePlan['changes'][number][],
-): Promise<void> {
+): Promise<{ commandMoved: boolean }> {
   const added = changes.filter((change) => change.from === '' && change.to !== '')
   const removed = changes.filter((change) => change.to === '')
+  let commandMoved = false
   await rewriteJson<PackageJson>(join(root, 'package.json'), (manifest) => {
+    // An owner's own order is theirs: only a list that was in order is put back in order.
+    const wasInOrder = inOrder(Object.keys(manifest.dependencies ?? {}))
     for (const { name, from, to } of changes) {
       if (to === '') {
         for (const deps of [manifest.dependencies, manifest.devDependencies]) delete deps?.[name]
@@ -592,21 +599,22 @@ export async function writeChanges(
         }
       }
     }
-    const moved = commandComesOver(manifest, changes)
+    commandMoved = commandComesOver(manifest, changes)
     // npm keeps dependencies in order; one added by hand goes where npm would have put it.
-    if ((added.length > 0 || moved) && manifest.dependencies) {
+    if ((added.length > 0 || (commandMoved && wasInOrder)) && manifest.dependencies) {
       manifest.dependencies = Object.fromEntries(
         Object.entries(manifest.dependencies).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
       )
     }
   })
-  if (added.length === 0 && removed.length === 0) return
+  if (added.length === 0 && removed.length === 0) return { commandMoved }
   await rewriteJson<{ plugins?: string[] }>(join(root, 'cms.config.json'), (config) => {
     const gone = new Set(removed.map((change) => change.name))
     const plugins = (config.plugins ?? []).filter((name) => !gone.has(name))
     for (const { name } of added) if (!plugins.includes(name)) plugins.push(name)
     config.plugins = plugins
   })
+  return { commandMoved }
 }
 
 export type PackageManager = 'pnpm' | 'npm' | 'yarn' | 'bun'

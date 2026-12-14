@@ -170,7 +170,12 @@ async function runUpdate(root: string, names: readonly string[]): Promise<void> 
       throw new Error('Commit or stash your changes first, so the update is a commit of its own')
   }
 
-  await writeChanges(root, plan.changes)
+  const { commandMoved } = await writeChanges(root, plan.changes)
+  if (commandMoved) {
+    console.log(
+      'cms: moved @otwdesign/cli from devDependencies to dependencies in package.json: a server installed without development dependencies needs it to start, migrate and update the site.',
+    )
+  }
   const manager = await detectPackageManager(root)
   console.log(`cms: installing with ${manager}`)
   await install(root, manager)

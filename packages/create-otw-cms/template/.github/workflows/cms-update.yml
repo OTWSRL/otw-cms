@@ -59,12 +59,12 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if [ -n "$ADD_PLUGIN" ]; then
-            {{exec}} cms plugin add "$ADD_PLUGIN" --commit
+            {{cms}} plugin add "$ADD_PLUGIN" --commit
           elif [ -n "$REMOVE_PLUGIN" ]; then
-            {{exec}} cms plugin remove "$REMOVE_PLUGIN" --commit
+            {{cms}} plugin remove "$REMOVE_PLUGIN" --commit
           else
             # Word splitting on purpose: PACKAGES is a space-separated list.
-            {{exec}} cms update $PACKAGES $PLUGINS_ONLY --commit
+            {{cms}} update $PACKAGES $PLUGINS_ONLY --commit
           fi
       - name: Open a pull request
         env:

@@ -447,10 +447,12 @@ describe('writeChanges', () => {
     expect(written).toMatch(/^ {4}"name"/m)
   })
 
-  it('moves the cms command out of the development dependencies when the CMS is updated', async () => {
-    // A site made before 1.25.1 lists @otwdesign/cli as a development dependency. A server
+  it('moves the cms command out of the development dependencies when this cms updates the CMS', async () => {
+    // A site made before 1.26.0 lists @otwdesign/cli as a development dependency. A server
     // installed without those has no `cms` of its own, and `npx cms` there fetches the package
-    // of that name from npm, which is someone else's.
+    // of that name from npm, which is someone else's. This is the update a site's cms runs once
+    // it is this version: the update that brings this version in is run by the older one, which
+    // moves nothing.
     const manifest = (extra: object) =>
       writeFile(
         join(root, 'package.json'),
@@ -474,13 +476,27 @@ describe('writeChanges', () => {
       devDependencies: { typescript: '~6.0.3' },
     })
 
-    // An update that leaves the CMS alone leaves the command where it is.
+    // An update that leaves the CMS alone leaves the command where it is, and says so.
     await manifest({})
-    await writeChanges(root, [{ name: 'next', from: '16.4.6', to: '16.4.7' }])
+    expect(await writeChanges(root, [{ name: 'next', from: '16.4.6', to: '16.4.7' }])).toEqual({
+      commandMoved: false,
+    })
     expect((await read()).devDependencies).toEqual({
       '@otwdesign/cli': '^1.25.0',
       typescript: '~6.0.3',
     })
+
+    // An owner's own order of dependencies is left as it is: the command goes at the end.
+    await manifest({ dependencies: { zod: '^4.0.0', '@otwdesign/next': '^1.25.0' } })
+    const said = await writeChanges(root, [
+      { name: '@otwdesign/cli', from: '1.25.0', to: '1.25.1' },
+    ])
+    expect(said).toEqual({ commandMoved: true })
+    expect(Object.keys((await read()).dependencies)).toEqual([
+      'zod',
+      '@otwdesign/next',
+      '@otwdesign/cli',
+    ])
 
     // Listed in both places by hand: the one the site runs on is kept, the other goes.
     await manifest({

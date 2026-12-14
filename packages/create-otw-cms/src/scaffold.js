@@ -103,37 +103,38 @@ export function detectPackageManager(userAgent = process.env.npm_config_user_age
 }
 
 /**
- * Each package manager's commands. `exec` runs a command the site has installed, such as `cms`,
- * and nothing else: npx and bunx download a package they don't find in the site, and the name
- * `cms` on npm is someone else's. `--no` and `--no-install` have them stop there; pnpm and yarn
- * only ever run what is installed.
+ * The `cms` command, as everything the scaffolder writes starts it: the file itself, in the
+ * site's own `node_modules`. Never by its name. The name `cms` on npm is someone else's
+ * package, and whatever looks a command up by name finds that one where the site's own isn't:
+ * npx and bunx download it, or run it from their cache, and every runner falls back to a `cms`
+ * installed for the whole machine or standing on the path. A path has one meaning: this
+ * site's command, or "no such file".
  */
+export const CMS = 'node node_modules/@otwdesign/cli/bin/cms.js'
+
+/** Each package manager's commands. */
 const COMMANDS = {
   pnpm: {
     run: 'pnpm',
-    exec: 'pnpm',
     ciInstall: 'corepack enable && pnpm install --frozen-lockfile',
   },
   npm: {
     run: 'npm run',
-    exec: 'npx --no',
     ciInstall: 'npm ci',
   },
   yarn: {
     run: 'yarn',
-    exec: 'yarn',
     ciInstall: 'corepack enable && yarn install --immutable',
   },
   bun: {
     run: 'bun run',
-    exec: 'bunx --no-install',
     ciInstall: 'npm install --global bun && bun install --frozen-lockfile',
   },
 }
 
 /**
- * A Dockerfile command in exec form, `["npx", "--no", "cms", "migrate"]`, so arguments given to
- * `docker run` are appended.
+ * A Dockerfile command in exec form, `["node", "node_modules/…/cms.js", "migrate"]`, so
+ * arguments given to `docker run` are appended.
  *
  * @param {readonly string[]} words
  */
@@ -215,12 +216,12 @@ function packageJson({ name, version, plugins, pluginVersions, link, target }) {
     private: true,
     type: 'module',
     scripts: {
-      dev: 'cms generate && next dev',
-      build: 'cms generate && next build',
+      dev: `${CMS} generate && next dev`,
+      build: `${CMS} generate && next build`,
       // For several instances or serverless: migrate before the new version takes traffic.
-      'build:deploy': 'cms generate && cms migrate --no-backup && next build',
+      'build:deploy': `${CMS} generate && ${CMS} migrate --no-backup && next build`,
       start: 'next start',
-      typecheck: 'cms generate && next typegen && tsc --noEmit',
+      typecheck: `${CMS} generate && next typegen && tsc --noEmit`,
     },
     dependencies: sorted({
       ...Object.fromEntries([...CORE, ...plugins].map((pkg) => [pkg, spec(pkg)])),
@@ -277,12 +278,9 @@ export async function scaffold({
       (await readFile(path, 'utf8'))
         .replaceAll('{{name}}', name)
         .replaceAll('{{run}}', commands.run)
-        .replaceAll('{{exec}}', commands.exec)
+        .replaceAll('{{cms}}', CMS)
         .replaceAll('{{ci_install}}', commands.ciInstall)
-        .replaceAll(
-          '{{docker_migrate}}',
-          execForm([...commands.exec.split(' '), 'cms', 'migrate']),
-        ),
+        .replaceAll('{{docker_migrate}}', execForm([...CMS.split(' '), 'migrate'])),
     )
   }
   const linked = link ? await workspacePackages(resolve(link)) : undefined

@@ -14,6 +14,7 @@
   "dependencies": {
     "@electric-sql/pglite": "^0.5.13",
     "@otwdesign/admin-ui": "workspace:*",
+    "@otwdesign/cli": "workspace:*",
     "@otwdesign/next": "workspace:*",
     "@otwdesign/plugin-mail-file": "workspace:*",
     "@otwdesign/sdk": "workspace:*",
@@ -26,7 +27,6 @@
   },
   "devDependencies": {
     "@opentelemetry/api": "~1.9.0",
-    "@otwdesign/cli": "workspace:*",
     "@playwright/test": "^1.64.1",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.2.0"
