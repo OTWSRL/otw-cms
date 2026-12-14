@@ -11,6 +11,7 @@ import { currentSite, type Site } from '../site-registry'
 import { bootSite } from './boot'
 import { openDatabase, type DatabaseHandle } from './database'
 import { createJobRunner, type JobRunner } from './job-runner'
+import { framesNotice } from './settings'
 
 // The connection lives on globalThis: PGlite allows one instance per data directory, and dev
 // reloads must not open a second one. The change counter is shared the same way, so a change
@@ -23,6 +24,18 @@ const globalForCms = globalThis as typeof globalThis & {
   __cmsCache?: MemoryCache
   /** The kernel booted last, for plugins' proxies, which never boot one (see ../proxy.ts). */
   __cmsKernel?: Kernel
+  __cmsFramesSaid?: boolean
+}
+
+/**
+ * Says, once for the process, when `CMS_FRAMES` has changed since the site was built: the build
+ * holds the rules, so the running site follows the build's whatever the variable says now.
+ */
+function sayFramesOnce(): void {
+  if (globalForCms.__cmsFramesSaid) return
+  globalForCms.__cmsFramesSaid = true
+  const notice = framesNotice(process.env, process.env.CMS_FRAMES_AT_BUILD)
+  if (notice) console.warn(`[cms] ${notice}`)
 }
 
 /** After a server starts, how long until it first looks for jobs that came due while it was down. */
@@ -75,6 +88,7 @@ const holders = new WeakMap<Site, KernelHolder>()
 function holderFor(site: Site): KernelHolder {
   let holder = holders.get(site)
   if (!holder) {
+    sayFramesOnce()
     const created = createKernelHolder({
       boot: () =>
         bootSite(

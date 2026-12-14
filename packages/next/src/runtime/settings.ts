@@ -51,3 +51,19 @@ export function uploadsFromEnv(env: Env): { dir: string; maxBytes: number } {
     maxBytes: Math.round(megabytes * 1024 * 1024),
   }
 }
+
+/**
+ * What to tell an operator whose `CMS_FRAMES` isn't what the site was built with, or `null`.
+ * Who may show the site's pages in a frame is part of the build: Next.js reads next.config's
+ * headers then. So a site built to be shown inside others stays so when the variable is taken
+ * away, until it's built again, and one built closed isn't opened by setting it at start.
+ * `builtAs` is what `withCms()` recorded; nothing is said for a site it didn't build.
+ */
+export function framesNotice(env: Env, builtAs: string | undefined): string | null {
+  if (builtAs !== 'any' && builtAs !== 'own') return null
+  const asked = env.CMS_FRAMES === 'any' ? 'any' : 'own'
+  if (asked === builtAs) return null
+  return builtAs === 'any'
+    ? 'This site was built with CMS_FRAMES=any, so other sites can show its pages in a frame, and they still can: the setting is read when the site is built. Build it again without CMS_FRAMES to keep them from it.'
+    : 'CMS_FRAMES=any is set, but the site was built without it, so other sites still can’t show its pages in a frame: the setting is read when the site is built. Build it again with CMS_FRAMES=any.'
+}
