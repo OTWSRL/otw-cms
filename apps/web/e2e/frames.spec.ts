@@ -96,6 +96,43 @@ test('no address is left without the rule: what isn’t a route is a page', asyn
   }
 })
 
+test('a site’s own headers never loosen the rule, whatever their letter case, and its DENY stands', async ({
+  request,
+}) => {
+  // next.config.ts gives these addresses headers of the site's own. Which rule wins is the
+  // framework's doing, so this reads what the built site sends.
+  const all = async (path: string) => {
+    const response = await request.get(path, { maxRedirects: 0 })
+    return response.headersArray().map(({ name, value }) => [name.toLowerCase(), value])
+  }
+  const of = (headers: string[][], name: string) =>
+    headers.filter(([key]) => key === name).map(([, value]) => value)
+
+  // ALLOWALL in another letter case: one X-Frame-Options arrives, and it is the CMS's. The
+  // site's policy for its own page is kept as written.
+  const open = await all('/own-headers/open/page')
+  expect(of(open, 'x-frame-options')).toEqual(['SAMEORIGIN'])
+  expect(of(open, 'content-security-policy')).toEqual(["default-src 'self' 'unsafe-inline'"])
+
+  // DENY is stricter than the CMS's, and stays.
+  expect(of(await all('/own-headers/closed/page'), 'x-frame-options')).toEqual(['DENY'])
+
+  // A header whose name holds a part of the address still works (lower-casing the name whole
+  // broke the parameter, and every page it matched answered 500).
+  const shelf = await request.get('/own-headers/shelf/poetry', { maxRedirects: 0 })
+  expect(shelf.status()).toBe(404)
+  expect(shelf.headers()['x-shelf-poetry']).toBe('poetry')
+  expect(shelf.headers()['x-frame-options']).toBe('SAMEORIGIN')
+
+  // The site's attempt on the account and the admin changes nothing there.
+  const account = await all('/account')
+  expect(of(account, 'x-frame-options')).toEqual(['DENY'])
+  expect(of(account, 'content-security-policy')).toEqual(["frame-ancestors 'none'"])
+  const admin = await all('/admin/login')
+  expect(of(admin, 'x-frame-options')).toEqual(['SAMEORIGIN'])
+  expect(of(admin, 'content-security-policy')).toEqual(["frame-ancestors 'self'"])
+})
+
 // The headers above are the outer layer. What acts refuses a framed click itself: the browser
 // marks a form posted inside a frame (Sec-Fetch-Dest), and no page's script can change that.
 // So these post real forms inside a real frame. The frame is the site's own, which the headers
