@@ -215,14 +215,14 @@ export interface KernelOptions {
    */
   trustProxy?: boolean
   /**
-   * Whether a visitor's address is what a proxy's headers say (`X-Real-IP`, `X-Forwarded-For`):
-   * behind a proxy the site trusts, or on a platform that is one. Defaults to `trustProxy`.
+   * Whether a visitor's address is what a proxy says in `addressHeader`: behind a proxy the
+   * site trusts, or on a platform that is one. Defaults to `trustProxy`.
    */
   addressFromProxy?: boolean
   /**
    * The one header the proxy in front writes the visitor's address in (`x-real-ip`,
-   * `x-forwarded-for`, `cf-connecting-ip`): only it is believed. Without it, `X-Forwarded-For`
-   * and `X-Real-IP` are believed where they agree or only one is sent.
+   * `x-forwarded-for`, `cf-connecting-ip`): only it is believed. Without it no header is, and
+   * every visitor behind the proxy is counted as the proxy; the site says so at start.
    */
   addressHeader?: string
   logger?: Logger
@@ -665,14 +665,15 @@ async function boot(
     })
   }
   if (addressFromProxy && !addressHeader) {
-    // Said at every start, because nothing else can tell: a proxy that writes one of the two
-    // headers and a visitor who writes the other look the same from here.
-    logger.warn(
-      'The site believes its proxy for each visitor’s address, and no header is named: X-Forwarded-For and X-Real-IP are believed where they agree or only one is sent. If your proxy writes neither, a visitor can choose the address their limits are counted by. Name the one header your proxy writes with CMS_ADDRESS_HEADER (see Hosting › Reverse proxy).',
+    // Said at every start, because nothing else can put it right: which header a proxy wrote
+    // the visitor's address in can't be told from here, so none is believed (`addressSaid()`).
+    logger.error(
+      'The site is behind a proxy it trusts (CMS_TRUST_PROXY), and CMS_ADDRESS_HEADER names no header: every visitor is counted as the proxy, and all of them share each limit. Name the one header your proxy writes the visitor’s address in, such as CMS_ADDRESS_HEADER=x-real-ip (see Hosting › Reverse proxy).',
     )
   }
   let limitsDeclared = false
   let saidUnknown = 0
+  let saidUnnamed = false
   let saidNoAddress = 0
   const limited: LimitCheck = async (request, what, limit, how) => {
     const address = clientAddress(request.headers, addressFromProxy, addressHeader)
@@ -680,14 +681,22 @@ async function boot(
       await rateLimits.giveBack(what, clientKey(address), limit)
       return null
     }
+    if (addressFromProxy && !addressHeader && !saidUnnamed) {
+      saidUnnamed = true
+      // Once more where it bites: the first limit that is asked counts everyone together.
+      logger.error(
+        'A rate limit is counting every visitor as the proxy, so one visitor can use up everyone’s: CMS_ADDRESS_HEADER names no header. Name the one your proxy writes the visitor’s address in (see Hosting › Reverse proxy).',
+        { route: what },
+      )
+    }
     if (address === null && Date.now() - saidUnknown > 60_000) {
       saidUnknown = Date.now()
       // Without an address every visitor is counted as one: the limit still holds against a
       // flood, and one visitor can use up everyone's. Loud, so it's put right.
       logger.error(
         addressFromProxy
-          ? 'A rate limit could not tell where a request came from: the proxy’s X-Forwarded-For and X-Real-IP named different visitors, so neither was believed, and such requests share one count. Name the one header your proxy writes with CMS_ADDRESS_HEADER (see Hosting › Reverse proxy).'
-          : 'A rate limit could not tell where a request came from, so all visitors share one count. Behind a proxy or on a hosting platform, set CMS_TRUST_PROXY=1 (see Hosting › Reverse proxy).',
+          ? 'A rate limit could not tell where a request came from: the header CMS_ADDRESS_HEADER names held no address, and the connection’s own isn’t known here. Such requests share one count (see Hosting › Reverse proxy).'
+          : 'A rate limit could not tell where a request came from, so all visitors share one count. Behind a proxy or on a hosting platform, set CMS_TRUST_PROXY=1 and name the header it writes with CMS_ADDRESS_HEADER (see Hosting › Reverse proxy).',
         { route: what },
       )
     }

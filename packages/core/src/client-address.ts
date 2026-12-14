@@ -6,13 +6,12 @@ import { addressSaid, cleanAddress } from './tracing'
 /*
  * Who a request comes from, for what limits how often one visitor may do something.
  *
- * Behind a proxy the site trusts, that is what the proxy says: the header the operator named
- * (`CMS_ADDRESS_HEADER`), or else `X-Forwarded-For`'s last address or `X-Real-IP` where they
- * agree or only one is sent (`addressSaid()` in tracing says why not more, and why an
- * `X-Forwarded-For` that only repeats the connection counts as not sent). Otherwise it is
- * the connection's own address and never a header's: a visitor can write
- * any header, and a limit keyed on what the visitor chooses limits nobody. The rule is the one
- * tracing gives a request's `ip` by.
+ * Behind a proxy the site trusts, that is what the proxy says in the one header the operator
+ * named (`CMS_ADDRESS_HEADER`); `addressSaid()` in tracing says why no header is believed
+ * without a name. Otherwise, and where the named header holds no address, it is the
+ * connection's own address and never a header's: a visitor can write any header, and a limit
+ * keyed on what the visitor chooses limits nobody. The rule is the one tracing gives a
+ * request's `ip` by.
  */
 
 // The address of the connection each request arrived on. Node's http server says when a
@@ -49,22 +48,20 @@ export function fromConnection<T>(address: string, fn: () => T): T {
 }
 
 /**
- * The address a request comes from, or `null` when nothing says, or when a proxy's headers
- * name two different visitors: with `proxied`, what the proxy's headers say (`header` being
- * the one the operator named, if any), and the connection's own otherwise or when they say
- * nothing.
+ * The address a request comes from, or `null` when nothing says: with `proxied`, what the
+ * proxy says in `header`, the one the operator named; the connection's own otherwise, and when
+ * no header is named or the named one holds no address.
  */
 export function clientAddress(
   headers: Headers,
   proxied: boolean,
   header: string | null = null,
 ): string | null {
-  const own = cleanAddress(connection.getStore())
   if (proxied) {
-    const said = addressSaid((name) => headers.get(name) ?? undefined, header, own)
+    const said = addressSaid((name) => headers.get(name) ?? undefined, header)
     if (said !== undefined) return said
   }
-  return own
+  return cleanAddress(connection.getStore())
 }
 
 /**

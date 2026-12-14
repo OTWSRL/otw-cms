@@ -2776,9 +2776,10 @@ export interface RequestSummary {
   heapUsed: number
   /**
    * The visitor's address. The connection's own, unless the site says a proxy it trusts is in
-   * front (`CMS_TRUST_PROXY`) or runs on a platform that is one: then what the proxy's
-   * `X-Real-IP` says, or the last address in `X-Forwarded-For`. An address a visitor could have
-   * written into a header is never taken. `null` when it can't be told.
+   * front (`CMS_TRUST_PROXY`) and names the header that proxy writes the address in
+   * (`CMS_ADDRESS_HEADER`), or runs on a platform that is one: then what that header says, for
+   * `X-Forwarded-For` its last address. No other header is read, so behind a proxy whose
+   * header isn't named this is the proxy's own address. `null` when it can't be told.
    */
   ip: string | null
   /**

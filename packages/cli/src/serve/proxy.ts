@@ -39,14 +39,13 @@ const isLoopback = (address: string) =>
  * `X-Real-IP`), so a visitor's own are never passed on: anyone can write a header, and a
  * fresh address in each request would be a fresh visitor each time.
  *
- * An outer proxy's word is taken: a connection from this machine (nginx or Caddy beside the
+ * An outer proxy's word is taken from a connection from this machine (nginx or Caddy beside the
  * site, a tunnel), or from anywhere once the operator has said a proxy of theirs is in front
- * (`outerProxy`: `CMS_TRUST_PROXY` in the environment of `cms serve`). Which of its headers
- * is its own word is `named` (`CMS_ADDRESS_HEADER`) when the operator said; otherwise
- * `X-Forwarded-For` and `X-Real-IP` are believed where they agree or only one is sent, and
- * neither where they name different visitors (`addressSaid()` in the core says why). One
- * address goes on to the release, in both headers: what the outer proxy saw, or this
- * connection's own.
+ * (`outerProxy`: `CMS_TRUST_PROXY` in the environment of `cms serve`), and only in the one
+ * header the operator named (`named`: `CMS_ADDRESS_HEADER`). With no header named none is
+ * believed, since nothing can tell which of its headers a proxy wrote (`addressSaid()` in the
+ * core says why): the outer proxy's own address goes on, for every visitor behind it. One
+ * address goes on to the release, in both headers.
  */
 export function forwardedHeaders(
   incoming: IncomingHttpHeaders,
@@ -68,8 +67,8 @@ export function forwardedHeaders(
   }
   const one = (value: string | string[] | undefined) =>
     (Array.isArray(value) ? value.join(', ') : value)?.trim() || undefined
-  // What the outer proxy says of the visitor, or the connection itself. Where its headers
-  // disagree it is the connection too: those requests are then counted together.
+  // What the outer proxy says of the visitor in the header the operator named, or the
+  // connection itself: with no name, every visitor behind that proxy is counted as the proxy.
   const address = (proxied ? addressSaid((name) => one(incoming[name]), named) : undefined) ?? peer
   headers['x-forwarded-for'] = address
   headers['x-real-ip'] = address
@@ -80,13 +79,15 @@ export function forwardedHeaders(
 }
 
 /**
- * Whether an outer proxy's two address headers named different visitors, so that neither
- * was believed: worth saying once, since only the operator can say which is the proxy's.
+ * Whether a request carries a proxy's word for the visitor's address while the operator has
+ * named no header: none is believed then, so it's worth saying once, since only the operator
+ * can say which header is the proxy's.
  */
-export function addressDisagreed(incoming: IncomingHttpHeaders, named: string | null): boolean {
-  const one = (value: string | string[] | undefined) =>
-    (Array.isArray(value) ? value.join(', ') : value)?.trim() || undefined
-  return addressSaid((name) => one(incoming[name]), named) === null
+export function addressUnnamed(incoming: IncomingHttpHeaders, named: string | null): boolean {
+  return (
+    named === null &&
+    (incoming['x-real-ip'] !== undefined || incoming['x-forwarded-for'] !== undefined)
+  )
 }
 
 /** What `createProxy()` is told about where it stands. */
@@ -98,7 +99,7 @@ export interface ProxyOptions {
   outerProxy?: boolean
   /**
    * The one header the operator's proxy writes the visitor's address in, lower case
-   * (`CMS_ADDRESS_HEADER`). Without it, see `forwardedHeaders()`.
+   * (`CMS_ADDRESS_HEADER`). Without it none is believed: see `forwardedHeaders()`.
    */
   addressHeader?: string | null
   /** Told once, when a connection that isn't believed carried a proxy's headers. */
@@ -114,7 +115,7 @@ export function createProxy(target: () => number | null, options: ProxyOptions =
   const outerProxy = options.outerProxy === true
   const named = options.addressHeader ?? null
   let warned = false
-  let disagreed = false
+  let unnamed = false
   return createServer((incoming, outgoing) => {
     const peer = incoming.socket.remoteAddress ?? ''
     // A proxy on another machine that nobody told us of looks like one visitor sending
@@ -130,14 +131,10 @@ export function createProxy(target: () => number | null, options: ProxyOptions =
         `cms: a request from ${peer} carried X-Real-IP, which is not believed from there. If that address is a proxy of yours, set CMS_TRUST_PROXY=1 for cms serve; otherwise nothing needs doing.`,
       )
     }
-    if (
-      !disagreed &&
-      (outerProxy || isLoopback(peer)) &&
-      addressDisagreed(incoming.headers, named)
-    ) {
-      disagreed = true
+    if (!unnamed && (outerProxy || isLoopback(peer)) && addressUnnamed(incoming.headers, named)) {
+      unnamed = true
       options.warn?.(
-        'cms: the proxy in front sent an X-Forwarded-For and an X-Real-IP that name different visitors, so neither was believed and such requests are counted together. One of the two is the visitor’s own: name the header your proxy writes with CMS_ADDRESS_HEADER (x-real-ip or x-forwarded-for).',
+        'cms: the proxy in front sent a visitor’s address in X-Forwarded-For or X-Real-IP, and CMS_ADDRESS_HEADER names neither, so neither is believed: its visitors are counted as one, and share each limit. Name the header your proxy writes, such as CMS_ADDRESS_HEADER=x-real-ip.',
       )
     }
     const port = target()

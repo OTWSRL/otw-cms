@@ -211,7 +211,11 @@ describe('an API key', () => {
   })
 
   it('works only from the addresses it names, when it names any', async () => {
-    const { kernel, admin, make } = await site({ plugins: [shop], addressFromProxy: true })
+    const { kernel, admin, make } = await site({
+      plugins: [shop],
+      addressFromProxy: true,
+      addressHeader: 'x-real-ip',
+    })
     const { key } = await make(admin.user, ['shop.orders:read'], {
       allowedAddresses: ['203.0.113.0/24', '2001:db8::1'],
     })
@@ -276,7 +280,11 @@ describe('making a key', () => {
 
 describe('limits on keys', () => {
   it('slows an address that sends wrong keys, and locks nobody out who has a right one', async () => {
-    const { kernel, make } = await site({ plugins: [shop], addressFromProxy: true })
+    const { kernel, make } = await site({
+      plugins: [shop],
+      addressFromProxy: true,
+      addressHeader: 'x-real-ip',
+    })
     const { key } = await make()
     const wrong = `otw_${'b'.repeat(43)}`
     const from = (address: string, sent: string) =>
@@ -291,7 +299,11 @@ describe('limits on keys', () => {
   })
 
   it('counts each key by itself, wherever it is used from', async () => {
-    const { kernel, admin, make } = await site({ plugins: [shop], addressFromProxy: true })
+    const { kernel, admin, make } = await site({
+      plugins: [shop],
+      addressFromProxy: true,
+      addressHeader: 'x-real-ip',
+    })
     const busy = await make()
     const other = await make(admin.user)
     let last = 200

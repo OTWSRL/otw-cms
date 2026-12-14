@@ -38,6 +38,8 @@ async function site(addressFromProxy = false) {
     plugins: [shop],
     settings: { 'api.origins': `${FRONT}\n${OTHER}` },
     addressFromProxy,
+    // The header the proxy in these tests writes.
+    addressHeader: 'x-real-ip',
   })
   const customer = await signIn(kernel, 'customer')
   return { kernel, customer }

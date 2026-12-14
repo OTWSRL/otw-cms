@@ -2,7 +2,7 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ControlError, createControlServer } from '../src/serve/control.ts'
-import { createProxy, forwardedHeaders } from '../src/serve/proxy.ts'
+import { addressUnnamed, createProxy, forwardedHeaders } from '../src/serve/proxy.ts'
 
 const servers: Server[] = []
 afterEach(async () => {
@@ -114,7 +114,7 @@ describe('what the proxy tells a release about who is asking', () => {
     }
   })
 
-  it('is what an outer proxy saw, when the connection comes from this machine', () => {
+  it('is what a proxy on this machine says in the header the operator names', () => {
     for (const peer of ['127.0.0.1', '::1', '::ffff:127.0.0.1']) {
       // As nginx and Caddy send it when they set both: what the visitor wrote first, then the
       // address they saw, and that address again.
@@ -122,6 +122,7 @@ describe('what the proxy tells a release about who is asking', () => {
         { ...carried, 'x-forwarded-for': '6.6.6.6, 203.0.113.7', 'x-real-ip': '203.0.113.7' },
         peer,
         false,
+        'x-real-ip',
       )
       // One address, said once in each header: nothing of the visitor's own goes on.
       expect(told['x-forwarded-for'], peer).toBe('203.0.113.7')
@@ -133,31 +134,34 @@ describe('what the proxy tells a release about who is asking', () => {
     }
   })
 
-  it('is an outer proxy’s one header, when one is all it sends', () => {
-    const real = forwardedHeaders(
-      { host: 'shop.example', 'x-real-ip': '203.0.113.7' },
-      '::1',
-      false,
-    )
-    expect([real['x-real-ip'], real['x-forwarded-for']]).toEqual(['203.0.113.7', '203.0.113.7'])
-    const chain = forwardedHeaders(
-      { host: 'shop.example', 'x-forwarded-for': '6.6.6.6, 203.0.113.7' },
-      '::1',
-      false,
-    )
-    expect([chain['x-real-ip'], chain['x-forwarded-for']]).toEqual(['203.0.113.7', '203.0.113.7'])
-  })
-
-  it('is the proxy’s own address where its two headers name different visitors', () => {
-    // The outer proxy wrote one and let the other by as the visitor wrote it. Which, nobody
-    // here can tell: neither is passed on, and such requests are counted together.
+  it('is the proxy’s own address while no header is named, whatever its headers say', () => {
+    // A proxy writes one of the two headers and lets the other by as the visitor wrote it, or
+    // is a tunnel that writes neither. Which, nothing here can tell, so neither is believed:
+    // such requests are counted together until the operator names the header.
     for (const sent of [
+      { 'x-real-ip': '203.0.113.7' },
+      { 'x-forwarded-for': '6.6.6.6, 203.0.113.7' },
+      { 'x-real-ip': '203.0.113.7', 'x-forwarded-for': '6.6.6.6, 203.0.113.7' },
       { 'x-real-ip': '198.51.100.2', 'x-forwarded-for': '9.9.2.1' },
-      { 'x-real-ip': '9.9.3.1', 'x-forwarded-for': '6.6.6.6, 198.51.100.2' },
+      { 'x-real-ip': '9.9.3.1', 'x-forwarded-for': '127.0.0.1' },
     ]) {
       const told = forwardedHeaders({ host: 'shop.example', ...sent }, '127.0.0.1', false)
       expect([told['x-real-ip'], told['x-forwarded-for']]).toEqual(['127.0.0.1', '127.0.0.1'])
+      // The same from a proxy elsewhere the operator vouched for.
+      const far = forwardedHeaders({ host: 'shop.example', ...sent }, '10.0.0.5', true)
+      expect([far['x-real-ip'], far['x-forwarded-for']]).toEqual(['10.0.0.5', '10.0.0.5'])
     }
+  })
+
+  it('knows when to say that a proxy’s headers are there and none is named', () => {
+    const from = { host: 'shop.example', 'x-real-ip': '203.0.113.7' }
+    expect(addressUnnamed(from, null)).toBe(true)
+    expect(addressUnnamed({ host: 'shop.example', 'x-forwarded-for': '203.0.113.7' }, null)).toBe(
+      true,
+    )
+    // Named: nothing to say. No such header: no proxy's word to wonder about.
+    expect(addressUnnamed(from, 'x-real-ip')).toBe(false)
+    expect(addressUnnamed({ host: 'shop.example' }, null)).toBe(false)
   })
 
   it('is the one header the operator names, whatever else a request carries', () => {
@@ -181,7 +185,7 @@ describe('what the proxy tells a release about who is asking', () => {
 
   it('is what a proxy elsewhere says, once the operator has said one of theirs is in front', () => {
     const sent = { ...carried, 'x-forwarded-for': '203.0.113.7', 'x-real-ip': '203.0.113.7' }
-    const told = forwardedHeaders(sent, '10.0.0.5', true)
+    const told = forwardedHeaders(sent, '10.0.0.5', true, 'x-real-ip')
     expect(told['x-real-ip']).toBe('203.0.113.7')
     expect(told['x-forwarded-for']).toBe('203.0.113.7')
     // Without that word, the same connection is a visitor's like any other.

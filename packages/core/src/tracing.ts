@@ -185,6 +185,9 @@ function watchConnections(): void {
   })
 }
 
+/** The longest an address is written: IPv6 with an IPv4 tail. */
+const MAX_ADDRESS = 45
+
 /** An address as one IP, or `null`: without a port, brackets or the IPv4-in-IPv6 prefix. */
 export function cleanAddress(value: string | undefined): string | null {
   let text = value?.trim() ?? ''
@@ -193,52 +196,38 @@ export function cleanAddress(value: string | undefined): string | null {
     /^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/.exec(text) ?? /^\[([0-9a-f:.]+)\](?::\d+)?$/i.exec(text)
   if (withPort) text = withPort[1]!
   if (/^::ffff:\d{1,3}(\.\d{1,3}){3}$/i.test(text)) text = text.slice(7)
+  // Node takes an IPv6 address with a zone (`fe80::1%eth0`, the zone of any length) for an
+  // address. A header has no use for one, and what is believed here ends up in logs.
+  if (text.length > MAX_ADDRESS || text.includes('%')) return null
   return isIP(text) ? text.toLowerCase() : null
 }
 
 /**
- * The visitor's address as a trusted proxy's headers say it: an address, `null` when they
- * can't be believed, `undefined` when they say nothing (the request didn't come by the proxy).
+ * The visitor's address as a trusted proxy says it, in the one header the operator named
+ * (`CMS_ADDRESS_HEADER`: `x-real-ip`, `x-forwarded-for`, a platform's own), or `undefined`
+ * when that header holds no address (the request didn't come by the proxy) and when no header
+ * is named. For `x-forwarded-for` it is the last address, the one the nearest proxy added; the
+ * first is whatever the visitor sent.
  *
- * `named` is the one header the operator says their proxy writes (`x-real-ip`,
- * `x-forwarded-for`, a platform's own): then only that header is read. For
- * `x-forwarded-for` it is the last address, the one the nearest proxy added; the first is
- * whatever the visitor sent.
+ * With no header named, none is believed. A proxy writes `X-Forwarded-For` or `X-Real-IP` and
+ * passes the other on as the visitor wrote it; Next.js fills `X-Forwarded-For` in itself, with
+ * the connection's address, on a request that has none; a tunnel in front of the proxy writes
+ * neither. Nothing here can tell which header was the proxy's word. Four rules tried (X-Real-IP
+ * first, X-Forwarded-For first, the two agreeing or one alone, one that repeats the connection
+ * counting as not sent), and each ended by believing a header a visitor wrote, or nobody. The
+ * caller then counts by the connection: every visitor as the proxy, which the site says at
+ * start and whenever a limit is asked.
  *
- * With none named, a proxy is known to write `X-Forwarded-For` or `X-Real-IP`, and to pass
- * the other on as the visitor wrote it, and nothing here can tell which. So one of them
- * alone is believed, and both when they agree. Where they name different visitors neither
- * is: whichever was preferred, a visitor behind the other kind of proxy would choose the
- * address they are counted by.
- *
- * `connection` is the address the request's own connection came from, where the caller knows
- * it. Next.js fills `X-Forwarded-For` in itself, from the connection, on a request that has
- * none: behind a proxy that writes `X-Real-IP` alone, that is the proxy's address on every
- * request. One address that only repeats the connection is therefore read as not sent; taken
- * for a visitor's, it would never agree with `X-Real-IP` and nobody would be named.
- *
- * `get` hands over a header whole: the proxy's word is at the end of `X-Forwarded-For`, and a
+ * `get` hands a header over whole: the proxy's word is at the end of `X-Forwarded-For`, and a
  * value cut short would end in whatever the visitor put there.
  */
 export function addressSaid(
   get: (name: string) => string | undefined,
   named: string | null,
-  connection: string | null = null,
-): string | null | undefined {
-  const last = (value: string | undefined) => value?.split(',').at(-1)
-  if (named) {
-    return cleanAddress(named === 'x-forwarded-for' ? last(get(named)) : get(named)) ?? undefined
-  }
-  const sent = get('x-forwarded-for')
-  const repeatsConnection =
-    connection !== null &&
-    sent !== undefined &&
-    !sent.includes(',') &&
-    cleanAddress(sent) === connection
-  const forwarded = repeatsConnection ? null : cleanAddress(last(sent))
-  const real = cleanAddress(get('x-real-ip'))
-  if (forwarded && real && forwarded !== real) return null
-  return forwarded ?? real ?? undefined
+): string | undefined {
+  if (!named) return undefined
+  const value = get(named)
+  return cleanAddress(named === 'x-forwarded-for' ? value?.split(',').at(-1) : value) ?? undefined
 }
 
 /** A header's name as the operator typed it for `CMS_ADDRESS_HEADER`, or `null` for none. */
@@ -248,8 +237,8 @@ export function addressHeaderName(typed: string | undefined): string | null {
 }
 
 /**
- * Who asked. Behind a proxy the site trusts, what the proxy says (`addressSaid()`); otherwise
- * the connection's own address, and never a header's.
+ * Who asked. Behind a proxy the site trusts, what the proxy says in the header the operator
+ * named (`addressSaid()`); otherwise the connection's own address, and never a header's.
  */
 function addressOf(incoming: Incoming | undefined, wants: RequestWants): string | null {
   if (!incoming) return null
@@ -257,11 +246,7 @@ function addressOf(incoming: Incoming | undefined, wants: RequestWants): string 
   const connection =
     typeof carrier === 'object' && carrier !== null ? cleanAddress(connections.get(carrier)) : null
   if (wants.proxied) {
-    const said = addressSaid(
-      (name) => wholeHeader(incoming, name),
-      wants.addressHeader ?? null,
-      connection,
-    )
+    const said = addressSaid((name) => wholeHeader(incoming, name), wants.addressHeader ?? null)
     if (said !== undefined) return said
   }
   return connection
