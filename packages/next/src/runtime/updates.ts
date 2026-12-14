@@ -163,7 +163,7 @@ export function githubUpdates(
     } catch (error) {
       if (error instanceof ActionError && /\(422/.test(error.message)) {
         throw new ActionError(
-          `The site's ${workflow} is from before plugins could be added from the admin. Replace it with the one a new site has (it takes add_plugin and remove_plugin), or run \`cms plugin\` yourself.`,
+          `The site's ${workflow} is from before plugins could be added from the admin. Replace it with the one a new site has (it takes add_plugin and remove_plugin), or run \`npx otw-cms plugin add\` or \`npx otw-cms plugin remove\` yourself.`,
         )
       }
       throw error

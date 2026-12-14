@@ -92,7 +92,7 @@ describe('update actions', () => {
     expect(redirectOf(kernel, await kernel.handleApi(post('update', {}, cookie))).flash).toEqual({
       kind: 'error',
       message:
-        'Updates from the admin need the site to run under `cms serve`, or a GitHub repository. Run `cms update` on the server instead.',
+        'Updates from the admin need the site to run under `cms serve`, or a GitHub repository. Run `npx otw-cms update` on the server instead.',
     })
   })
 })

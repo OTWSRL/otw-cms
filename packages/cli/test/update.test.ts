@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   nextSpec,
+  repairsSaid,
   npmView,
   packageName,
   planInstall,
@@ -435,7 +436,8 @@ describe('writeChanges', () => {
     const written = await readFile(join(root, 'package.json'), 'utf8')
     expect(JSON.parse(written)).toEqual({
       name: 'site',
-      scripts: { build: 'cms generate && next build' },
+      // The scaffolder's own script, to the letter: it now starts the command's file.
+      scripts: { build: 'node node_modules/@otwdesign/cli/bin/cms.js generate && next build' },
       // The `cms` command comes over to what the site runs on, its spec's style kept.
       dependencies: {
         '@acme/lms': '1.1.0',
@@ -447,12 +449,10 @@ describe('writeChanges', () => {
     expect(written).toMatch(/^ {4}"name"/m)
   })
 
-  it('moves the cms command out of the development dependencies when this cms updates the CMS', async () => {
+  it('moves the cms command out of the development dependencies, whatever the update changes', async () => {
     // A site made before 1.26.0 lists @otwdesign/cli as a development dependency. A server
     // installed without those has no `cms` of its own, and `npx cms` there fetches the package
-    // of that name from npm, which is someone else's. This is the update a site's cms runs once
-    // it is this version: the update that brings this version in is run by the older one, which
-    // moves nothing.
+    // of that name from npm, which is someone else's.
     const manifest = (extra: object) =>
       writeFile(
         join(root, 'package.json'),
@@ -476,27 +476,52 @@ describe('writeChanges', () => {
       devDependencies: { typescript: '~6.0.3' },
     })
 
-    // An update that leaves the CMS alone leaves the command where it is, and says so.
-    await manifest({})
-    expect(await writeChanges(root, [{ name: 'next', from: '16.4.6', to: '16.4.7' }])).toEqual({
-      commandMoved: false,
+    // The update that brought this version in was run by the version before, which moved
+    // nothing. So the next thing this version writes moves it: another package's update, a
+    // plugin, or nothing at all (`cms update` with nothing newer).
+    for (const changes of [[{ name: 'next', from: '16.4.6', to: '16.4.7' }], []]) {
+      await manifest({})
+      expect(await writeChanges(root, changes)).toEqual({ commandMoved: true, scripts: [] })
+      expect((await read()).devDependencies).toEqual({ typescript: '~6.0.3' })
+      expect((await read()).dependencies['@otwdesign/cli']).toBe('^1.25.0')
+    }
+    // A site that is already right is written back as it was, and nothing is claimed.
+    await manifest({
+      dependencies: { '@otwdesign/cli': '^1.25.0', '@otwdesign/next': '^1.25.0' },
+      devDependencies: { typescript: '~6.0.3' },
     })
-    expect((await read()).devDependencies).toEqual({
-      '@otwdesign/cli': '^1.25.0',
-      typescript: '~6.0.3',
-    })
+    const before = await readFile(join(root, 'package.json'), 'utf8')
+    expect(await writeChanges(root, [])).toEqual({ commandMoved: false, scripts: [] })
+    expect(JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))).toEqual(
+      JSON.parse(before),
+    )
 
     // An owner's own order of dependencies is left as it is: the command goes at the end.
     await manifest({ dependencies: { zod: '^4.0.0', '@otwdesign/next': '^1.25.0' } })
     const said = await writeChanges(root, [
       { name: '@otwdesign/cli', from: '1.25.0', to: '1.25.1' },
     ])
-    expect(said).toEqual({ commandMoved: true })
+    expect(said).toEqual({ commandMoved: true, scripts: [] })
     expect(Object.keys((await read()).dependencies)).toEqual([
       'zod',
       '@otwdesign/next',
       '@otwdesign/cli',
     ])
+    // A list in the order npm itself writes (by letter, not by character code: a name that
+    // starts with a digit or an underscore comes where npm puts it) is still in order after.
+    const asNpmOrders = Object.fromEntries(
+      Object.entries({
+        '@otwdesign/next': '^1.25.0',
+        _local: '1.0.0',
+        '3d-view': '1.0.0',
+        next: '^16.4.6',
+      }).sort(([a], [b]) => a.localeCompare(b, 'en')),
+    )
+    await manifest({ dependencies: asNpmOrders })
+    await writeChanges(root, [])
+    const names = Object.keys((await read()).dependencies)
+    expect(names).toEqual([...names].sort((a, b) => a.localeCompare(b, 'en')))
+    expect(names).toContain('@otwdesign/cli')
 
     // Listed in both places by hand: the one the site runs on is kept, the other goes.
     await manifest({
@@ -508,6 +533,77 @@ describe('writeChanges', () => {
       dependencies: { '@otwdesign/cli': '1.25.1', '@otwdesign/next': '^1.25.0' },
       devDependencies: { typescript: '~6.0.3' },
     })
+  })
+
+  it('rewrites the scripts a site was made with, and no script an owner wrote', async () => {
+    const CMS = 'node node_modules/@otwdesign/cli/bin/cms.js'
+    await writeFile(
+      join(root, 'package.json'),
+      `${JSON.stringify({
+        name: 'site',
+        scripts: {
+          dev: 'cms generate && next dev',
+          build: 'cms generate && next build',
+          'build:deploy': 'cms generate && cms migrate --no-backup && next build',
+          start: 'next start',
+          typecheck: 'cms generate && next typegen && tsc --noEmit',
+          // The owner's own: not the scaffolder's text, so not this program's to rewrite.
+          seed: 'cms generate && tsx scripts/seed.ts',
+          'build:fast': 'cms generate  &&  next build',
+        },
+        dependencies: { '@otwdesign/cli': '^1.25.0', '@otwdesign/next': '^1.25.0' },
+      })}\n`,
+    )
+    const said = await writeChanges(root, [])
+    expect(said).toEqual({
+      commandMoved: false,
+      scripts: ['dev', 'build', 'build:deploy', 'typecheck'],
+    })
+    expect(JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).scripts).toEqual({
+      dev: `${CMS} generate && next dev`,
+      build: `${CMS} generate && next build`,
+      'build:deploy': `${CMS} generate && ${CMS} migrate --no-backup && next build`,
+      start: 'next start',
+      typecheck: `${CMS} generate && next typegen && tsc --noEmit`,
+      seed: 'cms generate && tsx scripts/seed.ts',
+      'build:fast': 'cms generate  &&  next build',
+    })
+    // Said in words, for whoever ran the update.
+    expect(repairsSaid(said)).toEqual([
+      expect.stringContaining('rewrote the scripts dev, build, build:deploy, typecheck'),
+    ])
+    expect(repairsSaid({ commandMoved: true, scripts: [] })).toEqual([
+      expect.stringContaining('moved @otwdesign/cli from devDependencies to dependencies'),
+    ])
+    expect(repairsSaid({ commandMoved: false, scripts: [] })).toEqual([])
+    // A second run finds nothing left to do.
+    expect(await writeChanges(root, [])).toEqual({ commandMoved: false, scripts: [] })
+  })
+
+  it('keeps a file’s line ends, byte-order mark and indent, as its owner’s editor wrote them', async () => {
+    const body = {
+      name: 'site',
+      dependencies: { '@otwdesign/next': '^1.25.0' },
+      devDependencies: { '@otwdesign/cli': '^1.25.0' },
+    }
+    // Windows line ends, with a blank line after the brace.
+    const windows = JSON.stringify(body, null, '\t')
+      .replace('{\n', '{\n\n')
+      .replaceAll('\n', '\r\n')
+    await writeFile(join(root, 'package.json'), `${windows}\r\n`)
+    await writeChanges(root, [])
+    const written = await readFile(join(root, 'package.json'), 'utf8')
+    expect(written.replaceAll('\r\n', '')).not.toContain('\n')
+    expect(written.split('\r\n').filter((line) => line === '')).toEqual([''])
+    expect(written).toContain('\r\n\t"name": "site"')
+    expect(JSON.parse(written).dependencies['@otwdesign/cli']).toBe('^1.25.0')
+
+    // A byte-order mark, which some editors put first.
+    await writeFile(join(root, 'package.json'), `\uFEFF${JSON.stringify(body, null, 2)}\n`)
+    await writeChanges(root, [])
+    const marked = await readFile(join(root, 'package.json'), 'utf8')
+    expect(marked.startsWith('\uFEFF{\n  "name"')).toBe(true)
+    expect(JSON.parse(marked.slice(1)).devDependencies).toBeUndefined()
   })
 
   it.each([

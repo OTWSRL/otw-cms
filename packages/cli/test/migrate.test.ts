@@ -89,7 +89,7 @@ describe('cms migrate', () => {
       env: { DATABASE_URL: 'postgres://cms:secret@db.invalid:5432/cms' },
       hasPgDump: async () => false,
     })
-    await expect(migrate(postgres)).rejects.toThrow('run `cms migrate --no-backup`')
+    await expect(migrate(postgres)).rejects.toThrow('run `npx otw-cms migrate --no-backup`')
   })
 })
 

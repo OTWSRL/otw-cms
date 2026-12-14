@@ -246,7 +246,7 @@ describe('migrateRelease', () => {
         releaseEnv: {},
         now,
       }),
-    ).rejects.toThrow('`cms serve --no-backup`')
+    ).rejects.toThrow('`npx otw-cms serve --no-backup`')
     await expect(access(join(built.dir, 'migrate-args.json'))).rejects.toThrow()
   })
 })

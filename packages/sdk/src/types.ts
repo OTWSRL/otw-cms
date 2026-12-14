@@ -989,6 +989,16 @@ export interface ApiRoute {
    * works only from the site it was given to.
    */
   customer?: boolean
+  /**
+   * Lets the route be posted from inside a frame. Without it, a request that changes something
+   * and that the browser marks as sent from inside a frame (a form posted in an `<iframe>`:
+   * `Sec-Fetch-Dest`) is answered 403 before the handler runs. A page shown inside another
+   * site's frame can have a visitor's click led onto its button, and no header on the page
+   * stops every way into such a frame; the door that acts does. Set it only for what is
+   * meant to work inside a frame (a widget shown on other sites, a payment provider's
+   * challenge that posts back), and decide in the handler what such a click may do.
+   */
+  embeddable?: boolean
   handler: ApiHandler
 }
 
@@ -1064,6 +1074,16 @@ export interface SiteAction {
   rateLimit?: RateLimit
   /** The largest form it reads, in bytes. Defaults to 64 kB; 1 MB at most. */
   maxBytes?: number
+  /**
+   * Lets the form be posted from inside a frame. Without it, a request that changes something
+   * and that the browser marks as sent from inside a frame (a form posted in an `<iframe>`:
+   * `Sec-Fetch-Dest`) is answered 403 before the handler runs. A page shown inside another
+   * site's frame can have a visitor's click led onto its button, and no header on the page
+   * stops every way into such a frame; the door that acts does. Set it only for what is
+   * meant to work inside a frame (a widget shown on other sites, a payment provider's
+   * challenge that posts back), and decide in the handler what such a click may do.
+   */
+  embeddable?: boolean
   handler: (input: SiteActionInput) => SiteActionResult | void | Promise<SiteActionResult | void>
 }
 

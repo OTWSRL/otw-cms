@@ -55,10 +55,11 @@ describe('withCms', () => {
     const of = (rule: (typeof rules)[number]) =>
       Object.fromEntries(rule.headers.map((each) => [each.key, each.value]))
 
-    // The site's own come first, their names in lower case: Next.js takes two spellings of one
-    // name for two headers, and the order of the rules then decides nothing.
+    // The site's own come first. The two names the CMS sets too are written as the CMS writes
+    // them: Next.js takes two spellings of one name for two headers, and the order of the
+    // rules then decides nothing. Every other name is the site's, as it wrote it.
     expect(rules.slice(0, 3).map(of)).toEqual([
-      { 'x-mine': '1' },
+      { 'X-Mine': '1' },
       { 'x-frame-options': 'ALLOW-FROM https://a.example' },
       { 'content-security-policy': "default-src 'self'" },
     ])
@@ -80,14 +81,73 @@ describe('withCms', () => {
       { 'content-security-policy': "frame-ancestors 'self'", 'x-frame-options': 'SAMEORIGIN' },
     ])
     expect(rules.slice(6).map((rule) => rule.source)).toEqual(['/admin', '/admin/:path*'])
-    // Every name the CMS sets is lower case too, so one name is one header.
-    for (const rule of rules) {
-      for (const { key } of rule.headers) expect(key).toBe(key.toLowerCase())
-    }
+    // Nothing of the site's comes after them: its X-Frame-Options was not DENY.
+    expect(rules).toHaveLength(8)
+    // One name is one header: in the whole list each of the two is spelled one way.
+    const spelled = new Set(
+      rules
+        .flatMap((rule) => rule.headers.map((header) => header.key))
+        .filter((key) => /^(x-frame-options|content-security-policy)$/i.test(key)),
+    )
+    expect([...spelled].sort()).toEqual(['content-security-policy', 'x-frame-options'])
     // A site with no headers of its own gets the same.
     expect(await withCms({}, { config: join(dir, 'cms.config.json') }).headers!()).toEqual(
       FRAME_RULES,
     )
+  })
+
+  it('leaves every other header of the site’s as it was written, and a rule that isn’t one alone', async () => {
+    await write({ plugins: [] })
+    // A name may hold a part of the address, which Next.js reads by its letters: lower-cased,
+    // `:postId` is no longer the parameter, and every page the rule matches answers 500.
+    const named = {
+      source: '/blog/:postId',
+      headers: [{ key: 'X-Post-:postId', value: ':postId' }],
+    }
+    // What isn't a rule is Next.js's to refuse, by its own message: nothing here reads into it.
+    const broken = [{ source: '/a' }, null, { source: '/b', headers: [{ value: 'no name' }] }, 7]
+    const mine = [named, ...broken] as never
+    const rules = await withCms(
+      { headers: async () => mine },
+      { config: join(dir, 'cms.config.json') },
+    ).headers!()
+    expect(rules.slice(0, 5)).toEqual([named, ...broken])
+    // The very objects, where nothing needed changing.
+    expect(rules[0]).toBe(named)
+    expect(rules.slice(5)).toEqual(FRAME_RULES)
+  })
+
+  it('lets a site’s own DENY stand: the one value stricter than the CMS’s', async () => {
+    await write({ plugins: [] })
+    const mine = [
+      { source: '/:path*', headers: [{ key: 'X-Frame-Options', value: 'DENY' }] },
+      {
+        source: '/checkout/:path*',
+        has: [{ type: 'host' as const, value: 'shop.example' }],
+        headers: [
+          { key: 'x-frame-options', value: ' deny ' },
+          { key: 'X-Mine', value: '1' },
+        ],
+      },
+      // Not stricter: replaced by the CMS's, as before.
+      { source: '/open', headers: [{ key: 'X-Frame-Options', value: 'ALLOWALL' }] },
+      { source: '/same', headers: [{ key: 'X-Frame-Options', value: 'SAMEORIGIN' }] },
+    ]
+    const rules = await withCms(
+      { headers: async () => mine },
+      { config: join(dir, 'cms.config.json') },
+    ).headers!()
+    // After everything else, the account's and the admin's rules included, each rule of the
+    // site's that says DENY is said again, for the same addresses and with nothing else in it.
+    expect(rules.slice(4, 4 + FRAME_RULES.length)).toEqual(FRAME_RULES)
+    expect(rules.slice(4 + FRAME_RULES.length)).toEqual([
+      { source: '/:path*', headers: [{ key: 'x-frame-options', value: 'DENY' }] },
+      {
+        source: '/checkout/:path*',
+        has: [{ type: 'host', value: 'shop.example' }],
+        headers: [{ key: 'x-frame-options', value: 'DENY' }],
+      },
+    ])
   })
 
   it('knows the account by every spelling the site’s route reads as the account', async () => {

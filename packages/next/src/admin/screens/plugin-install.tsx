@@ -38,7 +38,8 @@ export async function PluginInstallScreen({ kernel, searchParams: params }: Scre
           <p>
             Adding a plugin rebuilds the site, which the admin can do when the site runs under{' '}
             <code>cms serve</code> or builds from a GitHub repository. Here, whoever deploys the
-            site runs <code>cms plugin add</code> with the plugin’s package name, then rebuilds.
+            site runs <code>npx otw-cms plugin add</code> with the plugin’s package name in the
+            site’s folder, then rebuilds.
           </p>
         </Notice>
       )}

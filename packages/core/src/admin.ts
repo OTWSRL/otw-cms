@@ -122,6 +122,11 @@ export interface InternalAction {
   rateLimit?: RateLimit
   /** A form on the site's pages, not the admin's: where it falls back to and how it words a failure. */
   site?: boolean
+  /**
+   * A plugin's form that is meant to be posted inside a frame. Never core's own, and never an
+   * admin's: the account, the consent screen, sign-in and the admin act in no frame.
+   */
+  embeddable?: boolean
   handler: (input: ActionInput) => ActionOutput | void | Promise<ActionOutput | void>
 }
 

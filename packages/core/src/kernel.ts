@@ -548,7 +548,7 @@ async function startKernel(options: KernelOptions, start: StartOptions): Promise
     for (const [id, keys] of pending) {
       failed.set(
         id,
-        `Needs a database update (${keys.join(', ')}). Run \`cms migrate\`, or update it from the admin.`,
+        `Needs a database update (${keys.join(', ')}). Run \`npx otw-cms migrate\`, or update it from the admin.`,
       )
       logger.warn(`Plugin "${id}" is waiting for a database update`, { plugin: id, pending: keys })
     }
@@ -1080,6 +1080,7 @@ async function boot(
         scope: route.scope,
         cors,
         customer: route.customer === true,
+        embeddable: route.embeddable === true,
       },
       route.method,
     )
@@ -1140,6 +1141,8 @@ async function boot(
           limited,
           adoptAddress: (user, origin) => adoptSiteAddress(user, origin),
         }),
+        // Core's own actions pass through here too, and none of them says it.
+        embeddable: pluginId !== CORE && action.site === true && action.embeddable === true,
       },
       'POST',
     )
@@ -1631,6 +1634,7 @@ async function boot(
             // A site's forms are for everyone; who may do what is the handler's to decide.
             capability: null,
             site: true,
+            embeddable: action.embeddable === true,
             maxForm: { bytes: maxBytes, message: 'That is more than this form takes.' },
             rateLimit:
               action.rateLimit === undefined ? undefined : checkedRateLimit(action.rateLimit, what),

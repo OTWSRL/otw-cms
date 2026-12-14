@@ -366,7 +366,7 @@ export class Supervisor {
       await this.#deps.save(this.#state)
       return run.finish(
         'failed',
-        `${message(error)} ${restored ? 'The site is back on the release it was running.' : 'The previous release did not start again: see the log, and run `cms serve` again.'}`,
+        `${message(error)} ${restored ? 'The site is back on the release it was running.' : 'The previous release did not start again: see the log, and start `npx otw-cms serve` again.'}`,
         now(),
       )
     }
@@ -447,7 +447,7 @@ export class Supervisor {
       const restored = await this.#recover(embedded, null, current, run)
       return run.finish(
         'failed',
-        `${message(error)} ${restored ? 'The site stayed on its current release.' : 'Run `cms serve` again.'}`,
+        `${message(error)} ${restored ? 'The site stayed on its current release.' : 'Start `npx otw-cms serve` again.'}`,
         now(),
       )
     }

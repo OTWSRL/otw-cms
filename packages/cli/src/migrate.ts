@@ -70,7 +70,7 @@ export async function backUp(
     const dir = join(root, '.data', 'backups')
     if (!(await (options.hasPgDump ?? pgDumpAvailable)())) {
       throw new Error(
-        `pg_dump is not installed, so the database cannot be backed up first. Take a backup (many hosts do this for you), then run \`${options.withoutBackup ?? 'cms migrate --no-backup'}\`.`,
+        `pg_dump is not installed, so the database cannot be backed up first. Take a backup (many hosts do this for you), then run \`${options.withoutBackup ?? 'npx otw-cms migrate --no-backup'}\`.`,
       )
     }
     const { url, password } = pgDumpTarget(env.DATABASE_URL)

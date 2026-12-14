@@ -32,7 +32,26 @@ export interface ApiEntry {
   cors?: CorsRule
   /** Whether a connected site's token speaks for its customer here. */
   customer?: boolean
+  /** Whether it takes a form posted from inside a frame; refused here otherwise. */
+  embeddable?: boolean
 }
+
+/** What a browser sends in `Sec-Fetch-Dest` for a request made by a frame's own navigation. */
+const FRAME_DESTINATIONS = new Set(['iframe', 'frame', 'embed', 'object', 'fencedframe'])
+
+/**
+ * Whether the browser says a request is a frame's own: a form posted, or a link followed,
+ * inside an `<iframe>`. Browsers write `Sec-Fetch-Dest` themselves and no page's script can
+ * set it, so it is the one thing a request says about being framed that the framing page
+ * can't hide. (A browser too old to send it says nothing: the frame headers are what is left
+ * for it.)
+ */
+export function sentFromFrame(request: Request): boolean {
+  return FRAME_DESTINATIONS.has(request.headers.get('sec-fetch-dest')?.toLowerCase() ?? '')
+}
+
+export const FRAMED_MESSAGE =
+  'This can’t be done from inside a frame. Open the page in its own tab and try again.'
 
 /** A route's CORS, checked and tidied when the route was registered. */
 export interface CorsRule {
@@ -188,6 +207,13 @@ export async function dispatchApi(
 
   const safe = SAFE_METHODS.has(method)
   const { cors } = match.route.value
+  // A click led onto a button inside another site's frame arrives here as a form posted from
+  // inside a frame. Headers on the page keep most frames out, and not all: a site's own proxy
+  // can replace them, and a page reached by a client-side link never asked for a document.
+  // So the door that acts refuses, whatever led there; a route says when a frame is its place.
+  if (!safe && !match.route.value.embeddable && sentFromFrame(incoming)) {
+    return errorResponse(403, FRAMED_MESSAGE)
+  }
   // Another site's page, on a route that lets it in: its answers say so, and it comes as a
   // stranger. No cookie it carries is read, by this or by the handler.
   const crossSite = foreign && lets(cors)

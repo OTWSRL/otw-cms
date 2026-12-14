@@ -82,7 +82,9 @@ describe('installing a plugin from the admin', () => {
       const response = await post(kernel, 'install-plugin', { package: '@acme/wiki' })
       expect(redirectOf(kernel, response).flash).toMatchObject({
         kind: 'error',
-        message: expect.stringContaining('Run `cms plugin add` or `cms plugin remove`'),
+        message: expect.stringContaining(
+          'Run `npx otw-cms plugin add` or `npx otw-cms plugin remove`',
+        ),
       })
     }
   })

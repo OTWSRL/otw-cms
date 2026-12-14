@@ -43,7 +43,7 @@ describe('migrations at deploy', () => {
       {
         id: 'shop',
         reason:
-          'Needs a database update (shop/0002_coupons). Run `cms migrate`, or update it from the admin.',
+          'Needs a database update (shop/0002_coupons). Run `npx otw-cms migrate`, or update it from the admin.',
       },
       { id: 'reviews', reason: 'requires "shop", which is inactive or failed to load' },
     ])
@@ -109,7 +109,7 @@ describe('migrations at deploy', () => {
   it('refuses to start when core’s own migrations are pending, and says how to fix it', async () => {
     const { boot } = site()
     await expect(boot([shop(V1)], { migrations: 'deploy' })).rejects.toThrow(
-      'The database needs updating before the site can start: run `cms migrate`.',
+      'The database needs updating before the site can start: run `npx otw-cms migrate`.',
     )
   })
 

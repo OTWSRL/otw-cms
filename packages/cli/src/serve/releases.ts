@@ -4,7 +4,13 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { Env, PackageChange } from '@otwdesign/core'
 import { MARKER, removeRoute } from '../generate.ts'
 import { backUp } from '../migrate.ts'
-import { CORE_PACKAGES, readSitePackages, writeChanges, type PackageManager } from '../update.ts'
+import {
+  CORE_PACKAGES,
+  readSitePackages,
+  repairsSaid,
+  writeChanges,
+  type PackageManager,
+} from '../update.ts'
 import type { BuiltRelease, Log } from './supervisor.ts'
 
 /** Built, installed or local state: never copied into a release, never copied back. */
@@ -122,7 +128,10 @@ export async function buildRelease(
       await cp(join(site, entry), join(dir, entry), { recursive: true })
     }
     await anchorLocalSpecs(site, dir)
-    if (changes.length > 0) await writeChanges(dir, changes)
+    if (changes.length > 0) {
+      // Said in the update's own log, which the admin's Updates screen shows.
+      for (const line of repairsSaid(await writeChanges(dir, changes))) log(`cms: ${line}`)
+    }
     await step(manager, installArgs(manager), dir, log)
     await step(manager, ['run', 'build'], dir, log)
   } catch (error) {
@@ -165,7 +174,7 @@ export async function migrateRelease(
       root: site,
       env: siteEnv,
       now,
-      withoutBackup: 'cms serve --no-backup',
+      withoutBackup: 'npx otw-cms serve --no-backup',
     })
     if (file) log(`Backed up the database to ${relative(site, file)}`)
   }

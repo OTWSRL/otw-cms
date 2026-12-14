@@ -17,8 +17,10 @@ export declare function withCms(
  * Who may put which of the site's answers in a frame: every answer by the site itself only
  * (`X-Frame-Options: SAMEORIGIN`, and nothing else, so a policy set elsewhere stays), the
  * account's pages by nobody, the admin by itself. `withCms()` adds them after the site's own
- * headers, so `X-Frame-Options` is always the CMS's; a site frees a page for another site with
- * a `Content-Security-Policy: frame-ancestors …` of its own, which browsers follow in its place.
+ * headers, so a site's `X-Frame-Options` never loosens them (its own `DENY` is kept); a site
+ * frees a page for another site with a `Content-Security-Policy: frame-ancestors …` of its
+ * own, which browsers follow in its place. They are the outer layer: what acts refuses a
+ * framed click itself (`embeddable` on a plugin's route says when a frame is its place).
  */
 export declare const FRAME_RULES: readonly {
   source: string

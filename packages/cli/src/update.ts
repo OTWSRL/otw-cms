@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { isPackageName, type Brand } from '@otwdesign/core'
 import semver from 'semver'
+import { cmsByFile, repairManifest, type Repairs } from './site-check.ts'
 
 const run = promisify(execFile)
 
@@ -358,6 +359,7 @@ export function planUpdate(
 }
 
 interface PackageJson {
+  scripts?: Record<string, string>
   dependencies?: Record<string, string>
   devDependencies?: Record<string, string>
   peerDependencies?: Record<string, string>
@@ -534,53 +536,45 @@ export function nextSpec(current: string, version: string): string {
   return `${prefix}${version}`
 }
 
+/**
+ * Rewrites a JSON file with one change, in the shape it had: its indent, its line ends (a
+ * file kept on Windows has `\r\n`) and its byte-order mark, where it has one.
+ */
 async function rewriteJson<T>(file: string, change: (json: T) => void): Promise<void> {
-  const raw = await readFile(file, 'utf8')
+  const read = await readFile(file, 'utf8')
+  const mark = read.startsWith('\uFEFF') ? '\uFEFF' : ''
+  const raw = read.slice(mark.length)
   const json = JSON.parse(raw) as T
   change(json)
-  const indent = /^(\s+)"/m.exec(raw)?.[1] ?? '  '
-  await writeFile(file, `${JSON.stringify(json, null, indent)}\n`)
+  // Spaces or tabs before the first key. Not `\s`: a blank line would be taken for an indent.
+  const indent = /^([ \t]+)"/m.exec(raw)?.[1] ?? '  '
+  const lineEnd = raw.includes('\r\n') ? '\r\n' : '\n'
+  const text = `${JSON.stringify(json, null, indent)}\n`
+  await writeFile(file, mark + (lineEnd === '\n' ? text : text.replaceAll('\n', lineEnd)))
 }
 
-/** The package the `cms` command comes in. */
-const COMMAND_PACKAGE = '@otwdesign/cli'
-
-/**
- * Moves the `cms` command from a site's development dependencies to what it runs on, when the
- * update changes it; says whether it did. A site made before 1.26.0 lists it as a development
- * dependency. A server installed without those has no `cms` of its own, and `npx cms` there
- * downloads whatever npm has under that name, which is someone else's package.
- */
-function commandComesOver(
-  manifest: PackageJson,
-  changes: readonly UpdatePlan['changes'][number][],
-): boolean {
-  const spec = manifest.devDependencies?.[COMMAND_PACKAGE]
-  const updated = changes.some((change) => change.name === COMMAND_PACKAGE && change.to !== '')
-  if (spec === undefined || !updated) return false
-  delete manifest.devDependencies![COMMAND_PACKAGE]
-  if (Object.keys(manifest.devDependencies!).length === 0) delete manifest.devDependencies
-  // Listed in both by hand: the one the site runs on stands.
-  manifest.dependencies = { ...manifest.dependencies }
-  manifest.dependencies[COMMAND_PACKAGE] ??= spec
-  return true
-}
-
+// As npm orders dependencies when it writes them.
+const byName = (a: string, b: string) => a.localeCompare(b, 'en')
 const inOrder = (names: readonly string[]) =>
-  names.every((name, i) => i === 0 || names[i - 1]! < name)
+  names.every((name, i) => i === 0 || byName(names[i - 1]!, name) <= 0)
+
+/** What `writeChanges()` did beside the versions it was asked to write. */
+export type Written = Repairs
 
 /**
  * Rewrites package.json in place, leaving everything else in it as it was. A plugin that is
- * added or removed is also added to or removed from cms.config.json's `plugins`. An update of
- * the CMS also moves the `cms` command to the site's dependencies (`commandComesOver()`).
+ * added or removed is also added to or removed from cms.config.json's `plugins`. Every write
+ * also puts right what a site made before 1.26.0 has that starts the `cms` command by its
+ * name (`repairManifest()`), and says what it did.
  */
 export async function writeChanges(
   root: string,
   changes: readonly UpdatePlan['changes'][number][],
-): Promise<{ commandMoved: boolean }> {
+): Promise<Written> {
   const added = changes.filter((change) => change.from === '' && change.to !== '')
   const removed = changes.filter((change) => change.to === '')
-  let commandMoved = false
+  let repairs: Repairs = { commandMoved: false, scripts: [] }
+  const byFile = cmsByFile(root)
   await rewriteJson<PackageJson>(join(root, 'package.json'), (manifest) => {
     // An owner's own order is theirs: only a list that was in order is put back in order.
     const wasInOrder = inOrder(Object.keys(manifest.dependencies ?? {}))
@@ -599,22 +593,38 @@ export async function writeChanges(
         }
       }
     }
-    commandMoved = commandComesOver(manifest, changes)
+    repairs = repairManifest(manifest, byFile)
     // npm keeps dependencies in order; one added by hand goes where npm would have put it.
-    if ((added.length > 0 || (commandMoved && wasInOrder)) && manifest.dependencies) {
+    if ((added.length > 0 || (repairs.commandMoved && wasInOrder)) && manifest.dependencies) {
       manifest.dependencies = Object.fromEntries(
-        Object.entries(manifest.dependencies).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+        Object.entries(manifest.dependencies).sort(([a], [b]) => byName(a, b)),
       )
     }
   })
-  if (added.length === 0 && removed.length === 0) return { commandMoved }
+  if (added.length === 0 && removed.length === 0) return repairs
   await rewriteJson<{ plugins?: string[] }>(join(root, 'cms.config.json'), (config) => {
     const gone = new Set(removed.map((change) => change.name))
     const plugins = (config.plugins ?? []).filter((name) => !gone.has(name))
     for (const { name } of added) if (!plugins.includes(name)) plugins.push(name)
     config.plugins = plugins
   })
-  return { commandMoved }
+  return repairs
+}
+
+/** What `writeChanges()` put right, in words for whoever ran the update; none when nothing. */
+export function repairsSaid(repairs: Repairs): string[] {
+  const said: string[] = []
+  if (repairs.commandMoved) {
+    said.push(
+      'moved @otwdesign/cli from devDependencies to dependencies in package.json: a server installed without development dependencies needs it to start, migrate and update the site.',
+    )
+  }
+  if (repairs.scripts.length > 0) {
+    said.push(
+      `rewrote ${repairs.scripts.length === 1 ? 'the script' : 'the scripts'} ${repairs.scripts.join(', ')} in package.json to start the cms command by its file, not by a name that another package on npm has.`,
+    )
+  }
+  return said
 }
 
 export type PackageManager = 'pnpm' | 'npm' | 'yarn' | 'bun'

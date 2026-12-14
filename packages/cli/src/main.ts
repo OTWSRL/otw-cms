@@ -6,6 +6,7 @@ import { migrationModeFromEnv } from '@otwdesign/next/server'
 import { displayPath, generate, readConfig } from './generate.ts'
 import { migrate } from './migrate.ts'
 import { serve } from './serve/index.ts'
+import { checkSite, cmsByFile, CMS_TYPED, namedStartsReport } from './site-check.ts'
 import { loadEnv, loadSite } from './site.ts'
 import {
   commitUpdate,
@@ -14,12 +15,17 @@ import {
   planInstall,
   planRemove,
   planSite,
+  repairsSaid,
   updateCommitMessage,
   writeChanges,
   type UpdatePlan,
 } from './update.ts'
 
-const USAGE = `Usage: cms <command> [options]
+const USAGE = `Usage: npx otw-cms <command> [options]
+       node node_modules/@otwdesign/cli/bin/cms.js <command> [options]   (in a script or a unit file)
+
+The same command is also called cms. Don't start it as "npx cms": the package of that name on
+npm is someone else's, and npx runs that one wherever this site's own isn't installed.
 
 Commands:
   generate   Write the site module and the CMS's route files from cms.config.json
@@ -81,6 +87,17 @@ async function runGenerate(root: string): Promise<void> {
   if (files.every(({ status }) => status === 'unchanged' || status === 'own')) {
     console.log('cms: up to date')
   }
+  await sayNamedStarts(root)
+}
+
+/**
+ * Says where the site still starts `cms` by its name. Here, in `generate`, because every
+ * update, `dev` and `build` runs it: it is the first moment the fixed program runs in a site
+ * made before it, and a note in a changelog reaches nobody who only updated. On standard
+ * output: the update that runs this passes that on, and may drop the rest.
+ */
+async function sayNamedStarts(root: string): Promise<void> {
+  for (const line of namedStartsReport(await checkSite(root), cmsByFile(root))) console.log(line)
 }
 
 async function runMigrate(root: string): Promise<void> {
@@ -156,12 +173,12 @@ async function runUpdate(root: string, names: readonly string[]): Promise<void> 
   })
   const brand = (await readConfig(join(root, 'cms.config.json'))).brand ?? DEFAULT_BRAND
   report(plan, brand)
-  if (values.check) return
-  if (plan.changes.length === 0) {
-    console.log('cms: nothing to update')
+  if (values.check) {
+    // What an update would also put right, and what it would leave to the owner.
+    await sayNamedStarts(root)
     return
   }
-  if (plan.blockers.length > 0 && !values.force) {
+  if (plan.changes.length > 0 && plan.blockers.length > 0 && !values.force) {
     throw new Error('Not updating; see above. Run with --force to update anyway.')
   }
   if (values.commit) {
@@ -170,38 +187,61 @@ async function runUpdate(root: string, names: readonly string[]): Promise<void> 
       throw new Error('Commit or stash your changes first, so the update is a commit of its own')
   }
 
-  const { commandMoved } = await writeChanges(root, plan.changes)
-  if (commandMoved) {
-    console.log(
-      'cms: moved @otwdesign/cli from devDependencies to dependencies in package.json: a server installed without development dependencies needs it to start, migrate and update the site.',
-    )
+  // With nothing newer to install there may still be something to put right: a site made
+  // before 1.26.0 starts the command by its name, and the update that brought this version
+  // in was run by the version before, which knew nothing of it.
+  const repairs = await writeChanges(root, plan.changes)
+  for (const line of repairsSaid(repairs)) console.log(`cms: ${line}`)
+  const repaired = repairs.commandMoved || repairs.scripts.length > 0
+  if (plan.changes.length === 0 && !repaired) {
+    console.log('cms: nothing to update')
+    await sayNamedStarts(root)
+    return
   }
   const manager = await detectPackageManager(root)
-  console.log(`cms: installing with ${manager}`)
-  await install(root, manager)
-  await runInstalledCli(root, ['generate'])
+  // A package that moved is in the lockfile as a development dependency until an install.
+  if (plan.changes.length > 0 || repairs.commandMoved) {
+    console.log(`cms: installing with ${manager}`)
+    await install(root, manager)
+  }
+  if (plan.changes.length > 0) await runInstalledCli(root, ['generate'])
+  else await sayNamedStarts(root)
 
   const target = plan.core?.to
   if (values.commit) {
-    const branch = `cms-update-${target ?? 'plugins'}-${Date.now().toString(36)}`
-    await commitUpdate(root, branch, updateCommitMessage(brand, target))
-    console.log(
-      `cms: committed on ${branch}. Push it and open a pull request; your host builds it, and runs \`cms migrate\` if you deploy with CMS_MIGRATIONS=deploy.`,
+    const branch = `cms-update-${target ?? (plan.changes.length > 0 ? 'plugins' : 'command')}-${Date.now().toString(36)}`
+    await commitUpdate(
+      root,
+      branch,
+      plan.changes.length > 0
+        ? updateCommitMessage(brand, target)
+        : 'Start the cms command by its file',
     )
+    console.log(
+      plan.changes.length > 0
+        ? `cms: committed on ${branch}. Push it and open a pull request; your host builds it, and runs \`${cmsByFile(root)} migrate\` if you deploy with CMS_MIGRATIONS=deploy.`
+        : `cms: committed on ${branch}. Push it and open a pull request.`,
+    )
+    return
+  }
+  if (plan.changes.length === 0) {
+    console.log('cms: nothing newer to install; package.json was put right as said above.')
     return
   }
   const env = loadEnv(root)
   console.log(
     migrationModeFromEnv(env) === 'deploy'
-      ? `cms: updated. Run \`cms migrate\` when you deploy, then \`${manager} run build\` and restart.`
-      : `cms: updated. Stop the site, run \`cms migrate\` (it backs up first), then \`${manager} run build\` and start it again. Without cms migrate, migrations run when the site starts, with no backup.`,
+      ? `cms: updated. Run \`${CMS_TYPED} migrate\` when you deploy, then \`${manager} run build\` and restart.`
+      : `cms: updated. Stop the site, run \`${CMS_TYPED} migrate\` (it backs up first), then \`${manager} run build\` and start it again. Without that, migrations run when the site starts, with no backup.`,
   )
 }
 
 /** `cms plugin add` and `cms plugin remove`: the site's files, the install, the route files. */
 async function runPlugin(root: string, action: string | undefined, name: string | undefined) {
   if ((action !== 'add' && action !== 'remove') || !name) {
-    throw new Error('Use `cms plugin add <package>` or `cms plugin remove <package>`.')
+    throw new Error(
+      `Use \`${CMS_TYPED} plugin add <package>\` or \`${CMS_TYPED} plugin remove <package>\`.`,
+    )
   }
   const plan = action === 'add' ? await planInstall(root, name) : await planRemove(root, name)
   for (const warning of plan.warnings) console.warn(`cms: ${warning}`)
@@ -214,7 +254,8 @@ async function runPlugin(root: string, action: string | undefined, name: string 
       throw new Error('Commit or stash your changes first, so this is a commit of its own')
   }
 
-  await writeChanges(root, plan.changes)
+  for (const line of repairsSaid(await writeChanges(root, plan.changes)))
+    console.log(`cms: ${line}`)
   const manager = await detectPackageManager(root)
   console.log(`cms: installing with ${manager}`)
   await install(root, manager)

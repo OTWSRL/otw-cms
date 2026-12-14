@@ -57,27 +57,66 @@ export function withCms(nextConfig = {}, { config = 'cms.config.json', env = pro
       authInterrupts: true,
     },
     // No other origin shows the site's pages inside a frame of its own, where a click can be
-    // led: a sibling address would carry a signed-in visitor's cookies into it.
+    // led: a sibling address would carry a signed-in visitor's cookies into it. These headers
+    // are the outer layer. What acts refuses a framed click itself (`sentFromFrame()` in the
+    // core), since a site's own proxy writes its headers after these, and a page reached by a
+    // client-side link asked for no document.
     //
-    // The order is the meaning: for one header, the last rule that names an address wins. The
-    // site's own come first and the CMS's after them, so X-Frame-Options is always the CMS's;
-    // a site that wants one of its pages shown elsewhere gives that page a
-    // Content-Security-Policy with frame-ancestors, which browsers follow in its place and
-    // which no rule here touches outside the account and the admin. The site's header names
-    // are made lower case, as the CMS's are: Next.js takes two spellings of one name for two
-    // headers, and which of them a browser then gets doesn't follow the order of the rules.
+    // The order is the meaning: for one header, the last rule that names an address wins.
+    // The site's own come first and the CMS's after them, so a site's X-Frame-Options never
+    // loosens the CMS's; where a site asks for DENY, the stricter, its rule is put again at
+    // the end and stands. A site that wants one of its pages shown elsewhere gives that page a
+    // Content-Security-Policy with frame-ancestors, which browsers follow in place of
+    // X-Frame-Options and which no rule here touches outside the account and the admin.
     async headers() {
       const own = (await nextConfig.headers?.()) ?? []
-      return [...own.map(lowerCased), ...FRAME_RULES]
+      return [...own.map(sameNames), ...FRAME_RULES, ...own.flatMap(deniedAgain)]
     },
   }
 }
 
-/** @param {{ headers: { key: string }[] }} rule */
-const lowerCased = (rule) => ({
-  ...rule,
-  headers: rule.headers.map((header) => ({ ...header, key: header.key.toLowerCase() })),
-})
+/** The two headers the CMS sets, as it writes their names. */
+const FRAME_HEADERS = new Set(['x-frame-options', 'content-security-policy'])
+const isFrameHeader = (header) =>
+  typeof header?.key === 'string' && FRAME_HEADERS.has(header.key.toLowerCase())
+
+/**
+ * A site's rule with those two names written as the CMS writes them: Next.js takes two
+ * spellings of one name for two headers, and which of them a browser then gets doesn't follow
+ * the order of the rules. No other name is touched (a name may hold a part of the address,
+ * `X-Post-:postId`, which is read by its letters), and a rule that isn't one is handed on as
+ * it is, for Next.js to name what is wrong with it.
+ *
+ * @template T
+ * @param {T} rule
+ * @returns {T}
+ */
+function sameNames(rule) {
+  if (!Array.isArray(rule?.headers) || !rule.headers.some(isFrameHeader)) return rule
+  return {
+    ...rule,
+    headers: rule.headers.map((header) =>
+      isFrameHeader(header) ? { ...header, key: header.key.toLowerCase() } : header,
+    ),
+  }
+}
+
+/**
+ * A site's own `X-Frame-Options: DENY`, to stand after the CMS's rules: the one value that
+ * is stricter than theirs. Any other value of a site's is replaced by them.
+ */
+function deniedAgain(rule) {
+  if (!Array.isArray(rule?.headers)) return []
+  const denied = rule.headers.filter(
+    (header) =>
+      isFrameHeader(header) &&
+      header.key.toLowerCase() === 'x-frame-options' &&
+      typeof header.value === 'string' &&
+      header.value.trim().toUpperCase() === 'DENY',
+  )
+  if (denied.length === 0) return []
+  return [{ ...rule, headers: [{ key: 'x-frame-options', value: 'DENY' }] }]
+}
 
 let saidFrames = false
 
