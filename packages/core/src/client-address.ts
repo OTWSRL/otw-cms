@@ -8,7 +8,8 @@ import { addressSaid, cleanAddress } from './tracing'
  *
  * Behind a proxy the site trusts, that is what the proxy says: the header the operator named
  * (`CMS_ADDRESS_HEADER`), or else `X-Forwarded-For`'s last address or `X-Real-IP` where they
- * agree or only one is sent (`addressSaid()` in tracing says why not more). Otherwise it is
+ * agree or only one is sent (`addressSaid()` in tracing says why not more, and why an
+ * `X-Forwarded-For` that only repeats the connection counts as not sent). Otherwise it is
  * the connection's own address and never a header's: a visitor can write
  * any header, and a limit keyed on what the visitor chooses limits nobody. The rule is the one
  * tracing gives a request's `ip` by.
@@ -58,11 +59,12 @@ export function clientAddress(
   proxied: boolean,
   header: string | null = null,
 ): string | null {
+  const own = cleanAddress(connection.getStore())
   if (proxied) {
-    const said = addressSaid((name) => headers.get(name) ?? undefined, header)
+    const said = addressSaid((name) => headers.get(name) ?? undefined, header, own)
     if (said !== undefined) return said
   }
-  return cleanAddress(connection.getStore())
+  return own
 }
 
 /**

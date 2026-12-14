@@ -413,6 +413,24 @@ describe('who a request comes from', () => {
     ])
   })
 
+  it('is the proxy’s X-Real-IP when X-Forwarded-For only repeats the connection, as Next.js writes it', async () => {
+    const heard = await listening({ trustProxy: true })
+    await from({ 'x-real-ip': '203.0.113.7', 'x-forwarded-for': '10.0.0.1' }, '10.0.0.1')
+    await from({ 'x-real-ip': '198.51.100.4', 'x-forwarded-for': '10.0.0.1' }, '::ffff:10.0.0.1')
+    expect(heard.map((summary) => summary.ip)).toEqual(['203.0.113.7', '198.51.100.4'])
+  })
+
+  it('reads the proxy’s address from the end of X-Forwarded-For, however long a visitor made it', async () => {
+    const heard = await listening({ trustProxy: true })
+    // A visitor's own list, as long as what a listener is handed of a header and ending in an
+    // address of their choosing; the proxy added the real one after it.
+    const chosen = ', 66.66.1.66'
+    const sent = `${'1'.repeat(512 - chosen.length)}${chosen}`
+    expect(sent).toHaveLength(512)
+    await from({ 'x-forwarded-for': `${sent}, 203.0.113.7` }, '10.0.0.1')
+    expect(heard.map((summary) => summary.ip)).toEqual(['203.0.113.7'])
+  })
+
   it('is nobody’s where a proxy’s two headers name different visitors, unless one is named', async () => {
     const heard = await listening({ trustProxy: true })
     await from({ 'x-real-ip': '10.9.8.7', 'x-forwarded-for': '6.6.6.6, 203.0.113.7' }, '10.0.0.1')

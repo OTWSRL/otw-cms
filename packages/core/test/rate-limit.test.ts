@@ -189,6 +189,36 @@ describe('who a request is counted as', () => {
     expect(viaProxy({})).toBe('10.0.0.1')
   })
 
+  it('takes an X-Forwarded-For that only repeats the connection for not sent', () => {
+    // Behind a proxy that writes X-Real-IP alone, Next.js fills X-Forwarded-For in itself, from
+    // the connection, before the site reads the request: the proxy's own address, on every
+    // request. Read as a second visitor it would never agree with X-Real-IP, and every visitor
+    // would be counted as one.
+    const viaProxy = (values: Record<string, string>, connection = '10.0.0.1') =>
+      fromConnection(connection, () => clientAddress(headers(values), true))
+    expect(viaProxy({ 'x-real-ip': '203.0.113.7', 'x-forwarded-for': '10.0.0.1' })).toBe(
+      '203.0.113.7',
+    )
+    expect(viaProxy({ 'x-real-ip': '198.51.100.4', 'x-forwarded-for': '10.0.0.1' })).toBe(
+      '198.51.100.4',
+    )
+    // As Node spells an IPv4 connection on an IPv6 socket.
+    expect(
+      viaProxy(
+        { 'x-real-ip': '203.0.113.7', 'x-forwarded-for': '::ffff:10.0.0.1' },
+        '::ffff:10.0.0.1',
+      ),
+    ).toBe('203.0.113.7')
+    // Alone it names the connection, as the connection does.
+    expect(viaProxy({ 'x-forwarded-for': '10.0.0.1' })).toBe('10.0.0.1')
+    // A visitor's own X-Forwarded-For, passed on by such a proxy, still names someone else.
+    expect(viaProxy({ 'x-real-ip': '203.0.113.7', 'x-forwarded-for': '9.9.9.9' })).toBeNull()
+    // A list is a proxy's writing, not Next.js's: its last address is read as ever.
+    expect(
+      viaProxy({ 'x-real-ip': '203.0.113.7', 'x-forwarded-for': '6.6.6.6, 10.0.0.1' }),
+    ).toBeNull()
+  })
+
   it('believes neither header where they name different visitors', () => {
     // A proxy writes one of the two and passes the other on as the visitor wrote it, and the
     // site can't tell which: whichever it believed, a visitor behind the other kind of proxy
