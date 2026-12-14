@@ -1,5 +1,6 @@
 import { defineAdmin } from '@otwdesign/sdk'
 import { describe, expect, it } from 'vitest'
+import { actionEmbeddable } from '../src/admin'
 import { FRAMED_MESSAGE, sentFromFrame } from '../src/api'
 import { bootKernel, formPost, ORIGIN, plugin, signIn } from './helpers'
 
@@ -194,6 +195,49 @@ describe('a request the browser says a frame made', () => {
     )
     expect(out.status).toBe(303)
     expect(await kernel.auth.userForSession(customer.cookie.split('=')[1]!)).toBeNull()
+  })
+
+  it('can be taken only by a plugin’s own site form that says so: never by core, never by an admin action', () => {
+    const handler = () => {}
+    const form = { name: 'book', capability: null, handler }
+    // A plugin's form for the site's pages, and only when it says so.
+    expect(actionEmbeddable('shop', { ...form, site: true, embeddable: true })).toBe(true)
+    expect(actionEmbeddable('shop', { ...form, site: true })).toBe(false)
+    expect(actionEmbeddable('shop', { ...form, site: true, embeddable: false })).toBe(false)
+    // An admin action, whatever it was made to say.
+    expect(actionEmbeddable('shop', { ...form, embeddable: true })).toBe(false)
+    expect(actionEmbeddable('shop', { ...form, site: false, embeddable: true })).toBe(false)
+    expect(
+      actionEmbeddable('shop', { ...form, capability: 'core.manage_settings', embeddable: true }),
+    ).toBe(false)
+    // Core's own, its forms on the site's pages included (signing in, the account, consent).
+    expect(actionEmbeddable('core', { ...form, site: true, embeddable: true })).toBe(false)
+    expect(actionEmbeddable('core', { ...form, embeddable: true })).toBe(false)
+  })
+
+  it('is refused before anything else is asked of it: who sent it, from which site, with what', async () => {
+    const { kernel, ran } = await site()
+    // From another site's page and from inside a frame: the frame is what is said, and nothing
+    // about the route (whether it takes other sites, keys or a body) is learnt from the answer.
+    const sent: Record<string, string>[] = [
+      { origin: 'https://elsewhere.example', 'sec-fetch-dest': 'iframe' },
+      { 'sec-fetch-dest': 'iframe' },
+      { origin: ORIGIN, 'sec-fetch-dest': 'iframe', authorization: 'Bearer otw_nothing' },
+      { origin: ORIGIN, 'sec-fetch-dest': 'iframe', 'content-type': 'text/plain' },
+    ]
+    for (const headers of sent) {
+      await refused(
+        await kernel.handleApi(
+          new Request(`${ORIGIN}/api/p/shop/orders`, { method: 'POST', headers }),
+        ),
+      )
+      await refused(
+        await kernel.handleApi(
+          new Request(`${ORIGIN}/api/p/shop/actions/subscribe`, { method: 'POST', headers }),
+        ),
+      )
+    }
+    expect(ran).toEqual([])
   })
 
   it('is refused by core’s token routes too, where a script would be answered', async () => {

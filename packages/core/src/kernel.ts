@@ -50,6 +50,7 @@ import {
   actionPath,
   ADMIN_PREFIX,
   adminPath,
+  actionEmbeddable,
   createActionHandler,
   SIGNED_OUT_FORM_BYTES,
   type AdminPageEntry,
@@ -1141,8 +1142,7 @@ async function boot(
           limited,
           adoptAddress: (user, origin) => adoptSiteAddress(user, origin),
         }),
-        // Core's own actions pass through here too, and none of them says it.
-        embeddable: pluginId !== CORE && action.site === true && action.embeddable === true,
+        embeddable: actionEmbeddable(pluginId, action),
       },
       'POST',
     )

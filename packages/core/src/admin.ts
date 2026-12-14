@@ -131,6 +131,15 @@ export interface InternalAction {
 }
 
 /**
+ * Whether an action takes a form posted from inside a frame: only a plugin's own form for the
+ * site's pages that says so. Never an admin action and never one of core's, whatever it says:
+ * the admin, the account, sign-in and the consent screen act in no frame.
+ */
+export function actionEmbeddable(pluginId: string, action: InternalAction): boolean {
+  return pluginId !== 'core' && action.site === true && action.embeddable === true
+}
+
+/**
  * The largest form an action reads when anyone may post it and it doesn't say: sign-in,
  * registration and a site's own forms are a few fields. A form nobody is signed in for is
  * never read whole just because it was sent.
