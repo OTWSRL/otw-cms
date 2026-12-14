@@ -63,6 +63,12 @@ export interface SupervisorOptions {
   database: 'embedded' | 'postgres'
   /** Releases kept for rollback, the live one included. */
   keep?: number
+  /**
+   * The version of `cms serve` that is running: this program. An update builds a new release
+   * and switches to it, and can't replace the program that did so; when a release's own
+   * command is another version, the administrator is told what to do about it.
+   */
+  ownVersion?: string
 }
 
 const LOG_LINES = 200
@@ -146,6 +152,21 @@ const UPDATE_WORDING: Wording = {
   done: (changes) => `Updated: ${describeChanges(changes)}.`,
 }
 
+/**
+ * What to tell an administrator when the release now live has another version of the command
+ * than the `cms serve` that is running it: `cms serve` is the site's own install, which an
+ * update from the admin doesn't touch, so its own part of that version (its proxy, its update
+ * steps) isn't running until someone installs and starts it again.
+ */
+export function staleServe(
+  ownVersion: string | undefined,
+  versions: Readonly<Record<string, string>>,
+): string | null {
+  const released = versions['@otwdesign/cli']
+  if (!ownVersion || !released || released === ownVersion) return null
+  return `cms serve itself is still version ${ownVersion}: on the server, install in the site’s folder (npm install, or your package manager’s) and start cms serve again, so that its own part of ${released} runs too.`
+}
+
 function toCheck(plan: UpdatePlan, at: Date): UpdateCheck {
   return {
     at: at.toISOString(),
@@ -164,7 +185,8 @@ function toCheck(plan: UpdatePlan, at: Date): UpdateCheck {
 export class Supervisor {
   readonly #state: ServeState
   readonly #deps: SupervisorDeps
-  readonly #options: Required<SupervisorOptions>
+  readonly #options: Required<Omit<SupervisorOptions, 'ownVersion'>> &
+    Pick<SupervisorOptions, 'ownVersion'>
   #live: RunningRelease | null = null
   #job: JobRun | null = null
   #running: Promise<void> | null = null
@@ -381,7 +403,9 @@ export class Supervisor {
       await this.#prune()
       await this.#deps.save(this.#state)
     })
-    run.finish('succeeded', wording.done(plan.changes), now())
+    const stale = staleServe(this.#options.ownVersion, release.versions)
+    if (stale) run.log(`cms: ${stale}`)
+    run.finish('succeeded', [wording.done(plan.changes), stale].filter(Boolean).join(' '), now())
   }
 
   /** After a failed update: the old release serves again, on its own database. */

@@ -1,4 +1,5 @@
-import { expect, test, type APIRequestContext } from '@playwright/test'
+import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
+import { ADMIN, signInAsAdmin } from './helpers'
 
 // What a browser is told about framing, read from the pages the built site serves: a rule in
 // next.config is matched against the address as it was written, and replaces a header of the
@@ -93,4 +94,60 @@ test('no address is left without the rule: what isn’t a route is a page', asyn
     const answer = await headersOf(request, path)
     expect(answer.frame, `${path} (${answer.status})`).toMatch(/^(SAMEORIGIN|DENY)$/)
   }
+})
+
+// The headers above are the outer layer. What acts refuses a framed click itself: the browser
+// marks a form posted inside a frame (Sec-Fetch-Dest), and no page's script can change that.
+// So these post real forms inside a real frame. The frame is the site's own, which the headers
+// allow: another site's frame sends the very same mark.
+
+const REFUSAL = 'This can’t be done from inside a frame.'
+
+/** The site's page `path`, shown in a frame on another page of the site. */
+async function framed(page: Page, path: string) {
+  await page.goto('/robots.txt')
+  await page.evaluate((src) => {
+    const frame = document.createElement('iframe')
+    frame.src = src
+    frame.name = 'inner'
+    frame.width = '900'
+    frame.height = '700'
+    document.body.append(frame)
+  }, path)
+  return page.frameLocator('iframe[name="inner"]')
+}
+
+test('a visitor’s form posted inside a frame is refused, and does nothing', async ({ page }) => {
+  const frame = await framed(page, '/library/holds')
+  await expect(frame.locator('[data-held]')).toHaveText('Nothing is held for you.')
+  const sent = page.waitForRequest((request) => request.method() === 'POST')
+  await frame.getByLabel('Book').fill('ulysses')
+  await frame.getByRole('button', { name: 'Hold it' }).click()
+  // The browser's own word, which the test did not write.
+  // (All of its headers: the ones a browser adds last aren't in the short list.)
+  expect((await (await sent).allHeaders())['sec-fetch-dest']).toBe('iframe')
+  await expect(frame.locator('body')).toContainText(REFUSAL)
+
+  // Nothing was held. (The same form on a page of its own is visitor-forms.spec.ts's; it isn't
+  // posted here, where it would count against the limit that test measures.)
+  await page.goto('/library/holds')
+  await expect(page.locator('[data-held]')).toHaveText('Nothing is held for you.')
+})
+
+test('signing in to the admin inside a frame is refused', async ({ page, context }) => {
+  // Make sure the administrator exists, then start signed out.
+  await signInAsAdmin(page)
+  await context.clearCookies()
+
+  const frame = await framed(page, '/admin/login')
+  await frame.getByLabel('Email').fill(ADMIN.email)
+  await frame.getByLabel('Password').fill(ADMIN.password)
+  await frame.getByRole('button', { name: 'Log In' }).click()
+  await expect(frame.locator('body')).toContainText(REFUSAL)
+  // No session came of it.
+  expect((await context.cookies()).some((cookie) => cookie.name.includes('cms_session'))).toBe(
+    false,
+  )
+  await page.goto('/admin')
+  await expect(page).toHaveURL(/\/admin\/login/)
 })

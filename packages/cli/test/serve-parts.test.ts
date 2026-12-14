@@ -320,3 +320,18 @@ describe('startRelease', () => {
     ).rejects.toThrow('did not answer within 1 seconds')
   })
 })
+
+describe('what an administrator is told when cms serve itself is behind the release it runs', () => {
+  it('says to install and start it again, and says nothing when they are the same version', async () => {
+    const { staleServe } = await import('../src/serve/supervisor.ts')
+    // An update from the admin builds a new release and can't replace the program doing it.
+    const said = staleServe('1.25.0', { '@otwdesign/cli': '1.26.0', '@otwdesign/next': '1.26.0' })
+    expect(said).toContain('cms serve itself is still version 1.25.0')
+    expect(said).toContain('start cms serve again')
+    expect(said).toContain('1.26.0')
+    expect(staleServe('1.26.0', { '@otwdesign/cli': '1.26.0' })).toBeNull()
+    // Nothing to compare: a release that doesn't say, or a program that doesn't know itself.
+    expect(staleServe('1.26.0', {})).toBeNull()
+    expect(staleServe(undefined, { '@otwdesign/cli': '1.26.0' })).toBeNull()
+  })
+})

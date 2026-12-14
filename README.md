@@ -19,6 +19,7 @@ packages/admin-ui      @otwdesign/admin-ui: WordPress-style admin components (li
 packages/core          @otwdesign/core: the kernel (resolver, hooks, registries, services, router, migrations)
 packages/testing       @otwdesign/testing: boots the kernel on in-memory Postgres for plugin tests
 packages/cli           @otwdesign/cli: `cms generate`, `cms migrate`, `cms update`, `cms serve`
+packages/otw-cms       what `npx otw-cms` finds outside a site: it says so, and runs nothing of anyone else's
 packages/create-otw-cms  scaffolds a new site (`pnpm create otw-cms my-site`)
 plugins/mail-file      writes each email to a file, for development and tests
 ```
@@ -54,6 +55,11 @@ There's no database to set up: without `DATABASE_URL` the app uses embedded PGli
 The first visit to `/admin` creates the administrator account, as WordPress's installer does.
 
 ## Sites, hosting and updates
+
+Below, `cms update` and the like name the command's parts. In a site it is typed as
+`npx otw-cms update`, and a file that runs it without anyone typing (a script, a Dockerfile, a
+unit file) starts its file, `node node_modules/@otwdesign/cli/bin/cms.js update`. Never
+`npx cms`: the package named `cms` on npm is someone else's.
 
 - **A site owns** `cms.config.json`, `next.config.ts` (wrapped in `withCms()`), its storefront
   layout and styles (`src/app/(site)/layout.tsx`, `globals.css`), `.env` and its own routes.
@@ -122,7 +128,10 @@ The first visit to `/admin` creates the administrator account, as WordPress's in
 - **Behind a reverse proxy** (nginx, Caddy), Next.js sees its own address, not the visitor's.
   Set `CMS_TRUST_PROXY=1` so the admin trusts `X-Forwarded-Host` and `X-Forwarded-Proto`, or set
   `SITE_URL` (the site address on Settings › General); until one is set, admin forms answer 403.
-  `cms serve` sets `CMS_TRUST_PROXY` for its releases.
+  With `CMS_TRUST_PROXY`, name the one header the proxy writes each visitor's address in,
+  `CMS_ADDRESS_HEADER` (`x-forwarded-for`, `x-real-ip`): without it every visitor is counted as
+  the proxy and they share each rate limit. `cms serve` sets both for its releases, and reads
+  `CMS_ADDRESS_HEADER` itself for a proxy in front of it.
 - **Adding and removing plugins.** `cms plugin add @acme/forum` and `cms plugin remove` edit
   `package.json` and `cms.config.json`, install and regenerate. From the admin, Plugins › Add
   Plugin lists the packages tagged `otw-cms-plugin` on npm, or takes a package name, and Delete

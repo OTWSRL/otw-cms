@@ -102,15 +102,74 @@ export function detectPackageManager(userAgent = process.env.npm_config_user_age
   return /** @type {PackageManager} */ (['pnpm', 'yarn', 'bun'].includes(name) ? name : 'npm')
 }
 
+/** Where an install puts the command's file in a site that stands alone. */
+const CMS_FILE = 'node_modules/@otwdesign/cli/bin/cms.js'
+
 /**
- * The `cms` command, as everything the scaffolder writes starts it: the file itself, in the
- * site's own `node_modules`. Never by its name. The name `cms` on npm is someone else's
- * package, and whatever looks a command up by name finds that one where the site's own isn't:
- * npx and bunx download it, or run it from their cache, and every runner falls back to a `cms`
- * installed for the whole machine or standing on the path. A path has one meaning: this
- * site's command, or "no such file".
+ * The command, as every file the scaffolder writes starts it: the file itself, in the site's
+ * own `node_modules`. Never by a name. The name `cms` on npm is someone else's package, and
+ * whatever looks a command up by name finds that one where the site's own isn't: npx and bunx
+ * download it or run it from their cache, and a script runs whichever package last put the
+ * name into `node_modules/.bin`.
  */
-export const CMS = 'node node_modules/@otwdesign/cli/bin/cms.js'
+export const CMS = `node ${CMS_FILE}`
+
+/**
+ * How a person types the command: by the name whose package on npm is the project's own, so a
+ * folder without the site's install ends at that package, which only says so.
+ */
+export const TYPED = 'npx otw-cms'
+
+/**
+ * The command for the files of a site made in `target`. In a workspace whose package manager
+ * puts every member's packages in the folder above (npm, Yarn and Bun do; pnpm links them into
+ * the member), the file is there, and a script that named the site's own `node_modules` would
+ * find nothing.
+ *
+ * @param {string} target
+ * @param {PackageManager} packageManager
+ */
+export async function cmsFor(target, packageManager) {
+  if (packageManager === 'pnpm') return CMS
+  const site = resolve(target)
+  for (let folder = resolve(site, '..'), up = '../'; ; up += '../') {
+    const manifest = await readFile(join(folder, 'package.json'), 'utf8').then(
+      (raw) => /** @type {{ workspaces?: unknown }} */ (JSON.parse(raw)),
+      () => null,
+    )
+    const listed = Array.isArray(manifest?.workspaces)
+      ? manifest.workspaces
+      : /** @type {{ packages?: unknown }} */ (manifest?.workspaces)?.packages
+    if (Array.isArray(listed)) {
+      const member = relative(folder, site).split(sep).join('/')
+      const holds = listed.some(
+        (pattern) => typeof pattern === 'string' && memberPattern(pattern).test(member),
+      )
+      // A path with a space in it would be two words to a shell: left to the owner.
+      return holds && /^[\w@./-]+$/.test(up) ? `node ${up}${CMS_FILE}` : CMS
+    }
+    const above = resolve(folder, '..')
+    if (above === folder) return CMS
+    folder = above
+  }
+}
+
+/**
+ * A workspace's pattern for its members (`apps/*`, `site`, `packages/**`) as a test of a path.
+ *
+ * @param {string} pattern
+ */
+function memberPattern(pattern) {
+  const source = pattern
+    .replace(/^\.\//, '')
+    .replace(/\/$/, '')
+    .split(/(\*\*|\*)/)
+    .map((/** @type {string} */ part) =>
+      part === '**' ? '.*' : part === '*' ? '[^/]+' : part.replace(/[.+?^${}()|[\]\\]/g, '\\$&'),
+    )
+    .join('')
+  return new RegExp(`^${source}$`)
+}
 
 /** Each package manager's commands. */
 const COMMANDS = {
@@ -195,9 +254,10 @@ export default withCms({ turbopack: { root }, outputFileTracingRoot: root })
  *   pluginVersions: Record<string, string>
  *   link?: Record<string, string>
  *   target: string
- * }} input
+ *   cms: string
+ * }} input `cms` is how the site's scripts start the command: `cmsFor()`.
  */
-function packageJson({ name, version, plugins, pluginVersions, link, target }) {
+function packageJson({ name, version, plugins, pluginVersions, link, target, cms }) {
   /**
    * The CMS's packages at this release; plugins at their own newest version.
    *
@@ -216,12 +276,12 @@ function packageJson({ name, version, plugins, pluginVersions, link, target }) {
     private: true,
     type: 'module',
     scripts: {
-      dev: `${CMS} generate && next dev`,
-      build: `${CMS} generate && next build`,
+      dev: `${cms} generate && next dev`,
+      build: `${cms} generate && next build`,
       // For several instances or serverless: migrate before the new version takes traffic.
-      'build:deploy': `${CMS} generate && ${CMS} migrate --no-backup && next build`,
+      'build:deploy': `${cms} generate && ${cms} migrate --no-backup && next build`,
       start: 'next start',
-      typecheck: `${CMS} generate && next typegen && tsc --noEmit`,
+      typecheck: `${cms} generate && next typegen && tsc --noEmit`,
     },
     dependencies: sorted({
       ...Object.fromEntries([...CORE, ...plugins].map((pkg) => [pkg, spec(pkg)])),
@@ -271,6 +331,7 @@ export async function scaffold({
   await rename(join(target, 'gitignore'), join(target, '.gitignore'))
 
   const commands = COMMANDS[packageManager]
+  const cms = await cmsFor(target, packageManager)
   for (const file of PLACEHOLDER_FILES) {
     const path = join(target, file)
     await writeFile(
@@ -278,9 +339,10 @@ export async function scaffold({
       (await readFile(path, 'utf8'))
         .replaceAll('{{name}}', name)
         .replaceAll('{{run}}', commands.run)
-        .replaceAll('{{cms}}', CMS)
+        .replaceAll('{{cms}}', cms)
+        .replaceAll('{{typed}}', packageManager === 'bun' ? 'bunx otw-cms' : TYPED)
         .replaceAll('{{ci_install}}', commands.ciInstall)
-        .replaceAll('{{docker_migrate}}', execForm([...CMS.split(' '), 'migrate'])),
+        .replaceAll('{{docker_migrate}}', execForm([...cms.split(' '), 'migrate'])),
     )
   }
   const linked = link ? await workspacePackages(resolve(link)) : undefined
@@ -292,6 +354,7 @@ export async function scaffold({
     pluginVersions,
     link: linked,
     target: resolve(target),
+    cms,
   })
   await writeFile(join(target, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`)
   await writeFile(

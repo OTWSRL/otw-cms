@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { access } from 'node:fs/promises'
@@ -65,6 +66,13 @@ async function standaloneSite(root: string): Promise<void> {
   )
 }
 
+/** The version of this program: the `cms serve` that is running, whatever it goes on to build. */
+const OWN_VERSION = (
+  JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as {
+    version: string
+  }
+).version
+
 /**
  * `cms serve`: runs the site from built releases behind a proxy on the public port, and applies
  * updates from the admin. Resolves once it is serving; stops on SIGINT or SIGTERM.
@@ -128,7 +136,7 @@ export async function serve(options: ServeOptions): Promise<void> {
       save: (state) => saveState(stateFile, state),
       now: () => new Date(),
     },
-    { database },
+    { database, ownVersion: OWN_VERSION },
   )
 
   Object.assign(routes, {

@@ -147,7 +147,7 @@ export async function checkSite(root: string): Promise<NamedStart[]> {
   if (raw !== null) {
     let manifest: ManifestLike = {}
     try {
-      manifest = JSON.parse(raw.replace(/^﻿/, '')) as ManifestLike
+      manifest = JSON.parse(raw.replace(/^\uFEFF/, '')) as ManifestLike
     } catch {
       // A package.json that can't be read is the package manager's to complain about.
     }

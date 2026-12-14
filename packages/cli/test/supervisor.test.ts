@@ -176,6 +176,46 @@ describe('Supervisor', () => {
     expect(saved.at(-1)!.current).toBe('20261101-100200')
   })
 
+  it('says so when the release it switched to has a newer command than the cms serve that runs it', async () => {
+    // An update from the admin replaces the site, and can't replace the program doing it: the
+    // proxy and the update steps go on being the old version's until someone installs in the
+    // site's folder and starts cms serve again.
+    const h = harness()
+    const build = h.deps.build
+    h.deps.build = async (...args) => {
+      const built = await build(...args)
+      return { ...built, versions: { ...built.versions, '@otwdesign/cli': '1.26.0' } }
+    }
+    const supervisor = new Supervisor(state(), h.deps, {
+      database: 'postgres',
+      ownVersion: '1.25.0',
+    })
+    await supervisor.start(() => {})
+    supervisor.update({ packages: [FORUM] })
+    await supervisor.idle()
+    const { job } = supervisor.overview()
+    expect(job).toMatchObject({ status: 'succeeded' })
+    expect(job!.summary).toContain(`Updated: ${FORUM} 1.0.0 → 1.1.0.`)
+    expect(job!.summary).toContain('cms serve itself is still version 1.25.0')
+    expect(job!.summary).toContain('start cms serve again')
+
+    // The same version on both sides: nothing more to say.
+    const same = harness()
+    const sameBuild = same.deps.build
+    same.deps.build = async (...args) => {
+      const built = await sameBuild(...args)
+      return { ...built, versions: { ...built.versions, '@otwdesign/cli': '1.26.0' } }
+    }
+    const current = new Supervisor(state(), same.deps, {
+      database: 'postgres',
+      ownVersion: '1.26.0',
+    })
+    await current.start(() => {})
+    current.update({ packages: [FORUM] })
+    await current.idle()
+    expect(current.overview().job!.summary).toBe(`Updated: ${FORUM} 1.0.0 → 1.1.0.`)
+  })
+
   it('stops the old release before migrating the embedded database, and the proxy waits', async () => {
     const { supervisor, events } = await started('embedded')
     supervisor.update({})

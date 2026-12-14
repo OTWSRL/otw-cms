@@ -26,7 +26,7 @@ under Plugins in the admin.
 
 ## Hosting
 
-- **Your own server:** `{{cms}} serve` (instead of `{{run}} build` and `{{run}} start`). It
+- **Your own server:** `{{typed}} serve` (instead of `{{run}} build` and `{{run}} start`). It
   builds the site into a release, serves it on `PORT` (3000), and lets administrators update from
   Dashboard › Updates: it builds the update beside the running site, migrates the database (after
   a backup), switches over, and keeps the previous release for rollback. Keep it running with
@@ -45,20 +45,27 @@ under Plugins in the admin.
 
 ## Updating
 
-The `cms` command is this site's own: `@otwdesign/cli`, in its dependencies. It is started by
-its file, from the site's folder, after installing. Don't start it as `npx cms` or `bunx cms`:
-the package named `cms` on npm is someone else's, and both run that one wherever this site's
-own isn't installed.
+The site's command is `otw-cms`: `@otwdesign/cli`, in its dependencies. Type it in the site's
+folder, after installing:
 
 ```sh
-{{cms}} plugin add @acme/forum   # add a plugin; `cms plugin remove` takes one off
-{{cms}} update --check   # what's new, and which plugins support it
-{{cms}} update           # update core and plugins, install and regenerate
-{{cms}} migrate          # back up the database, then migrate (stop the site first)
-{{run}} build                # then restart
+{{typed}} plugin add @acme/forum   # add a plugin; `plugin remove` takes one off
+{{typed}} update --check           # what's new, and which plugins support it
+{{typed}} update                   # update core and plugins, install and regenerate
+{{typed}} migrate                  # back up the database, then migrate (stop the site first)
+{{run}} build                        # then restart
 ```
 
-`{{cms}} update forum` updates one plugin (`core` for the CMS itself), and `--plugins-only`
+**Never start it as `npx cms` or `bunx cms`.** The same command is also called `cms`, and the
+package of that name on npm is someone else's: where this site's own isn't installed, both run
+that package, with the site's database address and secret. The name `otw-cms` is the project's
+own on npm, and there it only says that nothing is installed.
+
+A file that runs the command without anyone typing it (the scripts in `package.json`, the
+Dockerfile, the update workflow, a systemd unit) starts the command's file instead:
+`{{cms}} …`.
+
+`{{typed}} update forum` updates one plugin (`core` for the CMS itself), and `--plugins-only`
 leaves the CMS alone. Plugins from a private or paid registry update with the registry and token
 in your `.npmrc`, as npm installs them.
 
@@ -68,6 +75,6 @@ releases on its own.
 On hosts that build from git, set `CMS_GITHUB_REPO` and `CMS_GITHUB_TOKEN` (see `.env.example`):
 Dashboard › Updates then starts `.github/workflows/cms-update.yml`, which opens a pull request
 with the update; it also runs weekly. Give it an `NPM_TOKEN` secret for private plugins. Or, by
-hand, `{{cms}} update --commit` puts the update on a new branch: push
+hand, `{{typed}} update --commit` puts the update on a new branch: push
 it and open a pull request. Migrations run in the deploy step as above, or from the admin's
 "Database update required" notice.

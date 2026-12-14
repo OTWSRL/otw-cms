@@ -288,7 +288,9 @@ How an update is applied depends on the hosting, so the admin talks to an update
 Next.js reports every request at its own address, so behind `cms serve`'s proxy (or nginx) the
 admin's same-site check refused every form. The site's origin is now the request's, `site.url`,
 or, with `CMS_TRUST_PROXY=1`, the forwarded host and protocol. `cms serve` passes those headers
-on, keeping an outer proxy's, and sets `CMS_TRUST_PROXY` for its releases.
+on, keeping an outer proxy's, and sets `CMS_TRUST_PROXY` for its releases. (Since 1.26.0 a
+visitor's address is read only from the one header named in `CMS_ADDRESS_HEADER`: see the
+handbook's Hosting › Reverse proxy.)
 
 ### Not in this milestone
 

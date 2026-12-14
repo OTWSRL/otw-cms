@@ -6,12 +6,14 @@ import { dirname, join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   CMS,
+  cmsFor,
   detectPackageManager,
   latestVersion,
   pluginPackage,
   scaffold,
   siteName,
   TEMPLATE,
+  TYPED,
 } from '../src/scaffold.js'
 
 /** Plugins' newest versions on the registry, as `npm view` would give them, for the tests. */
@@ -86,7 +88,7 @@ describe('scaffold', () => {
 
     const readme = await read(target, 'README.md')
     expect(readme).toMatch(/^# my-shop$/m)
-    expect(readme).toContain(`${CMS} update --check`)
+    expect(readme).toContain(`${TYPED} update --check`)
     expect(readme).not.toContain('{{')
 
     // The update workflow for git-based hosts, with this package manager's commands.
@@ -104,7 +106,7 @@ describe('scaffold', () => {
     const target = join(parent, 'site')
     await scaffold({ target, version: '0.1.0', packageManager: 'npm' })
     const readme = await read(target, 'README.md')
-    expect(readme).toContain(`${CMS} update --check`)
+    expect(readme).toContain(`${TYPED} update --check`)
     expect(readme).toContain('npm run build')
     const workflow = await read(target, '.github/workflows/cms-update.yml')
     expect(workflow).toContain("run: 'npm ci'")
@@ -156,18 +158,14 @@ describe('scaffold', () => {
       const dockerfile = await read(target, 'Dockerfile')
       const [command, ...args] = JSON.parse(/^ENTRYPOINT (\[.*\])$/m.exec(dockerfile)![1]!)
       execFileSync(command, [...args, '--no-backup'], { cwd: target, env, stdio: 'pipe' })
-      // Every line of the README and of the update workflow that runs the command.
-      const lines = [
-        ...(await read(target, 'README.md'))
-          .split('\n')
-          .filter((line) => /^node .*cms\.js /.test(line)),
-        ...(await read(target, '.github/workflows/cms-update.yml'))
-          .split('\n')
-          .map((line) => line.trim())
-          .filter((line) => /^node .*cms\.js /.test(line)),
-      ]
-      expect(lines.length).toBeGreaterThanOrEqual(7)
-      for (const line of lines) sh(line.replace(/\s+#.*$/, ''))
+      // Every line of the update workflow that runs the command.
+      const workflow = await read(target, '.github/workflows/cms-update.yml')
+      const lines = workflow
+        .split('\n')
+        .map((line) => line.trim())
+        .filter((line) => /^node .*cms\.js /.test(line))
+      expect(lines).toHaveLength(3)
+      for (const line of lines) sh(line)
       // And the site's own scripts.
       const { scripts } = JSON.parse(await read(target, 'package.json'))
       for (const name of ['dev', 'build', 'build:deploy', 'typecheck']) sh(scripts[name])
@@ -175,10 +173,6 @@ describe('scaffold', () => {
       const asked = (await read(target, 'own.log')).trim().split('\n')
       expect(asked).toEqual([
         'migrate --no-backup',
-        'plugin add @acme/forum',
-        'update --check',
-        'update',
-        'migrate',
         'plugin add @acme/forum --commit',
         'plugin remove @acme/forum --commit',
         'update core --commit',
@@ -191,30 +185,72 @@ describe('scaffold', () => {
       // Nothing else of that name, and no runner that fetches by name, was started.
       expect(existsSync(strangerLog)).toBe(false)
 
-      // No written file starts it any other way. The README's own warning names the two
-      // spellings it warns of.
-      const written = [
-        dockerfile,
-        await read(target, 'README.md'),
-        await read(target, '.github/workflows/cms-update.yml'),
-        JSON.stringify(scripts),
-      ]
-        .join('\n')
-        .replace('Don’t start it as `npx cms` or `bunx cms`', '')
-        .replace("Don't start it as `npx cms` or `bunx cms`", '')
-      expect(written).not.toMatch(/\b(npx|bunx|dlx|npm exec|pnpm exec|yarn exec)\b/)
-      // Where a file has commands to run (a code block, a workflow's script, the Dockerfile's
-      // instructions), none starts with the bare name. Prose may still call the command `cms`.
-      const blocks = [...(await read(target, 'README.md')).matchAll(/```sh\n([\s\S]*?)```/g)]
-      const commandLines = [
-        ...blocks.flatMap((block) => block[1]!.split('\n')),
-        ...(await read(target, '.github/workflows/cms-update.yml')).split('\n'),
-        ...dockerfile.split('\n').filter((line) => !line.startsWith('#')),
-      ].map((line) => line.trim())
-      expect(commandLines.filter((line) => /^(cms|then cms|&& cms)\b/.test(line))).toEqual([])
-      expect(commandLines.some((line) => line.startsWith(`${CMS} `))).toBe(true)
+      // No file that runs by itself looks a command up by a name: not `cms`, and not the
+      // project's own either, since whatever is in node_modules/.bin under a name belongs to
+      // the last package that put it there.
+      const runsByItself = [dockerfile, workflow, JSON.stringify(scripts)].join('\n')
+      expect(runsByItself).not.toMatch(/\b(npx|bunx|pnpx|dlx|npm exec|pnpm exec|yarn exec)\b/)
+      expect(runsByItself).not.toMatch(
+        /(^|[\s"'&|;(])(cms|otw-cms)\s+(generate|migrate|update|serve|plugin)\b/m,
+      )
+
+      // What a person types is the name the project owns on npm, and never the bare `cms`:
+      // every command line of the README's code blocks.
+      const readme = await read(target, 'README.md')
+      const typed = packageManager === 'bun' ? 'bunx otw-cms' : TYPED
+      const commandLines = [...readme.matchAll(/```sh\n([\s\S]*?)```/g)]
+        .flatMap((block) => block[1]!.split('\n'))
+        .map((line) => line.trim())
+        .filter((line) => / (cms|otw-cms)\b|^(cms|otw-cms)\b/.test(line.replace(/\s+#.*$/, '')))
+      expect(commandLines.length).toBeGreaterThanOrEqual(4)
+      for (const line of commandLines) expect(line.startsWith(`${typed} `), line).toBe(true)
+      // Outside the sentence that warns of them, the README names no `npx cms` or `bunx cms`.
+      const unwarned = readme.replace(/\*\*Never start it as `npx cms` or `bunx cms`\.\*\*/, '')
+      expect(unwarned).not.toMatch(/\b(npx|bunx|pnpm|yarn)\s+(--?[\w-]+\s+)*cms\b(?!-)/)
+      // And it says how a file that runs by itself starts the command.
+      expect(readme).toContain(`\`${CMS} …\``)
     },
   )
+
+  it('writes the path a workspace’s package manager hoists the command to', async () => {
+    // npm, Yarn and Bun put a workspace member's packages in the folder above; a script that
+    // named the member's own node_modules would find nothing there.
+    const root = join(parent, 'mono')
+    await mkdir(join(root, 'apps'), { recursive: true })
+    await writeFile(join(root, 'package.json'), JSON.stringify({ workspaces: ['apps/*', 'site'] }))
+    const hoisted = 'node ../../node_modules/@otwdesign/cli/bin/cms.js'
+    expect(await cmsFor(join(root, 'apps', 'shop'), 'npm')).toBe(hoisted)
+    expect(await cmsFor(join(root, 'apps', 'shop'), 'yarn')).toBe(hoisted)
+    expect(await cmsFor(join(root, 'apps', 'shop'), 'bun')).toBe(hoisted)
+    expect(await cmsFor(join(root, 'site'), 'npm')).toBe(
+      'node ../node_modules/@otwdesign/cli/bin/cms.js',
+    )
+    // pnpm links a member's packages into the member itself.
+    expect(await cmsFor(join(root, 'apps', 'shop'), 'pnpm')).toBe(CMS)
+    // A folder the workspace doesn't list is a site of its own, installed where it stands.
+    expect(await cmsFor(join(root, 'elsewhere', 'shop'), 'npm')).toBe(CMS)
+    expect(await cmsFor(join(root, 'apps', 'shop', 'deeper'), 'npm')).toBe(CMS)
+    // And so is a site with no workspace above it.
+    expect(await cmsFor(join(parent, 'alone'), 'npm')).toBe(CMS)
+
+    // The whole of what the scaffolder writes follows: scripts, Dockerfile, workflow.
+    const target = join(root, 'apps', 'shop')
+    await scaffold({ target, version: '0.1.0', packageManager: 'npm' })
+    const { scripts } = JSON.parse(await read(target, 'package.json'))
+    expect(scripts.build).toBe(`${hoisted} generate && next build`)
+    expect(await read(target, 'Dockerfile')).toContain(
+      'ENTRYPOINT ["node", "../../node_modules/@otwdesign/cli/bin/cms.js", "migrate"]',
+    )
+    expect(await read(target, '.github/workflows/cms-update.yml')).toContain(
+      `${hoisted} update $PACKAGES $PLUGINS_ONLY --commit`,
+    )
+    // A workspace written the other way npm takes it.
+    await writeFile(
+      join(root, 'package.json'),
+      JSON.stringify({ workspaces: { packages: ['apps/*'] } }),
+    )
+    expect(await cmsFor(join(root, 'apps', 'blog'), 'npm')).toBe(hoisted)
+  })
 
   it.each([
     ['pnpm', 'RUN corepack enable && pnpm install --frozen-lockfile && pnpm build'],
