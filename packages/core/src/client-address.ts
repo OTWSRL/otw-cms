@@ -47,21 +47,43 @@ export function fromConnection<T>(address: string, fn: () => T): T {
   return connection.run(address, fn)
 }
 
+/** A request's address, and whether it is the visitor's own. */
+export interface AddressRead {
+  /** What the request is counted by, or `null` when nothing says. */
+  address: string | null
+  /**
+   * Whether that address is the visitor's: the connection's own with no proxy in front, the
+   * named header's behind one. `false` behind a proxy whose header isn't named or held no
+   * address: `address` is then the proxy's. That is good for counting, where everyone sharing
+   * one count is the safe side, and for nothing that lets a request in by its address: a
+   * list that names the server or its network would let every visitor in.
+   */
+  visitor: boolean
+}
+
 /**
- * The address a request comes from, or `null` when nothing says: with `proxied`, what the
- * proxy says in `header`, the one the operator named; the connection's own otherwise, and when
- * no header is named or the named one holds no address.
+ * Where a request comes from: with `proxied`, what the proxy says in `header`, the one the
+ * operator named; the connection's own otherwise, and when no header is named or the named
+ * one holds no address.
  */
+export function readAddress(
+  headers: Headers,
+  proxied: boolean,
+  header: string | null = null,
+): AddressRead {
+  const own = cleanAddress(connection.getStore())
+  if (!proxied) return { address: own, visitor: own !== null }
+  const said = addressSaid((name) => headers.get(name) ?? undefined, header)
+  return said === undefined ? { address: own, visitor: false } : { address: said, visitor: true }
+}
+
+/** The address a request is counted by, or `null` when nothing says: see `readAddress()`. */
 export function clientAddress(
   headers: Headers,
   proxied: boolean,
   header: string | null = null,
 ): string | null {
-  if (proxied) {
-    const said = addressSaid((name) => headers.get(name) ?? undefined, header)
-    if (said !== undefined) return said
-  }
-  return cleanAddress(connection.getStore())
+  return readAddress(headers, proxied, header).address
 }
 
 /**

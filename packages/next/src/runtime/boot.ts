@@ -1,7 +1,13 @@
 import { createKernel, type Env, type Kernel, type MemoryCache } from '@otwdesign/core'
 import type { Database } from '@otwdesign/sdk'
 import type { Site } from '../site-registry'
-import { activePluginsFromEnv, migrationModeFromEnv, uploadsFromEnv } from './settings'
+import {
+  activePluginsFromEnv,
+  migrationModeFromEnv,
+  proxySettings,
+  sayProxySettings,
+  uploadsFromEnv,
+} from './settings'
 import { traceCollector } from './tracing'
 import { updateServiceFromEnv } from './updates'
 
@@ -25,7 +31,10 @@ export function bootSite(
   db: Database,
   { env = process.env, onChange, onJobQueued, cacheMemory }: BootOptions = {},
 ): Promise<Kernel> {
-  const trustProxy = ['1', 'true'].includes(env.CMS_TRUST_PROXY ?? '')
+  const { trustProxy, addressFromProxy, addressHeader } = proxySettings(env)
+  // Said once for the process: by the site's instrumentation when the server starts, or here,
+  // at the first boot, by a script or a site that has no instrumentation file.
+  sayProxySettings(env)
   return createKernel({
     plugins: site.plugins,
     admin: site.admin,
@@ -35,11 +44,9 @@ export function bootSite(
     env,
     secret: env.CMS_SECRET || undefined,
     trustProxy,
-    // Vercel is a proxy in front of every request, and writes the visitor's address itself.
-    addressFromProxy: trustProxy || env.VERCEL === '1',
-    // The one header the proxy writes that address in. Vercel's is X-Forwarded-For, which it
-    // sets itself whatever the visitor sent.
-    addressHeader: env.CMS_ADDRESS_HEADER || (env.VERCEL === '1' ? 'x-forwarded-for' : undefined),
+    addressFromProxy,
+    addressHeader,
+    addressNoticesSaid: true,
     // Webhooks and guarded requests stay off this machine and private networks unless told.
     allowPrivateAddresses: env.CMS_ALLOW_PRIVATE_ADDRESSES === '1',
     updates: updateServiceFromEnv(env),

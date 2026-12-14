@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { resolve } from 'node:path'
-import { activePluginsFromEnv, migrationModeFromEnv, uploadsFromEnv } from '../src/runtime/settings'
+import {
+  activePluginsFromEnv,
+  forgetProxySettingsSaid,
+  migrationModeFromEnv,
+  proxySettings,
+  sayProxySettings,
+  uploadsFromEnv,
+} from '../src/runtime/settings'
 
 describe('activePluginsFromEnv', () => {
   it('leaves activation to the database when unset or blank', () => {
@@ -46,5 +53,100 @@ describe('uploadsFromEnv', () => {
     for (const value of ['0', '-1', '64MB', '20000']) {
       expect(() => uploadsFromEnv({ CMS_MAX_UPLOAD_MB: value })).toThrow('CMS_MAX_UPLOAD_MB')
     }
+  })
+})
+
+describe('proxySettings', () => {
+  it('trusts no proxy and reads no header unless told', () => {
+    expect(proxySettings({})).toEqual({
+      trustProxy: false,
+      addressFromProxy: false,
+      addressHeader: undefined,
+      notices: [],
+    })
+  })
+
+  it('reads the header the operator named, behind the proxy they said they run', () => {
+    for (const yes of ['1', 'true', ' 1 ']) {
+      expect(proxySettings({ CMS_TRUST_PROXY: yes, CMS_ADDRESS_HEADER: 'x-real-ip' })).toEqual({
+        trustProxy: true,
+        addressFromProxy: true,
+        addressHeader: 'x-real-ip',
+        notices: [],
+      })
+    }
+  })
+
+  it('on Vercel reads Vercel’s own header, without either setting', () => {
+    expect(proxySettings({ VERCEL: '1' })).toEqual({
+      trustProxy: false,
+      addressFromProxy: true,
+      addressHeader: 'x-forwarded-for',
+      notices: [],
+    })
+    // The operator's own name wins there too.
+    expect(proxySettings({ VERCEL: '1', CMS_ADDRESS_HEADER: 'x-real-ip' }).addressHeader).toBe(
+      'x-real-ip',
+    )
+    // Only Vercel's own value is Vercel.
+    expect(proxySettings({ VERCEL: 'true' }).addressFromProxy).toBe(false)
+  })
+
+  it('says that every visitor is the proxy where a proxy is trusted and no header named', () => {
+    const { addressFromProxy, addressHeader, notices } = proxySettings({ CMS_TRUST_PROXY: '1' })
+    expect({ addressFromProxy, addressHeader }).toEqual({
+      addressFromProxy: true,
+      addressHeader: undefined,
+    })
+    expect(notices).toEqual([expect.stringContaining('CMS_ADDRESS_HEADER names no header')])
+  })
+
+  it('says when a setting is there and is not read', () => {
+    // A header named alone: the site trusts no proxy, so the header is the visitor's to write.
+    expect(proxySettings({ CMS_ADDRESS_HEADER: 'x-real-ip' }).notices).toEqual([
+      expect.stringContaining('the site trusts no proxy, so that header is not read'),
+    ])
+    // A yes the site doesn't read as one, with the header beside it.
+    for (const typed of ['TRUE', 'yes', 'on', '2']) {
+      const said = proxySettings({ CMS_TRUST_PROXY: typed, CMS_ADDRESS_HEADER: 'x-real-ip' })
+      expect(said.trustProxy, typed).toBe(false)
+      expect(said.notices, typed).toEqual([
+        expect.stringContaining(`CMS_TRUST_PROXY holds “${typed}”, which is not read as yes`),
+        expect.stringContaining('so that header is not read'),
+      ])
+    }
+    // A plain no is a no, and says nothing.
+    expect(proxySettings({ CMS_TRUST_PROXY: '0' }).notices).toEqual([])
+    expect(proxySettings({ CMS_TRUST_PROXY: 'false' }).notices).toEqual([])
+    // A name that isn't a header's.
+    expect(
+      proxySettings({ CMS_TRUST_PROXY: '1', CMS_ADDRESS_HEADER: 'x_real_ip' }).notices,
+    ).toEqual([
+      expect.stringContaining('isn’t a header’s name, and is ignored'),
+      expect.stringContaining('CMS_ADDRESS_HEADER names no header'),
+    ])
+  })
+})
+
+describe('sayProxySettings', () => {
+  it('says each notice once for the process, however many route bundles boot', () => {
+    forgetProxySettingsSaid()
+    const said: string[] = []
+    const say = (line: string) => said.push(line)
+    sayProxySettings({ CMS_TRUST_PROXY: '1' }, say)
+    sayProxySettings({ CMS_TRUST_PROXY: '1' }, say)
+    sayProxySettings({ CMS_TRUST_PROXY: '1' }, say)
+    expect(said).toEqual([expect.stringMatching(/^\[cms\] The site is behind a proxy it trusts/)])
+    forgetProxySettingsSaid()
+  })
+
+  it('says nothing where the settings are in order', () => {
+    forgetProxySettingsSaid()
+    const said: string[] = []
+    sayProxySettings({ CMS_TRUST_PROXY: '1', CMS_ADDRESS_HEADER: 'x-forwarded-for' }, (line) =>
+      said.push(line),
+    )
+    expect(said).toEqual([])
+    forgetProxySettingsSaid()
   })
 })

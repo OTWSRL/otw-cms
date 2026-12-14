@@ -3,8 +3,9 @@ import type { ApiKey, User } from '@otwdesign/sdk'
 import { sql } from 'drizzle-orm'
 import { describe, expect, it } from 'vitest'
 import { MAX_KEYS_PER_USER } from '../src/api-keys'
+import { fromConnection } from '../src/client-address'
 import type { Kernel } from '../src/kernel'
-import { bootKernel, formPost, ORIGIN, plugin, redirectOf, signIn } from './helpers'
+import { bootKernel, formPost, memoryLogger, ORIGIN, plugin, redirectOf, signIn } from './helpers'
 
 declare module '@otwdesign/sdk' {
   interface Capabilities {
@@ -230,6 +231,79 @@ describe('an API key', () => {
         error: 'That API key can’t be used from this address.',
       })
     }
+  })
+
+  it('is never let in by the proxy’s own address: its list is asked about the visitor, or nobody', async () => {
+    // A key good "only from the server and its network", as an owner makes one for a job that
+    // runs beside the site. Behind a proxy every request's connection is the proxy's, and the
+    // proxy is on that network: taken for the visitor's address, it would let in everyone
+    // who comes through the proxy.
+    const allowed = { allowedAddresses: ['127.0.0.1', '::1', '10.0.0.0/8'] }
+    const through = (kernel: Kernel, key: string, headers: Record<string, string> = {}) =>
+      fromConnection('10.0.0.5', () => call(kernel, '/orders', key, { headers }))
+
+    // The site trusts a proxy and nobody named its header: nothing says who the visitor is.
+    const logger = memoryLogger()
+    const unnamed = await site({ plugins: [shop], addressFromProxy: true, logger })
+    const first = await unnamed.make(unnamed.admin.user, ['shop.orders:read'], allowed)
+    const sent: Record<string, string>[] = [
+      {},
+      { 'x-real-ip': '10.0.0.9' },
+      { 'x-forwarded-for': '127.0.0.1' },
+    ]
+    for (const headers of sent) {
+      const response = await through(unnamed.kernel, first.key, headers)
+      expect(response.status, JSON.stringify(headers)).toBe(403)
+      expect(await response.json()).toEqual({
+        error: 'That API key can’t be used from this address.',
+      })
+    }
+    // Said, so the holder of an honest key learns why it stopped: once, not at every request.
+    const said = logger.entries.filter((entry) =>
+      entry.message.includes('An API key that is only good from some addresses was refused'),
+    )
+    expect(said).toHaveLength(1)
+    expect(said[0]!.level).toBe('error')
+    expect(said[0]!.message).toContain('CMS_ADDRESS_HEADER names no header')
+    // A key with no list is good from anywhere, as before.
+    const open = await unnamed.make()
+    expect((await through(unnamed.kernel, open.key)).status).toBe(200)
+
+    // A header named, and a request that came without it: the same, and the log says which.
+    const quiet = memoryLogger()
+    const named = await site({
+      plugins: [shop],
+      addressFromProxy: true,
+      addressHeader: 'x-real-ip',
+      logger: quiet,
+    })
+    const second = await named.make(named.admin.user, ['shop.orders:read'], allowed)
+    expect((await through(named.kernel, second.key)).status).toBe(403)
+    expect(
+      (await through(named.kernel, second.key, { 'x-forwarded-for': '10.0.0.9' })).status,
+    ).toBe(403)
+    expect(
+      quiet.entries.filter((entry) => entry.message.includes('was refused')).map((e) => e.message),
+    ).toEqual([expect.stringContaining('(x-real-ip) held no address')])
+    // What the proxy says in that header is the visitor: let in where the list names them.
+    expect((await through(named.kernel, second.key, { 'x-real-ip': '10.0.0.9' })).status).toBe(200)
+    expect((await through(named.kernel, second.key, { 'x-real-ip': '203.0.113.9' })).status).toBe(
+      403,
+    )
+
+    // With no proxy in front the connection is the visitor's own.
+    const direct = await site()
+    const third = await direct.make(direct.admin.user, ['shop.orders:read'], allowed)
+    expect((await through(direct.kernel, third.key)).status).toBe(200)
+    // And where the site trusts no proxy a named header is not read: the visitor wrote it.
+    const alone = await site({ plugins: [shop], addressHeader: 'x-real-ip' })
+    const fourth = await alone.make(alone.admin.user, ['shop.orders:read'], {
+      allowedAddresses: ['203.0.113.9'],
+    })
+    const forged = await fromConnection('198.51.100.1', () =>
+      call(alone.kernel, '/orders', fourth.key, { headers: { 'x-real-ip': '203.0.113.9' } }),
+    )
+    expect(forged.status).toBe(403)
   })
 })
 

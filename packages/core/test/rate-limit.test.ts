@@ -260,7 +260,13 @@ describe('who a request is counted as', () => {
 })
 
 describe('an API route with a rate limit', () => {
-  async function boot(options: { addressFromProxy?: boolean; addressHeader?: string } = {}) {
+  async function boot(
+    options: {
+      addressFromProxy?: boolean
+      addressHeader?: string
+      addressNoticesSaid?: boolean
+    } = {},
+  ) {
     const logger = memoryLogger()
     let handled = 0
     const kernel = await createKernel({
@@ -353,6 +359,47 @@ describe('an API route with a rate limit', () => {
     expect(said()[1]!.message).toContain('counting every visitor as the proxy')
     await post('10.0.0.1', { 'x-real-ip': '203.0.113.10' })
     expect(said()).toHaveLength(2)
+  })
+
+  it('leaves the start’s line to the site that already said it, and still speaks at the first limit', async () => {
+    // A site says it when its server starts, before any request; its kernels, one for each
+    // of its route bundles, don't say it three times more.
+    const { post, logger } = await boot({ addressFromProxy: true, addressNoticesSaid: true })
+    const said = () => logger.entries.filter((entry) => entry.level === 'error')
+    expect(said()).toHaveLength(0)
+    await post('10.0.0.1', { 'x-real-ip': '203.0.113.7' })
+    expect(said().map((entry) => entry.message)).toEqual([
+      expect.stringContaining('counting every visitor as the proxy'),
+    ])
+  })
+
+  it('says so when the header it names isn’t on a request, and counts that request as the proxy', async () => {
+    // The operator named X-Real-IP and the proxy writes X-Forwarded-For alone: every visitor
+    // is the proxy, and one who writes the named header themselves is believed. Only the
+    // operator can put that right, so the log tells them, a line a minute at most.
+    const { post, logger } = await boot({ addressFromProxy: true, addressHeader: 'x-real-ip' })
+    const said = () => logger.entries.filter((entry) => entry.level === 'error')
+    expect(said()).toHaveLength(0)
+    await post('10.0.0.1', { 'x-forwarded-for': '203.0.113.7' })
+    expect(said().map((entry) => entry.message)).toEqual([
+      expect.stringContaining('the header CMS_ADDRESS_HEADER names (x-real-ip) held no address'),
+    ])
+    await post('10.0.0.1', { 'x-forwarded-for': '203.0.113.8' })
+    expect((await post('10.0.0.1', { 'x-forwarded-for': '203.0.113.9' })).status).toBe(429)
+    expect(said()).toHaveLength(1)
+    // A request that carries the header is the visitor it names, and says nothing.
+    expect((await post('10.0.0.1', { 'x-real-ip': '203.0.113.9' })).status).toBe(200)
+    expect(said()).toHaveLength(1)
+  })
+
+  it('reads no header where the site trusts no proxy, whatever names one, and says so at boot', async () => {
+    const { post, logger } = await boot({ addressHeader: 'x-real-ip' })
+    expect(
+      logger.entries.filter((entry) => entry.level === 'error').map((entry) => entry.message),
+    ).toEqual([expect.stringContaining('the site trusts no proxy, so that header is not read')])
+    // Counted by the connection: a fresh header each time is still the same visitor.
+    for (let n = 0; n < 2; n++) await post('203.0.113.7', { 'x-real-ip': `198.51.100.${n}` })
+    expect((await post('203.0.113.7', { 'x-real-ip': '198.51.100.99' })).status).toBe(429)
   })
 
   it('counts by what the proxy says in the header the site names', async () => {

@@ -1,5 +1,5 @@
 import { resolve } from 'node:path'
-import type { Env } from '@otwdesign/core'
+import { addressNotices, type Env } from '@otwdesign/core'
 
 /**
  * `CMS_ACTIVE_PLUGINS` pins the active plugins and turns off activation in the admin. Unset,
@@ -50,4 +50,52 @@ export function uploadsFromEnv(env: Env): { dir: string; maxBytes: number } {
     dir: resolve(/* turbopackIgnore: true */ env.CMS_UPLOADS_DIR || DEFAULT_UPLOADS_DIR),
     maxBytes: Math.round(megabytes * 1024 * 1024),
   }
+}
+
+/** How the site reads who is asking, from its environment. */
+export interface ProxySettings {
+  /** `CMS_TRUST_PROXY`: a proxy of the operator's own is in front. */
+  trustProxy: boolean
+  /** Whether a visitor's address is what a proxy says: behind that proxy, or on Vercel. */
+  addressFromProxy: boolean
+  /** The header that proxy writes the address in, as typed; Vercel's own on Vercel. */
+  addressHeader: string | undefined
+  /** What whoever starts the site must be told; empty when the settings are in order. */
+  notices: string[]
+}
+
+export function proxySettings(env: Env): ProxySettings {
+  const typed = env.CMS_TRUST_PROXY?.trim() ?? ''
+  const trustProxy = ['1', 'true'].includes(typed)
+  // Vercel is a proxy in front of every request, and writes the visitor's address itself, in
+  // X-Forwarded-For, whatever the visitor sent.
+  const onVercel = env.VERCEL === '1'
+  const addressFromProxy = trustProxy || onVercel
+  const addressHeader = env.CMS_ADDRESS_HEADER || (onVercel ? 'x-forwarded-for' : undefined)
+  const notices = addressNotices(addressFromProxy, addressHeader)
+  // A value that means yes to its writer and nothing to the site is the site running without
+  // what it was told: said, not guessed at.
+  if (typed !== '' && !trustProxy && !['0', 'false'].includes(typed)) {
+    notices.unshift(
+      `CMS_TRUST_PROXY holds “${typed.slice(0, 20)}”, which is not read as yes: the site trusts no proxy. Behind a proxy you run, write CMS_TRUST_PROXY=1.`,
+    )
+  }
+  return { trustProxy, addressFromProxy, addressHeader, notices }
+}
+
+const shared = globalThis as typeof globalThis & { __otwProxySettingsSaid?: boolean }
+
+/**
+ * Says what `proxySettings()` has to say, once for the process: Next.js compiles a site's
+ * routes separately, and each copy of this file boots a kernel of its own.
+ */
+export function sayProxySettings(env: Env = process.env, say = console.error): void {
+  if (shared.__otwProxySettingsSaid) return
+  shared.__otwProxySettingsSaid = true
+  for (const notice of proxySettings(env).notices) say(`[cms] ${notice}`)
+}
+
+/** For tests: lets the next `sayProxySettings()` speak again. */
+export function forgetProxySettingsSaid(): void {
+  shared.__otwProxySettingsSaid = false
 }

@@ -1,5 +1,5 @@
 import { Agent, createServer, request, type IncomingHttpHeaders, type Server } from 'node:http'
-import { addressSaid } from '@otwdesign/core'
+import { addressHeaderName, addressSaid } from '@otwdesign/core'
 
 const MAINTENANCE = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -35,17 +35,22 @@ const isLoopback = (address: string) =>
 
 /**
  * The headers a release is sent for a request: the visitor's own, with who is asking said by
- * this proxy. A release believes those (limits on sign-in and on guesses count visitors by
- * `X-Real-IP`), so a visitor's own are never passed on: anyone can write a header, and a
- * fresh address in each request would be a fresh visitor each time.
+ * this proxy. A release believes `X-Real-IP` (`RELEASE_ADDRESS_ENV`), so a visitor's own is
+ * never passed on: anyone can write a header, and a fresh address in each request would be a
+ * fresh visitor each time.
  *
- * An outer proxy's word is taken from a connection from this machine (nginx or Caddy beside the
- * site, a tunnel), or from anywhere once the operator has said a proxy of theirs is in front
- * (`outerProxy`: `CMS_TRUST_PROXY` in the environment of `cms serve`), and only in the one
- * header the operator named (`named`: `CMS_ADDRESS_HEADER`). With no header named none is
- * believed, since nothing can tell which of its headers a proxy wrote (`addressSaid()` in the
- * core says why): the outer proxy's own address goes on, for every visitor behind it. One
- * address goes on to the release, in both headers.
+ * `X-Real-IP` is written only where this proxy knows the visitor's address:
+ * - a connection that isn't a proxy's is the visitor's own;
+ * - a proxy's connection (from this machine: nginx or Caddy beside the site, a tunnel; or
+ *   from anywhere once the operator has said a proxy of theirs is in front, `outerProxy`:
+ *   `CMS_TRUST_PROXY` in the environment of `cms serve`) is believed in the one header the
+ *   operator named (`named`: `CMS_ADDRESS_HEADER`), and in no other, since nothing can tell
+ *   which of its headers a proxy wrote (`addressSaid()` in the core says why).
+ *
+ * Where it doesn't know (a proxy's connection with no header named, or without the named
+ * header) it writes none. The release then counts the request with every other such one, and
+ * lets it into nothing that is allowed by address: sending the proxy's own address on as the
+ * visitor's would open an API key that is good "only from the server" to every visitor.
  */
 export function forwardedHeaders(
   incoming: IncomingHttpHeaders,
@@ -65,29 +70,109 @@ export function forwardedHeaders(
     }
     headers[name] = value
   }
-  const one = (value: string | string[] | undefined) =>
-    (Array.isArray(value) ? value.join(', ') : value)?.trim() || undefined
-  // What the outer proxy says of the visitor in the header the operator named, or the
-  // connection itself: with no name, every visitor behind that proxy is counted as the proxy.
-  const address = (proxied ? addressSaid((name) => one(incoming[name]), named) : undefined) ?? peer
-  headers['x-forwarded-for'] = address
-  headers['x-real-ip'] = address
+  const visitor = proxied ? saidBy(incoming, named) : peer
+  if (visitor !== undefined) headers['x-real-ip'] = visitor
+  // The chain as this proxy saw it, for whoever reads it; the release reads X-Real-IP.
+  headers['x-forwarded-for'] = visitor ?? peer
   headers['x-forwarded-proto'] ??= 'http'
   // An outer proxy's (nginx terminating TLS, say) says more than ours can.
   headers['x-forwarded-host'] ??= incoming.host ?? ''
   return headers
 }
 
+/** What an outer proxy says of the visitor in the header the operator named, if anything. */
+function saidBy(incoming: IncomingHttpHeaders, named: string | null): string | undefined {
+  const one = (value: string | string[] | undefined) =>
+    (Array.isArray(value) ? value.join(', ') : value)?.trim() || undefined
+  return addressSaid((name) => one(incoming[name]), named)
+}
+
+/** What `cms serve` tells each release about who is asking: this proxy, in `X-Real-IP`. */
+export const RELEASE_ADDRESS_ENV = { CMS_TRUST_PROXY: '1', CMS_ADDRESS_HEADER: 'x-real-ip' }
+
+/** Why a request's visitor isn't known to this proxy, or `null` when it is. */
+export type AddressProblem = 'unnamed' | 'missing' | 'untrusted'
+
 /**
- * Whether a request carries a proxy's word for the visitor's address while the operator has
- * named no header: none is believed then, so it's worth saying once, since only the operator
- * can say which header is the proxy's.
+ * What stands between a request and its visitor's address, for the operator to put right:
+ * - `unnamed`: it came from a proxy, and no header is named, so none is believed;
+ * - `missing`: it came from a proxy without the header that is named;
+ * - `untrusted`: it came from another machine carrying a proxy's headers, and nobody said a
+ *   proxy is there. (Or a visitor wrote them: then nothing needs doing.)
  */
-export function addressUnnamed(incoming: IncomingHttpHeaders, named: string | null): boolean {
-  return (
-    named === null &&
-    (incoming['x-real-ip'] !== undefined || incoming['x-forwarded-for'] !== undefined)
-  )
+export function addressProblem(
+  incoming: IncomingHttpHeaders,
+  peer: string,
+  outerProxy: boolean,
+  named: string | null,
+): AddressProblem | null {
+  if (outerProxy || isLoopback(peer)) {
+    if (named === null) {
+      // Once the operator has said a proxy is in front, every request is a proxy's. A
+      // connection from this machine may be a script's own: a proxy's shows by its headers.
+      return outerProxy || carriesProxyWord(incoming, null) ? 'unnamed' : null
+    }
+    return saidBy(incoming, named) === undefined ? 'missing' : null
+  }
+  return carriesProxyWord(incoming, named) ? 'untrusted' : null
+}
+
+/** The headers proxies say who is asking in, beside whichever the operator named. */
+const PROXY_WORDS = [
+  'x-real-ip',
+  'x-forwarded-for',
+  'forwarded',
+  'via',
+  'cf-connecting-ip',
+  'true-client-ip',
+  'x-client-ip',
+  'fastly-client-ip',
+  'fly-client-ip',
+]
+const carriesProxyWord = (incoming: IncomingHttpHeaders, named: string | null) =>
+  [...PROXY_WORDS, ...(named ? [named] : [])].some((name) => incoming[name] !== undefined)
+
+const NAME_IT =
+  'Set CMS_ADDRESS_HEADER in the environment of cms serve to the one header that proxy sets on every request: x-forwarded-for where it writes X-Forwarded-For (most proxies and load balancers), x-real-ip where it writes X-Real-IP, or your platform’s own.'
+
+/** What the operator is told, once for each kind of problem. */
+export function addressProblemNotice(
+  problem: AddressProblem,
+  peer: string,
+  named: string | null,
+): string {
+  switch (problem) {
+    case 'unnamed':
+      return `cms: requests come through a proxy in front of cms serve, and CMS_ADDRESS_HEADER names no header, so none of its headers is believed: its visitors are counted as one and share each rate limit, and an API key that is only good from some addresses is refused. ${NAME_IT}`
+    case 'missing':
+      return `cms: a request from a proxy in front of cms serve (${peer}) came without the header CMS_ADDRESS_HEADER names (${named}). Such requests are counted as one, and an API key that is only good from some addresses is refused for them. If your proxy doesn’t set that header on every request, name the one it does. ${NAME_IT}`
+    case 'untrusted':
+      return `cms: a request from ${peer} carried a proxy’s headers, which are not believed from there. If that address is a proxy of yours, set CMS_TRUST_PROXY=1 in the environment of cms serve and name the header it writes with CMS_ADDRESS_HEADER; otherwise nothing needs doing.`
+  }
+}
+
+/** How `cms serve` itself reads who is in front of it, from its environment. */
+export function proxyOptionsFromEnv(env: Record<string, string | undefined>): {
+  outerProxy: boolean
+  addressHeader: string | null
+  notices: string[]
+} {
+  const trust = env.CMS_TRUST_PROXY?.trim() ?? ''
+  const outerProxy = ['1', 'true'].includes(trust)
+  const addressHeader = addressHeaderName(env.CMS_ADDRESS_HEADER)
+  const notices: string[] = []
+  if (trust !== '' && !outerProxy && !['0', 'false'].includes(trust)) {
+    notices.push(
+      `cms: CMS_TRUST_PROXY holds “${trust.slice(0, 20)}”, which is not read as yes: a proxy on another machine is not believed. Write CMS_TRUST_PROXY=1.`,
+    )
+  }
+  if (env.CMS_ADDRESS_HEADER && !addressHeader) {
+    notices.push(
+      `cms: CMS_ADDRESS_HEADER isn’t a header’s name, and is ignored: it holds “${env.CMS_ADDRESS_HEADER.slice(0, 80)}”. A name is letters, digits and hyphens, such as x-forwarded-for.`,
+    )
+  }
+  if (outerProxy && !addressHeader) notices.push(addressProblemNotice('unnamed', '', null))
+  return { outerProxy, addressHeader, notices }
 }
 
 /** What `createProxy()` is told about where it stands. */
@@ -102,7 +187,7 @@ export interface ProxyOptions {
    * (`CMS_ADDRESS_HEADER`). Without it none is believed: see `forwardedHeaders()`.
    */
   addressHeader?: string | null
-  /** Told once, when a connection that isn't believed carried a proxy's headers. */
+  /** Told once for each kind of `AddressProblem` a request shows. */
   warn?: (message: string) => void
 }
 
@@ -114,28 +199,16 @@ export function createProxy(target: () => number | null, options: ProxyOptions =
   const agent = new Agent({ keepAlive: true })
   const outerProxy = options.outerProxy === true
   const named = options.addressHeader ?? null
-  let warned = false
-  let unnamed = false
+  // `unnamed` was said at start where the operator named a proxy and no header.
+  const said = new Set<AddressProblem>(outerProxy && named === null ? ['unnamed'] : [])
   return createServer((incoming, outgoing) => {
     const peer = incoming.socket.remoteAddress ?? ''
-    // A proxy on another machine that nobody told us of looks like one visitor sending
-    // proxy headers. Said once, so its operator learns why every visitor counts as one.
-    if (
-      !warned &&
-      !outerProxy &&
-      !isLoopback(peer) &&
-      incoming.headers['x-real-ip'] !== undefined
-    ) {
-      warned = true
-      options.warn?.(
-        `cms: a request from ${peer} carried X-Real-IP, which is not believed from there. If that address is a proxy of yours, set CMS_TRUST_PROXY=1 for cms serve; otherwise nothing needs doing.`,
-      )
-    }
-    if (!unnamed && (outerProxy || isLoopback(peer)) && addressUnnamed(incoming.headers, named)) {
-      unnamed = true
-      options.warn?.(
-        'cms: the proxy in front sent a visitor’s address in X-Forwarded-For or X-Real-IP, and CMS_ADDRESS_HEADER names neither, so neither is believed: its visitors are counted as one, and share each limit. Name the header your proxy writes, such as CMS_ADDRESS_HEADER=x-real-ip.',
-      )
+    // Only the operator can put these right, so each kind is said, once: a proxy on another
+    // machine that nobody told us of looks like one visitor sending a proxy's headers.
+    const problem = said.size < 3 ? addressProblem(incoming.headers, peer, outerProxy, named) : null
+    if (problem && !said.has(problem)) {
+      said.add(problem)
+      options.warn?.(addressProblemNotice(problem, peer, named))
     }
     const port = target()
     if (port === null) {
@@ -144,6 +217,8 @@ export function createProxy(target: () => number | null, options: ProxyOptions =
           'content-type': 'text/html; charset=utf-8',
           'retry-after': '10',
           'cache-control': 'no-store',
+          // The proxy's own page, like the site's: nobody else's frame shows it.
+          'x-frame-options': 'DENY',
         })
         .end(MAINTENANCE)
       return
@@ -167,7 +242,9 @@ export function createProxy(target: () => number | null, options: ProxyOptions =
     )
     upstream.on('error', () => {
       if (!outgoing.headersSent) {
-        outgoing.writeHead(502, { 'content-type': 'text/plain' }).end('Bad gateway')
+        outgoing
+          .writeHead(502, { 'content-type': 'text/plain', 'x-frame-options': 'DENY' })
+          .end('Bad gateway')
       } else {
         outgoing.destroy()
       }

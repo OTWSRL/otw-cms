@@ -6,6 +6,7 @@ import { drizzle } from 'drizzle-orm/pglite'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { createKernel, type KernelOptions } from '../src/kernel'
 import {
+  addressNotices,
   cleanAddress,
   currentTraceId,
   noteConnection,
@@ -407,6 +408,12 @@ describe('who a request comes from', () => {
     expect(heard.map((summary) => summary.ip)).toEqual(['10.0.0.1', '10.0.0.1', '10.0.0.1', null])
   })
 
+  it('reads no header where the site trusts no proxy, whatever names one', async () => {
+    const heard = await listening({ addressHeader: 'x-real-ip' })
+    await from({ 'x-real-ip': '6.6.6.6' }, '203.0.113.7')
+    expect(heard.map((summary) => summary.ip)).toEqual(['203.0.113.7'])
+  })
+
   it('is what a trusted proxy says in the header the site names: X-Real-IP, or the last of X-Forwarded-For', async () => {
     const real = await listening({ trustProxy: true, addressHeader: 'X-Real-IP' })
     // The other header is whatever the visitor sent, and says nothing.
@@ -506,6 +513,42 @@ describe('who a request comes from', () => {
     ]) {
       expect(cleanAddress(not)).toBeNull()
     }
+  })
+})
+
+describe('what a site is told about its address settings when it starts', () => {
+  it('is nothing when they are in order', () => {
+    expect(addressNotices(false, undefined)).toEqual([])
+    expect(addressNotices(false, '')).toEqual([])
+    expect(addressNotices(true, 'x-real-ip')).toEqual([])
+    expect(addressNotices(true, ' X-Forwarded-For ')).toEqual([])
+  })
+
+  it('is that every visitor is the proxy, where a proxy is trusted and no header is named', () => {
+    const [line, ...more] = addressNotices(true, undefined)
+    expect(more).toEqual([])
+    expect(line).toContain('CMS_ADDRESS_HEADER names no header')
+    expect(line).toContain('share each rate limit')
+    expect(line).toContain('an API key that is only good from some addresses is refused')
+    // No one header is right for every proxy: the line names both common ones.
+    expect(line).toContain('x-forwarded-for')
+    expect(line).toContain('x-real-ip')
+  })
+
+  it('is that a name which isn’t one is ignored', () => {
+    const lines = addressNotices(true, 'x real ip')
+    expect(lines).toHaveLength(2)
+    expect(lines[0]).toContain('CMS_ADDRESS_HEADER isn’t a header’s name, and is ignored')
+    expect(lines[1]).toContain('CMS_ADDRESS_HEADER names no header')
+    // What was typed is shown cut short: a value pasted there by mistake isn't spread out.
+    expect(addressNotices(false, `x_${'y'.repeat(300)}`)[0]!.length).toBeLessThan(260)
+  })
+
+  it('is that a header named alone is not read', () => {
+    const lines = addressNotices(false, 'cf-connecting-ip')
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toContain('CMS_ADDRESS_HEADER names cf-connecting-ip')
+    expect(lines[0]).toContain('set CMS_TRUST_PROXY=1 as well')
   })
 })
 

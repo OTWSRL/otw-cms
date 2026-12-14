@@ -87,9 +87,15 @@ export {
   TraceCollector,
   noteConnection,
   addressHeaderName,
+  addressNotices,
   addressSaid,
 } from './tracing'
-export { fromConnection, watchClientAddresses } from './client-address'
+export {
+  fromConnection,
+  readAddress,
+  watchClientAddresses,
+  type AddressRead,
+} from './client-address'
 export {
   DatabaseUpdateRequiredError,
   migrateSite,

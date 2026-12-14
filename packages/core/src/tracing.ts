@@ -185,9 +185,6 @@ function watchConnections(): void {
   })
 }
 
-/** The longest an address is written: IPv6 with an IPv4 tail. */
-const MAX_ADDRESS = 45
-
 /** An address as one IP, or `null`: without a port, brackets or the IPv4-in-IPv6 prefix. */
 export function cleanAddress(value: string | undefined): string | null {
   let text = value?.trim() ?? ''
@@ -197,8 +194,9 @@ export function cleanAddress(value: string | undefined): string | null {
   if (withPort) text = withPort[1]!
   if (/^::ffff:\d{1,3}(\.\d{1,3}){3}$/i.test(text)) text = text.slice(7)
   // Node takes an IPv6 address with a zone (`fe80::1%eth0`, the zone of any length) for an
-  // address. A header has no use for one, and what is believed here ends up in logs.
-  if (text.length > MAX_ADDRESS || text.includes('%')) return null
+  // address. A header has no use for one, and what is believed here ends up in logs. Without
+  // a zone nothing longer than an address (45 characters) is one.
+  if (text.includes('%')) return null
   return isIP(text) ? text.toLowerCase() : null
 }
 
@@ -215,8 +213,8 @@ export function cleanAddress(value: string | undefined): string | null {
  * neither. Nothing here can tell which header was the proxy's word. Four rules tried (X-Real-IP
  * first, X-Forwarded-For first, the two agreeing or one alone, one that repeats the connection
  * counting as not sent), and each ended by believing a header a visitor wrote, or nobody. The
- * caller then counts by the connection: every visitor as the proxy, which the site says at
- * start and whenever a limit is asked.
+ * caller then counts by the connection: every visitor as the proxy, which the site says when
+ * it starts (`addressNotices()`) and at the first limit it counts.
  *
  * `get` hands a header over whole: the proxy's word is at the end of `X-Forwarded-For`, and a
  * value cut short would end in whatever the visitor put there.
@@ -234,6 +232,39 @@ export function addressSaid(
 export function addressHeaderName(typed: string | undefined): string | null {
   const name = typed?.trim().toLowerCase() ?? ''
   return /^[a-z0-9][a-z0-9-]{0,63}$/.test(name) ? name : null
+}
+
+/** How to name the header, said wherever its absence is: no one header is right for every proxy. */
+export const NAME_THE_HEADER =
+  'Set CMS_ADDRESS_HEADER to the one header your proxy sets on every request, replacing whatever the visitor sent: x-forwarded-for where it writes X-Forwarded-For (most proxies and load balancers; its last address is read), x-real-ip where it writes X-Real-IP, or your platform’s own. See Hosting › Reverse proxy.'
+
+/**
+ * What whoever starts the site must be told about how visitors' addresses are read: nothing
+ * when the settings are in order. `proxied` is whether the site trusts a proxy for the
+ * address, `typed` what `CMS_ADDRESS_HEADER` holds as it was typed.
+ *
+ * Said when the server starts and not when a request first needs it: a site that counts every
+ * visitor as one is found in the start's log, before a visitor finds it.
+ */
+export function addressNotices(proxied: boolean, typed: string | undefined): string[] {
+  const named = addressHeaderName(typed)
+  const notices: string[] = []
+  if (typed && !named) {
+    notices.push(
+      `CMS_ADDRESS_HEADER isn’t a header’s name, and is ignored: it holds “${typed.slice(0, 80)}”. A name is letters, digits and hyphens, such as x-forwarded-for.`,
+    )
+  }
+  if (proxied && !named) {
+    notices.push(
+      `The site is behind a proxy it trusts (CMS_TRUST_PROXY), and CMS_ADDRESS_HEADER names no header: every visitor is counted as the proxy, all of them share each rate limit, and an API key that is only good from some addresses is refused. ${NAME_THE_HEADER}`,
+    )
+  }
+  if (!proxied && named) {
+    notices.push(
+      `CMS_ADDRESS_HEADER names ${named}, and the site trusts no proxy, so that header is not read: every visitor is counted by the connection’s own address, which behind a proxy is the proxy’s. Behind a proxy you run, set CMS_TRUST_PROXY=1 as well.`,
+    )
+  }
+  return notices
 }
 
 /**

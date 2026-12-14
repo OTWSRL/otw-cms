@@ -70,8 +70,8 @@ import {
   type ApiEntry,
   type LimitCheck,
 } from './api'
-import { clientAddress, clientKey, watchClientAddresses } from './client-address'
-import { addressHeaderName } from './tracing'
+import { clientAddress, clientKey, readAddress, watchClientAddresses } from './client-address'
+import { addressHeaderName, addressNotices, NAME_THE_HEADER } from './tracing'
 import { imageAddress, imageFile, imageResponse, type ImageFile } from './image-files'
 import { AuthError, createAuthService, type AuthService } from './auth'
 import { createSignInService, type SignInService } from './sign-in'
@@ -222,9 +222,14 @@ export interface KernelOptions {
   /**
    * The one header the proxy in front writes the visitor's address in (`x-real-ip`,
    * `x-forwarded-for`, `cf-connecting-ip`): only it is believed. Without it no header is, and
-   * every visitor behind the proxy is counted as the proxy; the site says so at start.
+   * every visitor behind the proxy is counted as the proxy; the site says so when it starts.
    */
   addressHeader?: string
+  /**
+   * The site has already said what `addressNotices()` gives for these settings, when its
+   * server started: the kernel then doesn't say it again at boot.
+   */
+  addressNoticesSaid?: boolean
   logger?: Logger
   /** Throw when a plugin fails to boot instead of booting without it. Use in tests and CI. */
   strict?: boolean
@@ -659,24 +664,25 @@ async function boot(
   const rateLimits = createRateLimiter(() => db.root)
   const addressFromProxy = options.addressFromProxy ?? options.trustProxy ?? false
   const addressHeader = addressHeaderName(options.addressHeader)
-  if (options.addressHeader && !addressHeader) {
-    logger.error('CMS_ADDRESS_HEADER isn’t a header’s name, and is ignored', {
-      given: options.addressHeader.slice(0, 80),
-    })
-  }
-  if (addressFromProxy && !addressHeader) {
-    // Said at every start, because nothing else can put it right: which header a proxy wrote
-    // the visitor's address in can't be told from here, so none is believed (`addressSaid()`).
-    logger.error(
-      'The site is behind a proxy it trusts (CMS_TRUST_PROXY), and CMS_ADDRESS_HEADER names no header: every visitor is counted as the proxy, and all of them share each limit. Name the one header your proxy writes the visitor’s address in, such as CMS_ADDRESS_HEADER=x-real-ip (see Hosting › Reverse proxy).',
-    )
+  // A site says these when its server starts (its instrumentation does, before any request).
+  // A kernel booted another way, by a script or a test, says them itself.
+  if (!options.addressNoticesSaid) {
+    for (const notice of addressNotices(addressFromProxy, options.addressHeader)) {
+      logger.error(notice)
+    }
   }
   let limitsDeclared = false
   let saidUnknown = 0
   let saidUnnamed = false
   let saidNoAddress = 0
+  let saidKeyRefused = 0
+  /** Why the address known for a request is the proxy's and not the visitor's. */
+  const notTheVisitors = () =>
+    addressHeader
+      ? `the header CMS_ADDRESS_HEADER names (${addressHeader}) held no address`
+      : 'CMS_ADDRESS_HEADER names no header'
   const limited: LimitCheck = async (request, what, limit, how) => {
-    const address = clientAddress(request.headers, addressFromProxy, addressHeader)
+    const { address, visitor } = readAddress(request.headers, addressFromProxy, addressHeader)
     if (how === 'give-back') {
       await rateLimits.giveBack(what, clientKey(address), limit)
       return null
@@ -685,7 +691,16 @@ async function boot(
       saidUnnamed = true
       // Once more where it bites: the first limit that is asked counts everyone together.
       logger.error(
-        'A rate limit is counting every visitor as the proxy, so one visitor can use up everyone’s: CMS_ADDRESS_HEADER names no header. Name the one your proxy writes the visitor’s address in (see Hosting › Reverse proxy).',
+        `A rate limit is counting every visitor as the proxy, so one visitor can use up everyone’s: CMS_ADDRESS_HEADER names no header. ${NAME_THE_HEADER}`,
+        { route: what },
+      )
+    }
+    if (addressFromProxy && addressHeader && !visitor && Date.now() - saidNoAddress > 60_000) {
+      saidNoAddress = Date.now()
+      // The operator named a header and this request came without it: a proxy that doesn't
+      // write that one, or a request that didn't come by the proxy. Counted with the proxy.
+      logger.error(
+        `A rate limit counted a request as the proxy: ${notTheVisitors()}. If your proxy doesn’t set that header on every request, every visitor shares one count, and one who writes it is believed. Under cms serve, the header to name is the one the proxy in front of cms serve sets, in the environment of cms serve. ${NAME_THE_HEADER}`,
         { route: what },
       )
     }
@@ -695,13 +710,31 @@ async function boot(
       // flood, and one visitor can use up everyone's. Loud, so it's put right.
       logger.error(
         addressFromProxy
-          ? 'A rate limit could not tell where a request came from: the header CMS_ADDRESS_HEADER names held no address, and the connection’s own isn’t known here. Such requests share one count (see Hosting › Reverse proxy).'
+          ? `A rate limit could not tell where a request came from: ${notTheVisitors()}, and the connection’s own isn’t known here. Such requests share one count (see Hosting › Reverse proxy).`
           : 'A rate limit could not tell where a request came from, so all visitors share one count. Behind a proxy or on a hosting platform, set CMS_TRUST_PROXY=1 and name the header it writes with CMS_ADDRESS_HEADER (see Hosting › Reverse proxy).',
         { route: what },
       )
     }
     const answer = await rateLimits.take(what, clientKey(address), limit)
     return answer.allowed ? null : answer.retryAfterSeconds
+  }
+  /**
+   * The address a key's list of allowed addresses is asked about: the visitor's own, or `null`
+   * (which no list allows) where only the proxy's is known. Counting a visitor as the proxy
+   * costs them a shared limit; allowing them as the proxy would open a key that is good "only
+   * from the server" to everyone who comes through it.
+   */
+  const addressToAllow = (request: Request): string | null => {
+    const { address, visitor } = readAddress(request.headers, addressFromProxy, addressHeader)
+    return visitor ? address : null
+  }
+  const keyRefusedByAddress = (request: Request) => {
+    const { visitor } = readAddress(request.headers, addressFromProxy, addressHeader)
+    if (visitor || Date.now() - saidKeyRefused < 60_000) return
+    saidKeyRefused = Date.now()
+    logger.error(
+      `An API key that is only good from some addresses was refused: behind the proxy the visitor’s address isn’t known, because ${notTheVisitors()}. ${NAME_THE_HEADER}`,
+    )
   }
 
   let sealed = false
@@ -2164,12 +2197,11 @@ async function boot(
     privacy,
     apiKeys,
     connections,
-    keyFor: (request, key, scope) =>
-      apiKeys.authenticate(
-        key,
-        scope,
-        clientAddress(request.headers, addressFromProxy, addressHeader),
-      ),
+    keyFor: async (request, key, scope) => {
+      const found = await apiKeys.authenticate(key, scope, addressToAllow(request))
+      if ('refused' in found && found.refused === 'address') keyRefusedByAddress(request)
+      return found
+    },
     keyLimited,
     listedOrigins,
     limited,

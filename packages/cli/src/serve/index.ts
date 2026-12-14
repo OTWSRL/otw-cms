@@ -3,12 +3,12 @@ import { once } from 'node:events'
 import { access } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
 import { join, resolve } from 'node:path'
-import { addressHeaderName, type UpdateRequest } from '@otwdesign/core'
+import type { UpdateRequest } from '@otwdesign/core'
 import { loadEnv } from '../site.ts'
 import { detectPackageManager, packageName, planInstall, planRemove, planSite } from '../update.ts'
 import { ControlError, createControlServer } from './control.ts'
 import { startRelease } from './processes.ts'
-import { createProxy } from './proxy.ts'
+import { createProxy, proxyOptionsFromEnv, RELEASE_ADDRESS_ENV } from './proxy.ts'
 import { buildRelease, migrateRelease, removeRelease, writeBack } from './releases.ts'
 import { backupDatabase, loadState, restoreDatabase, saveState } from './state.ts'
 import { Supervisor, type Log } from './supervisor.ts'
@@ -92,8 +92,7 @@ export async function serve(options: ServeOptions): Promise<void> {
     CMS_SUPERVISOR_TOKEN: token,
     // The proxy in front is ours: the visitor's origin comes from its X-Forwarded headers,
     // and their address from the X-Real-IP it writes itself, whatever the outer proxy's is.
-    CMS_TRUST_PROXY: '1',
-    CMS_ADDRESS_HEADER: 'x-real-ip',
+    ...RELEASE_ADDRESS_ENV,
     // Every release uses the site's database and uploads, wherever its own copy of the code is.
     ...(database === 'embedded' ? { CMS_DATA_DIR: dataDir } : {}),
     CMS_UPLOADS_DIR: resolve(root, env.CMS_UPLOADS_DIR || '.data/uploads'),
@@ -153,13 +152,11 @@ export async function serve(options: ServeOptions): Promise<void> {
   })
 
   await supervisor.start(output)
-  const proxy = createProxy(() => supervisor.target(), {
-    // Said by the operator, for `cms serve` itself: a proxy of theirs, on another machine, is
-    // in front. (One on this machine is known by its connection.)
-    outerProxy: ['1', 'true'].includes(env.CMS_TRUST_PROXY ?? ''),
-    addressHeader: addressHeaderName(env.CMS_ADDRESS_HEADER),
-    warn: output,
-  })
+  // Said by the operator, for `cms serve` itself: a proxy of theirs is in front, and which
+  // header it writes. (A proxy on this machine is known by its connection.)
+  const { outerProxy, addressHeader, notices } = proxyOptionsFromEnv(env)
+  for (const notice of notices) output(notice)
+  const proxy = createProxy(() => supervisor.target(), { outerProxy, addressHeader, warn: output })
   proxy.listen(options.port, options.hostname)
   await once(proxy, 'listening')
   output(`cms: serving on http://${options.hostname}:${options.port} (${database} database)`)
