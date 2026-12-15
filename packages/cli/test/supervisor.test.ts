@@ -1,9 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import { ControlError } from '../src/serve/control.ts'
-import { Supervisor, type ServeState, type SupervisorDeps } from '../src/serve/supervisor.ts'
+import {
+  ADDRESS_RULES_SINCE,
+  beforeAddressRules,
+  OLDER_RELEASE_NOTE,
+  Supervisor,
+  type ServeState,
+  type SupervisorDeps,
+} from '../src/serve/supervisor.ts'
 import type { UpdatePlan } from '../src/update.ts'
 
 const FORUM = '@acme/forum'
+/** The CMS a release has installed: one that has today's rules for visitors' addresses. */
+const CMS = { '@otwdesign/next': '1.26.0' }
 
 const plan = (changes: UpdatePlan['changes'], extra: Partial<UpdatePlan> = {}): UpdatePlan => ({
   core: null,
@@ -60,7 +69,7 @@ function harness(
       events.push(`build ${id} ${changes.map((c) => `${c.name}@${c.to}`).join(' ')}`)
       fail('build', id)
       // What the release runs: the forum, and whatever was added and not removed.
-      const versions: Record<string, string> = { [FORUM]: '1.0.0' }
+      const versions: Record<string, string> = { ...CMS, [FORUM]: '1.0.0' }
       for (const change of changes) {
         if (change.to === '') delete versions[change.name]
         else versions[change.name] = change.to
@@ -113,7 +122,7 @@ const live = (id: string, version = '1.0.0'): ServeState['releases'][number] => 
   id,
   dir: `/site/.cms/releases/${id}`,
   createdAt: '2026-10-31T09:00:00.000Z',
-  versions: { [FORUM]: version },
+  versions: { ...CMS, [FORUM]: version },
   status: 'live',
 })
 
@@ -402,7 +411,7 @@ describe('Supervisor', () => {
       status: 'succeeded',
       summary: `Installed ${WIKI} 2.1.0. Activate it on the Plugins screen.`,
     })
-    expect(overview.current?.versions).toEqual({ [FORUM]: '1.0.0', [WIKI]: '2.1.0' })
+    expect(overview.current?.versions).toEqual({ ...CMS, [FORUM]: '1.0.0', [WIKI]: '2.1.0' })
 
     // Rolling back takes it off the site's own files again.
     events.length = 0
@@ -439,7 +448,7 @@ describe('Supervisor', () => {
       status: 'succeeded',
       summary: `Removed ${FORUM}.`,
     })
-    expect(supervisor.overview().current?.versions).toEqual({})
+    expect(supervisor.overview().current?.versions).toEqual(CMS)
   })
 
   it('records a check, including one that fails', async () => {
@@ -497,5 +506,99 @@ describe('Supervisor', () => {
       'r3',
       '20261101-100200',
     ])
+  })
+})
+
+describe('a release from before the rules for visitors’ addresses', () => {
+  it('is known by the version of the CMS it has installed, and taken for one where that isn’t known', () => {
+    expect(ADDRESS_RULES_SINCE).toBe('1.26.0')
+    const older = (version: string | undefined, own?: string) =>
+      beforeAddressRules(version === undefined ? {} : { '@otwdesign/next': version }, own)
+    expect(older('1.25.0')).toBe(true)
+    expect(older('1.25.9')).toBe(true)
+    expect(older('0.9.0')).toBe(true)
+    expect(older('1.26.0')).toBe(false)
+    expect(older('1.26.1')).toBe(false)
+    expect(older('2.0.0')).toBe(false)
+    // Not known, or not a version: named too little costs a shared limit, too much lets a
+    // stranger in.
+    expect(older(undefined)).toBe(true)
+    expect(older('workspace:*')).toBe(true)
+    expect(older('')).toBe(true)
+    expect(beforeAddressRules({ '@otwdesign/core': '1.26.0', '@acme/forum': '9.0.0' })).toBe(true)
+    // A release of this program's own version has this program's rules: a checkout of the
+    // CMS between two releases, whose packages still carry the last one's number.
+    expect(older('1.25.0', '1.25.0')).toBe(false)
+    expect(older('1.24.0', '1.25.0')).toBe(true)
+    expect(older('1.25.0', '1.26.0')).toBe(true)
+  })
+
+  it('is what the proxy is told while it answers, from the moment it does and no later', async () => {
+    const old = {
+      ...live('r0'),
+      versions: { '@otwdesign/next': '1.25.0' },
+      status: 'previous' as const,
+    }
+    const h = harness()
+    // Asked as each release starts: by then the one before must not be the answer any more.
+    const start = h.deps.start
+    const at: boolean[] = []
+    const supervisor = new Supervisor(state({ releases: [old, live('r1')] }), h.deps, {
+      database: 'postgres',
+      ownVersion: '1.26.0',
+    })
+    h.deps.start = async (...args) => {
+      at.push(supervisor.older())
+      return start(...args)
+    }
+    await supervisor.start(() => {})
+    expect(supervisor.older()).toBe(false)
+    expect(h.said).toEqual([])
+
+    supervisor.rollback('r0')
+    await supervisor.idle()
+    expect(supervisor.older()).toBe(true)
+    const { job } = supervisor.overview()
+    // In the job's last word, which the older release's own screen shows; in its log; and
+    // in cms serve's own.
+    expect(job!.summary).toBe(`Rolled back. ${OLDER_RELEASE_NOTE}`)
+    expect(job!.summary).toContain(
+      'names it only visitors that connect from the internet themselves',
+    )
+    expect(job!.log.at(-1)).toBe(`cms: ${OLDER_RELEASE_NOTE}`)
+    expect(h.said).toEqual([`cms: ${OLDER_RELEASE_NOTE}`])
+
+    // Updated again: the new release has the rules, from its switch on.
+    supervisor.update({ packages: [FORUM] })
+    await supervisor.idle()
+    expect(supervisor.older()).toBe(false)
+    // While each next release was only starting, the one still answering was the answer.
+    expect(at).toEqual([false, false, true])
+  })
+
+  it('is said when cms serve starts on one, as after a restart on the release on record', async () => {
+    const h = harness()
+    const supervisor = new Supervisor(
+      state({ releases: [{ ...live('r1'), versions: { '@otwdesign/next': '1.25.0' } }] }),
+      h.deps,
+      { database: 'embedded', ownVersion: '1.26.0' },
+    )
+    await supervisor.start(() => {})
+    expect(supervisor.older()).toBe(true)
+    expect(h.said).toEqual([`cms: ${OLDER_RELEASE_NOTE}`])
+  })
+
+  it('says only "Rolled back." where the release gone back to has the rules', async () => {
+    const h = harness()
+    const supervisor = new Supervisor(
+      state({ releases: [{ ...live('r0'), status: 'previous' }, live('r1')] }),
+      h.deps,
+      { database: 'postgres' },
+    )
+    await supervisor.start(() => {})
+    supervisor.rollback('r0')
+    await supervisor.idle()
+    expect(supervisor.overview().job!.summary).toBe('Rolled back.')
+    expect(h.said).toEqual([])
   })
 })

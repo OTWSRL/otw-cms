@@ -4,18 +4,20 @@ import { describe, expect, it } from 'vitest'
 import {
   addressForList,
   fromConnection,
+  fromUntoldProxy,
+  proxyWords,
   readAddress,
   watchClientAddresses,
   type AddressRead,
-  type Front,
 } from '../src/client-address'
 import type { Kernel } from '../src/kernel'
-import { bootKernel, createDb, memoryLogger, ORIGIN, plugin, signIn } from './helpers'
+import { isNear, rangeIsNear } from '../src/near'
+import { bootKernel, memoryLogger, ORIGIN, plugin, signIn } from './helpers'
 
 // Whose word an address is, and what it may be used for. An address of this machine or a
 // private network is where a proxy connects from, with every caller behind it, and what a
-// visitor writes into a header to seem to be the server. So it lets a request in only where
-// the site knows it for the caller's own.
+// visitor writes into a header to seem to be the server. Nothing a site is told tells those
+// from a caller that is really there, so such an address lets a request into nothing.
 
 const read = (address: string | null, more: Partial<AddressRead> = {}): AddressRead => ({
   address,
@@ -24,58 +26,169 @@ const read = (address: string | null, more: Partial<AddressRead> = {}): AddressR
   forwardedFor: false,
   ...more,
 })
-const NOTHING_TOLD: Front = { proxied: false, vouched: false, direct: false }
-const DIRECT: Front = { proxied: false, vouched: false, direct: true }
-const PROXIED: Front = { proxied: true, vouched: false, direct: false }
-const UNDER_SERVE: Front = { proxied: true, vouched: true, direct: false }
+
+// From IANA's registries of special-purpose addresses, with the forms that carry an IPv4
+// address inside an IPv6 one.
+const NEAR = [
+  '127.0.0.1',
+  '127.255.255.254',
+  '10.0.0.5',
+  '172.16.3.3',
+  '172.31.255.255',
+  '192.168.1.20',
+  '169.254.169.254',
+  '100.64.0.9',
+  '100.127.255.255',
+  '0.0.0.0',
+  '0.1.2.3',
+  '192.0.0.8',
+  '198.18.0.5',
+  '198.19.255.255',
+  '224.0.0.1',
+  '240.0.0.1',
+  '255.255.255.255',
+  '::',
+  '::1',
+  '::10.0.0.1',
+  '100::1',
+  '64:ff9b:1::1',
+  'fc00::1',
+  'fd00::5',
+  'fe80::1',
+  'fec0::1',
+  'ff02::1',
+  // IPv4 written inside IPv6, three ways.
+  '::ffff:10.0.0.1',
+  '::ffff:a00:1',
+  '::ffff:127.0.0.1',
+  '64:ff9b::10.0.0.1',
+  '64:ff9b::7f00:1',
+  '64:ff9b::c0a8:101',
+  '2002:a00:1::1',
+  '2002:7f00:1::',
+  '2002:c0a8:101:5::9',
+  '2002:c612:5::1',
+]
+const NOT_NEAR = [
+  '203.0.113.9',
+  '8.8.8.8',
+  '1.1.1.1',
+  '100.63.255.255',
+  '100.128.0.1',
+  '172.15.255.255',
+  '172.32.0.1',
+  '192.0.1.1',
+  '192.167.255.255',
+  '192.169.0.1',
+  '198.17.255.255',
+  '198.20.0.1',
+  '223.255.255.255',
+  '2001:db8::9',
+  '2606:4700::1111',
+  '2001:4860:4860::8888',
+  '::ffff:8.8.8.8',
+  '64:ff9b::808:808',
+  '2002:808:808::1',
+  '2003::1',
+  'fbff::1',
+]
+
+describe('an address no visitor from the internet has', () => {
+  it.each(NEAR)('is %s', (address) => {
+    expect(isNear(address)).toBe(true)
+    expect(rangeIsNear(address, address.includes(':') ? 128 : 32)).toBe(true)
+  })
+  it.each(NOT_NEAR)('is not %s', (address) => {
+    expect(isNear(address)).toBe(false)
+    expect(rangeIsNear(address, address.includes(':') ? 128 : 32)).toBe(false)
+  })
+
+  it('is not what is no address at all', () => {
+    for (const text of ['', 'localhost', '10.0.0', '10.0.0.5/8', '127.1', '1.2.3.4:80']) {
+      expect(isNear(text), text).toBe(false)
+    }
+    // With the interface it came by, a link-local address is still one.
+    expect(isNear('fe80::1%en0')).toBe(true)
+  })
+
+  it.each([
+    ['0.0.0.0', 0],
+    ['8.0.0.0', 5],
+    ['128.0.0.0', 1],
+    ['192.0.0.0', 8],
+    ['198.0.0.0', 8],
+    ['::', 0],
+    ['::ffff:0:0', 96],
+    ['::ffff:a00:0', 104],
+    ['64:ff9b::', 96],
+    ['64:ff9b::', 32],
+    ['2002::', 16],
+    ['2002:a00::', 24],
+    ['2000::', 3],
+    ['f000::', 4],
+  ] as const)('is somewhere in the range %s/%i', (address, prefix) => {
+    expect(rangeIsNear(address, prefix)).toBe(true)
+  })
+
+  it.each([
+    ['203.0.113.0', 24],
+    ['8.8.8.0', 24],
+    ['11.0.0.0', 8],
+    ['2001:db8::', 32],
+    ['2606:4700::', 32],
+    ['64:ff9b::808:800', 120],
+    ['2002:808:808::', 48],
+  ] as const)('is nowhere in the range %s/%i', (address, prefix) => {
+    expect(rangeIsNear(address, prefix)).toBe(false)
+  })
+})
 
 describe('the address a list of allowed addresses is asked about', () => {
-  it('is an address of the internet’s as it was read, whatever the site was told', () => {
-    for (const front of [NOTHING_TOLD, DIRECT, PROXIED, UNDER_SERVE]) {
-      expect(addressForList(read('203.0.113.9'), front, [])).toEqual({ address: '203.0.113.9' })
-      expect(addressForList(read('203.0.113.9', { said: true }), front, [])).toEqual({
-        address: '203.0.113.9',
-      })
-      // What it carries says nothing of an address nobody's proxy connects from.
-      expect(addressForList(read('2001:db8::9'), front, ['via', 'x-forwarded-for'])).toEqual({
-        address: '2001:db8::9',
-      })
-    }
+  it('is an address of the internet’s that is the visitor’s, by the connection or a proxy’s word', () => {
+    expect(addressForList(read('203.0.113.9'))).toEqual({ address: '203.0.113.9' })
+    expect(addressForList(read('203.0.113.9', { said: true }))).toEqual({ address: '203.0.113.9' })
+    expect(addressForList(read('2001:db8::9', { forwardedFor: true }))).toEqual({
+      address: '2001:db8::9',
+    })
   })
 
   it('is nobody’s where only the proxy’s address is known, or none', () => {
-    for (const front of [NOTHING_TOLD, DIRECT, PROXIED, UNDER_SERVE]) {
-      expect(addressForList(read('10.0.0.5', { visitor: false }), front, [])).toEqual({
-        refused: 'unknown',
-      })
-      expect(addressForList(read('203.0.113.9', { visitor: false }), front, [])).toEqual({
-        refused: 'unknown',
-      })
-      expect(addressForList(read(null), front, [])).toEqual({ refused: 'unknown' })
-    }
+    expect(addressForList(read('10.0.0.5', { visitor: false }))).toEqual({ refused: 'unknown' })
+    expect(addressForList(read('203.0.113.9', { visitor: false }))).toEqual({ refused: 'unknown' })
+    expect(addressForList(read(null))).toEqual({ refused: 'unknown' })
+    expect(addressForList(read(null, { visitor: true }))).toEqual({ refused: 'unknown' })
   })
 
-  it.each(['127.0.0.1', '::1', '10.0.0.5', '192.168.1.20', '172.16.3.3', 'fd00::5', '100.64.0.9'])(
-    'takes %s only from where the site knows it for the caller’s own',
-    (near) => {
-      const own = read(near)
-      const header = read(near, { said: true })
-      // Told nothing: such a connection may be a proxy's.
-      expect(addressForList(own, NOTHING_TOLD, [])).toEqual({ refused: 'untold' })
-      // Told nothing stands in front: the caller's own, unless it carries a proxy's headers.
-      expect(addressForList(own, DIRECT, [])).toEqual({ address: near })
-      expect(addressForList(own, DIRECT, ['x-real-ip'])).toEqual({ refused: 'contradicted' })
-      // A proxy's header: a visitor writes it where the proxy passes it on.
-      expect(addressForList(header, PROXIED, [])).toEqual({ refused: 'header' })
-      // The CMS's own proxy, told nothing stands in front of it, wrote it from its connection.
-      expect(addressForList(header, UNDER_SERVE, [])).toEqual({ address: near })
-      // No other mix makes a header's word good, or a word nobody gave.
-      expect(addressForList(header, NOTHING_TOLD, [])).toEqual({ refused: 'header' })
-      expect(addressForList(header, DIRECT, [])).toEqual({ refused: 'header' })
-      expect(addressForList(own, PROXIED, [])).toEqual({ refused: 'untold' })
-      expect(addressForList(own, UNDER_SERVE, [])).toEqual({ refused: 'untold' })
-    },
-  )
+  it.each(NEAR)('is never %s, whoever said it', (near) => {
+    expect(addressForList(read(near))).toEqual({ refused: 'near' })
+    expect(addressForList(read(near, { said: true }))).toEqual({ refused: 'near' })
+    expect(addressForList(read(near, { forwardedFor: true }))).toEqual({ refused: 'near' })
+    expect(addressForList(read(near, { forwardedFor: null }))).toEqual({ refused: 'near' })
+  })
+})
+
+describe('a request that looks passed on by a proxy nobody named', () => {
+  it('is one from this machine or a private network that carries a proxy’s headers', () => {
+    const words = (headers: Record<string, string>, forwardedFor: boolean | null = false) =>
+      proxyWords(new Headers(headers), forwardedFor, 'x-client')
+    expect(words({ 'x-real-ip': '1.1.1.1', via: '1.1 nginx', 'x-client': '1.1.1.1' })).toEqual([
+      'x-real-ip',
+      'via',
+      'x-client',
+    ])
+    // The framework fills X-Forwarded-For in itself: it counts only where the request came with it.
+    expect(words({ 'x-forwarded-for': '10.0.0.5' }, false)).toEqual([])
+    expect(words({ 'x-forwarded-for': '10.0.0.5' }, true)).toEqual(['x-forwarded-for'])
+    expect(words({ 'x-forwarded-for': '10.0.0.5' }, null)).toEqual(['x-forwarded-for'])
+    expect(words({ accept: '*/*' })).toEqual([])
+
+    expect(fromUntoldProxy(read('10.0.0.5'), ['via'])).toBe(true)
+    expect(fromUntoldProxy(read('127.0.0.1'), ['x-real-ip'])).toBe(true)
+    expect(fromUntoldProxy(read('10.0.0.5'), [])).toBe(false)
+    expect(fromUntoldProxy(read('203.0.113.9'), ['via'])).toBe(false)
+    expect(fromUntoldProxy(read('10.0.0.5', { said: true }), ['via'])).toBe(false)
+    expect(fromUntoldProxy(read(null), ['via'])).toBe(false)
+  })
 })
 
 describe('noting how a request arrived', () => {
@@ -114,6 +227,9 @@ describe('noting how a request arrived', () => {
       said: true,
       forwardedFor: true,
     })
+    // A link-local caller's address comes with the interface it came by: the system's word,
+    // and the address without it is the caller's.
+    expect(arrive('fe80::1%en0', {}).untold).toMatchObject({ address: 'fe80::1', visitor: true })
     // A request with no address to note (a socket that isn't one) leaves the last note as it
     // was for nobody else: each request's note is its own.
     expect(fromConnection('198.51.100.1', () => readAddress(new Headers(), false).address)).toBe(
@@ -122,7 +238,7 @@ describe('noting how a request arrived', () => {
   })
 })
 
-describe('a site told it runs on a platform that stands in front of every request', () => {
+describe('a site that knows no platform by its name', () => {
   const shop = plugin('shop', {
     setup(cms) {
       cms.auth.capability('shop.view_orders', { label: 'View orders' })
@@ -144,11 +260,6 @@ describe('a site told it runs on a platform that stands in front of every reques
       })
     },
   })
-  const VERCEL = {
-    addressFromProxy: true,
-    addressFromPlatform: true,
-    addressHeader: 'x-forwarded-for',
-  }
   const get = (
     kernel: Kernel,
     key: string | null,
@@ -161,69 +272,53 @@ describe('a site told it runs on a platform that stands in front of every reques
       }),
     )
 
-  it('reads the platform’s header where requests come as a platform hands them over', async () => {
-    const kernel = await bootKernel({ plugins: [shop], ...VERCEL })
-    const admin = await signIn(kernel)
-    const { key } = await kernel.apiKeys.create(admin.user, {
-      name: 'Office',
-      scopes: ['shop.orders:read'],
-      allowedAddresses: ['203.0.113.9'],
-    })
-    // Unnoted (no server of Node's), and from the platform's own machinery beside the site.
-    expect((await get(kernel, key, { 'x-forwarded-for': '203.0.113.9' })).status).toBe(200)
-    expect(
-      (
-        await fromConnection('127.0.0.1', () =>
-          get(kernel, key, { 'x-forwarded-for': '6.6.6.6, 203.0.113.9' }),
-        )
-      ).status,
-    ).toBe(200)
-    expect((await get(kernel, key, { 'x-forwarded-for': '198.51.100.1' })).status).toBe(403)
+  it('reads no header it was not told to, with VERCEL=1 in its environment as without', async () => {
+    // Until 1.26.0 that variable switched X-Forwarded-For on. It travels in environment
+    // files to servers that are not Vercel, where the header is a visitor's to write.
+    for (const env of [{}, { VERCEL: '1' }, { VERCEL: '1', VERCEL_ENV: 'production' }]) {
+      const kernel = await bootKernel({ plugins: [shop], env })
+      const admin = await signIn(kernel)
+      const { key } = await kernel.apiKeys.create(admin.user, {
+        name: 'Office',
+        scopes: ['shop.orders:read'],
+        allowedAddresses: ['203.0.113.9'],
+      })
+      // On the route without a limit of its own: this is about the key, not about counting.
+      const stranger = (headers: Record<string, string>) =>
+        fromConnection('198.51.100.20', () => get(kernel, key, headers, '/stock'))
+      expect((await stranger({ 'x-forwarded-for': '203.0.113.9' })).status).toBe(403)
+      expect((await stranger({ 'x-real-ip': '203.0.113.9' })).status).toBe(403)
+      expect((await stranger({ 'x-vercel-forwarded-for': '203.0.113.9' })).status).toBe(403)
+      // Unnoted, as a runtime that doesn't say when a request starts leaves it: nobody.
+      expect((await get(kernel, key, { 'x-forwarded-for': '203.0.113.9' }, '/stock')).status).toBe(
+        403,
+      )
+      // The office itself, connecting straight, is its own connection's address.
+      expect(
+        (
+          await fromConnection('203.0.113.9', () =>
+            get(kernel, key, { 'x-forwarded-for': '6.6.6.6' }, '/stock'),
+          )
+        ).status,
+      ).toBe(200)
+    }
   })
 
-  it('reads no header from a request that arrives straight from the internet, and says the site isn’t there', async () => {
-    // VERCEL=1 exported on a server of one's own, with VERCEL_ENV=production or nothing: every
-    // visitor could otherwise write the address they are counted and let in by.
-    const logger = memoryLogger()
-    const kernel = await bootKernel({ plugins: [shop], logger, db: createDb(), ...VERCEL })
-    const admin = await signIn(kernel)
-    const { key } = await kernel.apiKeys.create(admin.user, {
-      name: 'Office',
-      scopes: ['shop.orders:read'],
-      allowedAddresses: ['203.0.113.9'],
-    })
-    const stranger = (written: string) =>
-      fromConnection('198.51.100.20', () => get(kernel, key, { 'x-forwarded-for': written }))
-    expect((await stranger('203.0.113.9')).status).toBe(403)
-    // The office itself, connecting straight, is its own connection's address.
-    expect(
-      (
-        await fromConnection('203.0.113.9', () =>
-          get(kernel, key, { 'x-forwarded-for': '6.6.6.6' }),
-        )
-      ).status,
-    ).toBe(200)
-    // Counted by the connection: a new header in each request is the same visitor.
+  it('counts by the connection, so a new header in each request is the same visitor', async () => {
+    const kernel = await bootKernel({ plugins: [shop] })
     const guest = (n: number) =>
       fromConnection('198.51.100.30', () =>
-        get(kernel, null, { 'x-forwarded-for': `192.0.2.${n}` }),
+        get(kernel, null, { 'x-forwarded-for': `192.0.2.${n}`, 'x-real-ip': `192.0.2.${n}` }),
       )
     await guest(1)
     await guest(2)
     expect((await guest(3)).status).toBe(429)
-    const said = logger.entries.filter((entry) => entry.message.includes('VERCEL=1 says'))
-    expect(said).toHaveLength(1)
-    expect(said[0]!.level).toBe('error')
-    expect(said[0]!.message).toContain(
-      'VERCEL=1 says this site runs on Vercel, and a request arrived straight from 198.51.100.20: on Vercel none does.',
-    )
-    expect(said[0]!.message).toContain('take VERCEL out of its environment')
   })
 
-  it('counts wrong keys by the connection there too, whatever header each one writes', async () => {
+  it('counts wrong keys by the connection too, whatever header each one writes', async () => {
     // Twenty wrong keys from one address, then none: guessing is slow, and a new
     // X-Forwarded-For in each request doesn't make a new guesser.
-    const kernel = await bootKernel({ plugins: [shop], ...VERCEL })
+    const kernel = await bootKernel({ plugins: [shop] })
     const guess = (n: number) =>
       fromConnection('198.51.100.40', () =>
         get(kernel, `otw_wrong${n}`, { 'x-forwarded-for': `192.0.2.${n}` }, '/stock'),
@@ -234,12 +329,21 @@ describe('a site told it runs on a platform that stands in front of every reques
     expect(answers[20]).toBe(429)
   })
 
-  it('names the platform’s header, not one the operator never named, where it held no address', async () => {
+  it('says, where it shows, that requests seem to come through a proxy nobody named', async () => {
     const logger = memoryLogger()
-    const kernel = await bootKernel({ plugins: [shop], logger, ...VERCEL })
-    await fromConnection('127.0.0.1', () => get(kernel, null, { 'x-forwarded-for': 'nonsense' }))
-    const said = logger.entries.filter((entry) => entry.level === 'error').map((e) => e.message)
-    expect(said.join('\n')).toContain('Vercel’s X-Forwarded-For held no address')
-    expect(said.join('\n')).not.toContain('the header CMS_ADDRESS_HEADER names')
+    const kernel = await bootKernel({ plugins: [shop], logger })
+    const through = (headers: Record<string, string>) =>
+      fromConnection('10.0.0.5', () => get(kernel, null, headers))
+    await through({})
+    expect(logger.entries.filter((entry) => entry.message.includes('trusts no proxy'))).toEqual([])
+    await through({ 'x-real-ip': '203.0.113.7' })
+    await through({ 'x-real-ip': '203.0.113.8' })
+    const said = logger.entries.filter((entry) => entry.message.includes('trusts no proxy'))
+    expect(said).toHaveLength(1)
+    expect(said[0]!.message).toContain(
+      'A request arrived from 10.0.0.5, this machine or a private network, carrying a proxy’s headers (x-real-ip)',
+    )
+    expect(said[0]!.message).toContain('set CMS_TRUST_PROXY=1 and name the header it writes')
+    expect(said[0]!.message).toContain('If nothing of yours is in front, nothing needs doing.')
   })
 })

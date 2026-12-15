@@ -1,6 +1,5 @@
 import { subscribe } from 'node:diagnostics_channel'
 import { isIP } from 'node:net'
-import { isNear } from './near'
 import {
   context,
   createContextKey,
@@ -189,9 +188,11 @@ export function readConnectionNote(noted: string | undefined): {
   forwardedFor: boolean | null
 } {
   if (noted === undefined) return { address: null, forwardedFor: null }
-  return noted.startsWith(WITHOUT_FORWARDED_FOR)
-    ? { address: cleanAddress(noted.slice(1)), forwardedFor: false }
-    : { address: cleanAddress(noted), forwardedFor: true }
+  const arrivedWith = !noted.startsWith(WITHOUT_FORWARDED_FOR)
+  // A link-local caller's address comes with the interface it came by (`fe80::1%en0`). That
+  // is the system's word, not a header's: the address without it is the caller's.
+  const address = (arrivedWith ? noted : noted.slice(1)).replace(/%.*$/, '')
+  return { address: cleanAddress(address), forwardedFor: arrivedWith }
 }
 
 /**
@@ -257,25 +258,18 @@ export function cleanAddress(value: string | undefined): string | null {
  * request arrived with that header (`connectionNote()`), and `null` where nobody noted: a
  * runtime that doesn't say when a request starts, a site whose own instrumentation never
  * asked, the first request before anything did. "Nobody noted" is not "it arrived with one":
- * the header is then believed only from a `platform` that hands requests over without a
- * server of Node's and writes the header itself.
+ * the header is then not believed, and a site in that place names a header its proxy writes
+ * that the framework doesn't (`x-real-ip`, or the platform's own).
  */
 export function addressSaid(
   get: (name: string) => string | undefined,
   named: string | null,
   forwardedFor: boolean | null = null,
-  platform = false,
 ): string | undefined {
   if (!named) return undefined
   // Only a request that arrived with an X-Forwarded-For has a proxy's word in it: what the
   // header holds otherwise is the framework's own fill, the connection's address.
-  if (
-    named === 'x-forwarded-for' &&
-    forwardedFor !== true &&
-    !(forwardedFor === null && platform)
-  ) {
-    return undefined
-  }
+  if (named === 'x-forwarded-for' && forwardedFor !== true) return undefined
   const value = get(named)
   const said = cleanAddress(named === 'x-forwarded-for' ? value?.split(',').at(-1) : value)
   return said === null || said === UNKNOWN_VISITOR ? undefined : said
@@ -349,13 +343,10 @@ function addressOf(incoming: Incoming | undefined, wants: RequestWants): string 
     typeof carrier === 'object' && carrier !== null ? connections.get(carrier) : undefined,
   )
   if (wants.proxied) {
-    // Told it is on a platform, and reached straight from the internet: it isn't on one.
-    if (wants.platform && connection !== null && !isNear(connection)) return connection
     const said = addressSaid(
       (name) => wholeHeader(incoming, name),
       wants.addressHeader ?? null,
       forwardedFor,
-      wants.platform,
     )
     if (said !== undefined) return said
   }
@@ -370,8 +361,6 @@ export interface RequestWants {
   proxied: boolean
   /** The one header the operator says the proxy writes the address in, when they named one. */
   addressHeader?: string | null
-  /** That proxy is the hosting platform itself: see `readAddress()`. */
-  platform?: boolean
 }
 
 /** The header names a listener may be handed, lower-cased; throws for one it may not. */

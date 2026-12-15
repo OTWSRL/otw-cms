@@ -7,6 +7,7 @@ import type {
   UpdateOverview,
   UpdateRequest,
 } from '@otwdesign/core'
+import semver from 'semver'
 import type { UpdatePlan, UpdateScope } from '../update.ts'
 import { ControlError } from './control.ts'
 
@@ -177,6 +178,34 @@ export function staleServe(
   return `cms serve itself is still version ${ownVersion}: on the server, install in the site’s folder (npm install, or your package manager’s) and start cms serve again, so that its own part of ${released} runs too.`
 }
 
+/**
+ * The version from which a release lets no address of this machine or a private network into
+ * anything, whoever names it. One from before takes such an address from the proxy's header
+ * for a caller that is really there.
+ */
+export const ADDRESS_RULES_SINCE = '1.26.0'
+
+/**
+ * Whether a release is from before those rules, by the version of the CMS it has installed.
+ * One whose version isn't known is taken for older: named too little, a visitor shares a
+ * limit; named too much, a stranger is let in by a key.
+ *
+ * A release of this program's own version has this program's rules, whatever the number:
+ * that is a checkout of the CMS itself between two releases, whose packages still carry the
+ * last one's version.
+ */
+export function beforeAddressRules(
+  versions: Readonly<Record<string, string>>,
+  ownVersion?: string,
+): boolean {
+  const version = versions['@otwdesign/next']
+  if (!version || !semver.valid(version)) return true
+  return version !== ownVersion && semver.lt(version, ADDRESS_RULES_SINCE)
+}
+
+/** What an administrator and the log are told while such a release answers. */
+export const OLDER_RELEASE_NOTE = `This release is from before ${ADDRESS_RULES_SINCE} and has none of its rules for visitors’ addresses. So cms serve names it only visitors that connect from the internet themselves: behind a proxy of yours every visitor is counted as one and they share each rate limit, and an API key that is only good from some addresses is refused. Update the site again to end that.`
+
 function toCheck(plan: UpdatePlan, at: Date): UpdateCheck {
   return {
     at: at.toISOString(),
@@ -198,6 +227,8 @@ export class Supervisor {
   readonly #options: Required<Omit<SupervisorOptions, 'ownVersion'>> &
     Pick<SupervisorOptions, 'ownVersion'>
   #live: RunningRelease | null = null
+  /** What the release that last went live has installed: set where `#live` is, by `#goLive()`. */
+  #serving: Readonly<Record<string, string>> | null = null
   #job: JobRun | null = null
   #running: Promise<void> | null = null
 
@@ -210,6 +241,20 @@ export class Supervisor {
   /** The port the proxy forwards to. */
   target(): number | null {
     return this.#live?.port ?? null
+  }
+
+  /**
+   * Whether the release that answers right now is from before 1.26.0: what the proxy asks for
+   * every request, since the release changes under it at an update and at a roll back.
+   */
+  older(): boolean {
+    return this.#serving !== null && beforeAddressRules(this.#serving, this.#options.ownVersion)
+  }
+
+  /** The one place a release becomes the live one. */
+  #goLive(running: RunningRelease, release: BuiltRelease): void {
+    this.#live = running
+    this.#serving = release.versions
   }
 
   /** Settles when the current job has finished, for tests and shutdown. */
@@ -232,7 +277,8 @@ export class Supervisor {
       await this.#deps.save(this.#state)
       release = built
     }
-    this.#live = await this.#deps.start(release, log)
+    this.#goLive(await this.#deps.start(release, log), release)
+    if (this.older()) this.#deps.output(`cms: ${OLDER_RELEASE_NOTE}`)
   }
 
   async stop(): Promise<void> {
@@ -392,7 +438,7 @@ export class Supervisor {
       })
       const next = await run.step('Start the new release', () => this.#deps.start(release, run.log))
       await run.step('Switch', async () => {
-        this.#live = next
+        this.#goLive(next, release)
         if (!embedded) await previous?.stop().catch((error) => run.log(message(error)))
       })
     } catch (error) {
@@ -433,7 +479,7 @@ export class Supervisor {
     if (!embedded) return this.#live !== null
     try {
       if (backup) await this.#deps.restore(backup)
-      this.#live = await this.#deps.start(current, run.log)
+      this.#goLive(await this.#deps.start(current, run.log), current)
       return true
     } catch (error) {
       run.log(`Restarting the previous release failed: ${message(error)}`)
@@ -484,7 +530,7 @@ export class Supervisor {
         this.#deps.start(target, run.log),
       )
       await run.step('Switch', async () => {
-        this.#live = next
+        this.#goLive(next, target)
         if (!embedded) await previous?.stop().catch((error) => run.log(message(error)))
       })
     } catch (error) {
@@ -513,7 +559,12 @@ export class Supervisor {
       this.#state.lastCheck = null
       await this.#deps.save(this.#state)
     })
-    run.finish('succeeded', 'Rolled back.', now())
+    // Said by this program, in the job's last word: the screen that shows it is the older
+    // release's own, which knows nothing of this.
+    if (!this.older()) return run.finish('succeeded', 'Rolled back.', now())
+    run.log(`cms: ${OLDER_RELEASE_NOTE}`)
+    run.finish('succeeded', `Rolled back. ${OLDER_RELEASE_NOTE}`, now())
+    this.#deps.output(`cms: ${OLDER_RELEASE_NOTE}`)
   }
 
   async setAutoUpdate(mode: AutoUpdateMode): Promise<string> {

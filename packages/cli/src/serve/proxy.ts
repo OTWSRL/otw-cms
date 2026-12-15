@@ -2,6 +2,7 @@ import { Agent, createServer, request, type IncomingHttpHeaders, type Server } f
 import {
   addressHeaderName,
   addressSaid,
+  cleanAddress,
   isNear,
   PROXY_HEADERS,
   UNKNOWN_VISITOR,
@@ -39,8 +40,8 @@ const ADDRESS_HEADERS = new Set([
 const isLoopback = (address: string) =>
   address === '::1' || /^(::ffff:)?127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/i.test(address)
 
-/** Why a request's visitor isn't known to this proxy, or `null` when it is. */
-export type AddressProblem = 'unnamed' | 'missing' | 'untrusted' | 'undeclared' | 'contradicted'
+/** What an operator may want to put right about a request's address, or `null`. */
+export type AddressProblem = 'unnamed' | 'missing' | 'untrusted' | 'undeclared'
 
 /** The headers proxies say who is asking in, beside whichever the operator named. */
 const PROXY_WORDS = [
@@ -69,48 +70,39 @@ function saidBy(incoming: IncomingHttpHeaders, named: string | null): string | u
 }
 
 /**
- * Who is asking, as far as this proxy can know, and what stands in the way of knowing.
+ * Who is asking, as far as this proxy can know, and what an operator may want to put right.
  *
- * The question is the one a site asks of its own connections, asked here of `cms serve`'s:
- * a connection from this machine or a private network may be a proxy's, with every visitor
- * behind it, and nothing but the operator's word says which. So:
- * - told a proxy of theirs is in front (`outerProxy`: `CMS_TRUST_PROXY`), every connection is
- *   that proxy's, believed in the one header the operator named and in no other, since
- *   nothing can tell which of its headers a proxy wrote (`addressSaid()` in the core says why);
- * - told nothing is in front (`direct`: `CMS_DIRECT`), a connection is its caller's own, from
- *   this machine and a private network too, unless it carries a proxy's headers from there:
- *   that contradicts the word, and such a request is nobody's (`contradicted`);
- * - told neither, a connection from the internet is the visitor's own. One from this machine
- *   is a proxy's beside the site where a header is named (believed in it), and nobody's
- *   otherwise. One from a private network is nobody's (`undeclared`): a load balancer or a
- *   proxy in another container connects from there, and so does an office.
+ * - Told a proxy of theirs is in front (`outerProxy`: `CMS_TRUST_PROXY`), every connection
+ *   is that proxy's, believed in the one header the operator named and in no other, since
+ *   nothing can tell which of its headers a proxy wrote (`addressSaid()` in the core says why).
+ * - A connection from this machine is believed the same way where a header is named: a proxy
+ *   beside the site. Carrying nothing of a proxy's, it is a script's own or a health check.
+ * - Any other connection is its caller's own, from the internet or from a private network.
+ *   One from a private network may be a proxy's that nobody named; then every visitor behind
+ *   it is counted as that proxy, which is the safe side for a limit.
  *
- * `visitor` is `undefined` where nobody is known. `problem` is what the operator can put
- * right, or `null`: where a request from this machine carries nothing of a proxy's, it is a
- * script's own or a health check, and there is nothing to say.
+ * Nothing here decides what an address is let into. A release lets no address of this
+ * machine or a private network into anything, whoever wrote it and whatever the settings.
+ *
+ * `visitor` is `undefined` where nobody is known.
  */
 function reading(
   incoming: IncomingHttpHeaders,
   peer: string,
   outerProxy: boolean,
   named: string | null,
-  direct: boolean,
 ): { visitor: string | undefined; problem: AddressProblem | null } {
-  const local = isLoopback(peer)
-  if (outerProxy || (local && !direct)) {
-    const words = outerProxy || proxyWords(incoming, null).length > 0
-    if (named === null) return { visitor: undefined, problem: words ? 'unnamed' : null }
-    const visitor = saidBy(incoming, named)
-    return { visitor, problem: visitor === undefined && words ? 'missing' : null }
+  if (outerProxy || isLoopback(peer)) {
+    const visitor = named === null ? undefined : saidBy(incoming, named)
+    if (visitor !== undefined) return { visitor, problem: null }
+    // From this machine with nothing of a proxy's: the caller is this machine.
+    if (!outerProxy && proxyWords(incoming, null).length === 0) {
+      return { visitor: peer, problem: null }
+    }
+    return { visitor: undefined, problem: named === null ? 'unnamed' : 'missing' }
   }
   const carries = proxyWords(incoming, named).length > 0
-  if (direct) {
-    return (local || isNear(peer)) && carries
-      ? { visitor: undefined, problem: 'contradicted' }
-      : { visitor: peer, problem: null }
-  }
-  if (isNear(peer)) return { visitor: undefined, problem: 'undeclared' }
-  return { visitor: peer, problem: carries ? 'untrusted' : null }
+  return { visitor: peer, problem: carries ? (isNear(peer) ? 'undeclared' : 'untrusted') : null }
 }
 
 /**
@@ -120,22 +112,25 @@ function reading(
  * request would be a fresh visitor each time.
  *
  * Where it doesn't know the visitor it writes the address that stands for nobody
- * (`UNKNOWN_VISITOR`). A release counts such a request with every other one, and lets it into
- * nothing that is allowed by address: sending the proxy's own address on as the visitor's
- * would open an API key that is good "only from the server" to every visitor. It writes that
- * address, and doesn't leave the header out, because the release behind it may be older than
- * this rule (the one on record at a restart, one an administrator rolled back to): that one
- * falls back to its connection where the header is missing, which is this proxy, on this machine.
+ * (`UNKNOWN_VISITOR`), and never leaves the header out or empty: a release from before
+ * 1.26.0 falls back to its connection where the header says nothing, which is this proxy,
+ * on this machine.
+ *
+ * `older` is such a release (the one on record at a restart, one an administrator rolled
+ * back to). It has none of today's rules: it takes an address of this machine or a private
+ * network from this header for a caller that is really there, and lets it into a key's list.
+ * So it is named a visitor only where the connection itself is a visitor's, from the
+ * internet: behind a proxy of the operator's, and from every other address, nobody is named.
  */
 export function forwardedHeaders(
   incoming: IncomingHttpHeaders,
   peer: string,
   outerProxy: boolean,
   named: string | null = null,
-  direct = false,
+  older = false,
 ): Record<string, string | string[]> {
   // Whose word for the site's own address (X-Forwarded-Host and -Proto) is passed on: a proxy's.
-  const proxied = outerProxy || (isLoopback(peer) && !direct)
+  const proxied = outerProxy || isLoopback(peer)
   const headers: Record<string, string | string[]> = {}
   for (const [name, value] of Object.entries(incoming)) {
     if (value === undefined || HOP_BY_HOP.has(name)) continue
@@ -147,7 +142,12 @@ export function forwardedHeaders(
     }
     headers[name] = value
   }
-  const visitor = reading(incoming, peer, outerProxy, named, direct).visitor ?? UNKNOWN_VISITOR
+  const read = older
+    ? outerProxy || isNear(peer)
+      ? undefined
+      : peer
+    : reading(incoming, peer, outerProxy, named).visitor
+  const visitor = read ?? UNKNOWN_VISITOR
   headers['x-real-ip'] = visitor
   headers['x-forwarded-for'] = visitor
   headers['x-forwarded-proto'] ??= 'http'
@@ -157,38 +157,30 @@ export function forwardedHeaders(
 }
 
 /**
- * What `cms serve` tells each release about who is asking: this proxy, in `X-Real-IP`. And
- * that nothing stands in front of this proxy (`CMS_DIRECT`) only where `cms serve` itself was
- * told so: then the address of this machine or a private network it writes for a caller is
- * that caller's own, which a release takes from no other proxy's header. Whatever the site's
- * own environment says for the days it runs without `cms serve` is not handed on.
+ * What `cms serve` tells each release about who is asking: this proxy, in `X-Real-IP`.
+ * Nothing more: whatever the site's own environment says for the days it runs without
+ * `cms serve` is not handed on, and no setting of either makes an address good for more.
  */
-export function releaseAddressEnv(direct: boolean): Record<string, string> {
-  return {
-    CMS_TRUST_PROXY: '1',
-    CMS_ADDRESS_HEADER: 'x-real-ip',
-    CMS_DIRECT: direct ? '1' : '',
-  }
+export function releaseAddressEnv(): Record<string, string> {
+  return { CMS_TRUST_PROXY: '1', CMS_ADDRESS_HEADER: 'x-real-ip' }
 }
 
 /**
- * What stands between a request and its visitor's address, for the operator to put right:
+ * What an operator may want to put right about a request's address:
  * - `unnamed`: it came from a proxy, and no header is named, so none is believed;
  * - `missing`: it came from a proxy without the header that is named;
  * - `untrusted`: it came from another machine on the internet carrying a proxy's headers, and
  *   nobody said a proxy is there. (Or a visitor wrote them: then nothing needs doing.)
- * - `undeclared`: it came from a private network, and nobody said what stands in front;
- * - `contradicted`: it came from this machine or a private network carrying a proxy's
- *   headers, and the operator said nothing stands in front.
+ * - `undeclared`: it came from a private network carrying a proxy's headers, and nobody said
+ *   a proxy is there: its visitors are counted as one.
  */
 export function addressProblem(
   incoming: IncomingHttpHeaders,
   peer: string,
   outerProxy: boolean,
   named: string | null,
-  direct = false,
 ): AddressProblem | null {
-  return reading(incoming, peer, outerProxy, named, direct).problem
+  return reading(incoming, peer, outerProxy, named).problem
 }
 
 /** How long before the same kind of problem is said again. */
@@ -196,9 +188,6 @@ const SAY_AGAIN_MS = 10 * 60_000
 
 const NAME_IT =
   'Set CMS_ADDRESS_HEADER in the environment of cms serve to the one header that proxy sets on every request: x-forwarded-for where it writes X-Forwarded-For (most proxies and load balancers), x-real-ip where it writes X-Real-IP, or your platform’s own.'
-
-const UNTIL_THEN =
-  'Until then such requests are counted as one, and no API key that is only good from some addresses lets them in.'
 
 /** What the operator is told, once for each kind of problem. `carried` names a proxy's headers. */
 export function addressProblemNotice(
@@ -215,9 +204,7 @@ export function addressProblemNotice(
     case 'untrusted':
       return `cms: a request from ${peer} carried a proxy’s headers, which are not believed from there. If that address is a proxy of yours, set CMS_TRUST_PROXY=1 in the environment of cms serve and name the header it writes with CMS_ADDRESS_HEADER; otherwise nothing needs doing.`
     case 'undeclared':
-      return `cms: a connection came from ${peer}, a private network, and cms serve was not told what stands in front of it. If that is a proxy or load balancer of yours (in another container, on another machine), set CMS_TRUST_PROXY=1 in the environment of cms serve and name the header it writes with CMS_ADDRESS_HEADER. If callers on that network reach cms serve directly, say so with CMS_DIRECT=1. ${UNTIL_THEN}`
-    case 'contradicted':
-      return `cms: CMS_DIRECT=1 says nothing stands in front of cms serve, and a request from ${peer}, this machine or a private network, carried a proxy’s headers (${carried.join(', ')}). If a proxy, a load balancer or a tunnel of yours is in front, take CMS_DIRECT out, set CMS_TRUST_PROXY=1 and name the header it writes with CMS_ADDRESS_HEADER. ${UNTIL_THEN}`
+      return `cms: a request from ${peer}, a private network, carried a proxy’s headers (${carried.join(', ')}), and cms serve was not told of a proxy. If that is a proxy or load balancer of yours (in another container, on another machine), every visitor behind it is counted as that one address and they share each rate limit: set CMS_TRUST_PROXY=1 in the environment of cms serve and name the header it writes with CMS_ADDRESS_HEADER. If callers on that network reach cms serve directly, nothing needs doing.`
   }
 }
 
@@ -227,24 +214,16 @@ const NO = ['0', 'false']
 /** How `cms serve` itself reads who is in front of it, from its environment. */
 export function proxyOptionsFromEnv(env: Record<string, string | undefined>): {
   outerProxy: boolean
-  direct: boolean
   addressHeader: string | null
   notices: string[]
 } {
   const trust = env.CMS_TRUST_PROXY?.trim() ?? ''
   const outerProxy = YES.includes(trust)
-  const typedDirect = env.CMS_DIRECT?.trim() ?? ''
-  const saidDirect = YES.includes(typedDirect)
   const addressHeader = addressHeaderName(env.CMS_ADDRESS_HEADER)
   const notices: string[] = []
   if (trust !== '' && !outerProxy && !NO.includes(trust)) {
     notices.push(
       `cms: CMS_TRUST_PROXY holds “${trust.slice(0, 20)}”, which is not read as yes: a proxy on another machine is not believed. Write CMS_TRUST_PROXY=1.`,
-    )
-  }
-  if (typedDirect !== '' && !saidDirect && !NO.includes(typedDirect)) {
-    notices.push(
-      `cms: CMS_DIRECT holds “${typedDirect.slice(0, 20)}”, which is not read as yes: cms serve was not told that nothing stands in front of it. Where that is so, write CMS_DIRECT=1.`,
     )
   }
   if (env.CMS_ADDRESS_HEADER && !addressHeader) {
@@ -253,20 +232,7 @@ export function proxyOptionsFromEnv(env: Record<string, string | undefined>): {
     )
   }
   if (outerProxy && !addressHeader) notices.push(addressProblemNotice('unnamed', '', null))
-  if (saidDirect && outerProxy) {
-    // Two answers to one question. The proxy is the one a wrong guess costs less with.
-    notices.push(
-      'cms: CMS_DIRECT says nothing stands in front of cms serve, and CMS_TRUST_PROXY says a proxy of yours does: the proxy is believed. Take CMS_DIRECT out.',
-    )
-  }
-  const direct = saidDirect && !outerProxy
-  if (direct) {
-    // The operator's word against what requests may show: said back at every start.
-    notices.push(
-      'cms: CMS_DIRECT=1: cms serve takes it that nothing stands in front of it, so a connection from this machine or a private network is its caller’s own, for an API key’s list of addresses too. That holds only with no proxy, load balancer, tunnel or container’s published port passing requests on. Behind any of those, take CMS_DIRECT out; behind a proxy of yours, set CMS_TRUST_PROXY=1 and CMS_ADDRESS_HEADER.',
-    )
-  }
-  return { outerProxy, direct, addressHeader, notices }
+  return { outerProxy, addressHeader, notices }
 }
 
 /** What `createProxy()` is told about where it stands. */
@@ -282,10 +248,10 @@ export interface ProxyOptions {
    */
   addressHeader?: string | null
   /**
-   * The operator's word that nothing stands in front (`CMS_DIRECT`): a connection from this
-   * machine or a private network is then its caller's own. Never with `outerProxy`.
+   * Whether the release that answers now is from before 1.26.0, asked for each request: see
+   * `forwardedHeaders()`.
    */
-  direct?: boolean
+  older?: () => boolean
   /** Told of each kind of `AddressProblem` a request shows, ten minutes apart at most. */
   warn?: (message: string) => void
   /** The time, for tests. */
@@ -299,8 +265,6 @@ export interface ProxyOptions {
 export function createProxy(target: () => number | null, options: ProxyOptions = {}): Server {
   const agent = new Agent({ keepAlive: true })
   const outerProxy = options.outerProxy === true
-  // Beside `outerProxy` it is not read: `reading()` believes the proxy first.
-  const direct = options.direct === true
   const named = options.addressHeader ?? null
   const now = options.now ?? Date.now
   // When each kind of problem was last said. `unnamed` was said at start where the operator
@@ -309,10 +273,17 @@ export function createProxy(target: () => number | null, options: ProxyOptions =
     outerProxy && named === null ? [['unnamed', now()]] : [],
   )
   return createServer((incoming, outgoing) => {
-    const peer = incoming.socket.remoteAddress ?? ''
+    // Without the interface a link-local caller came by (`fe80::1%en0`), and nothing else.
+    const peer = cleanAddress(incoming.socket.remoteAddress?.replace(/%.*$/, ''))
+    if (peer === null) {
+      // A connection that was reset before its request was read has no address left, and
+      // nobody to answer: passed on, it would be a request from no one.
+      incoming.socket.destroy()
+      return
+    }
     // Only the operator can put these right, so each kind is said, and said again while it
     // lasts: a proxy that stops writing its header a month on is reported like the first.
-    const problem = addressProblem(incoming.headers, peer, outerProxy, named, direct)
+    const problem = addressProblem(incoming.headers, peer, outerProxy, named)
     if (problem && now() - (said.get(problem) ?? -Infinity) >= SAY_AGAIN_MS) {
       said.set(problem, now())
       options.warn?.(
@@ -338,7 +309,7 @@ export function createProxy(target: () => number | null, options: ProxyOptions =
         port,
         method: incoming.method,
         path: incoming.url,
-        headers: forwardedHeaders(incoming.headers, peer, outerProxy, named, direct),
+        headers: forwardedHeaders(incoming.headers, peer, outerProxy, named, options.older?.()),
         agent,
       },
       (response) => {

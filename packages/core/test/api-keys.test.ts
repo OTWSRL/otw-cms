@@ -336,60 +336,95 @@ describe('an API key', () => {
   })
 })
 
-/** The list of a key good from the server, its network and one office. */
-const LISTED = ['127.0.0.1', '::1', '10.0.0.0/8', '203.0.113.9']
-
 /**
- * A site with a key whose list names this server and a private network, made while the site
- * was told nothing stood in front of it (or on 1.25.0), and started again as `options` say.
+ * A site with a key whose list names this server and a private network, as one could be made
+ * before 1.26.0, started again as `options` say. Such a list can't be made any more, so the
+ * key's row is written as that version left it: good from the server, its network and one
+ * office.
  */
 async function madeBefore(options: Omit<Parameters<typeof bootKernel>[0], 'plugins' | 'db'>) {
   const db = createDb()
-  const before = await site({ plugins: [shop], db, directConnections: true })
+  const before = await site({ plugins: [shop], db })
   const { key } = await before.make(before.admin.user, ['shop.orders:read'], {
-    allowedAddresses: LISTED,
+    allowedAddresses: ['203.0.113.9'],
   })
+  await before.kernel.db.execute(
+    sql`UPDATE cms_api_keys SET allowed_addresses = ARRAY['127.0.0.1', '::1', '10.0.0.0/8', '203.0.113.9']`,
+  )
   return { kernel: await bootKernel({ plugins: [shop], db, ...options }), key }
 }
 
+/** Everything a site can be told of what stands in front of it. */
+const TOLD: Omit<Parameters<typeof bootKernel>[0], 'plugins' | 'db'>[] = [
+  {},
+  { trustProxy: true },
+  { trustProxy: true, addressHeader: 'x-real-ip' },
+  { trustProxy: true, addressHeader: 'x-forwarded-for' },
+  // As `cms serve` starts a release.
+  { trustProxy: true, addressHeader: 'x-real-ip', underServe: true },
+  { addressFromProxy: true, addressHeader: 'x-real-ip' },
+]
+
 describe('a list that names this server or a private network', () => {
   // Such an address is where a proxy connects from, with every caller behind it, and what a
-  // visitor writes into a header to seem to be the server. The site can't know what stands in
-  // front of it; it can know what it was told, and whose word an address is.
-  const NEAR = ['127.0.0.1', '::1', '10.0.0.0/8', '192.168.1.20', '172.16.0.0/12', 'fd00::/8']
+  // visitor writes into a header to seem to be the server. Nothing a site is told tells those
+  // from a caller that is really there, so no setting makes such an address good: three that
+  // tried each let a stranger in.
+  const NEAR = [
+    '127.0.0.1',
+    '::1',
+    '10.0.0.0/8',
+    '192.168.1.20',
+    '172.16.0.0/12',
+    'fd00::/8',
+    '169.254.1.1',
+    '100.64.0.0/10',
+    '0.0.0.1',
+    '192.0.0.8',
+    '198.18.0.0/24',
+    '240.0.0.1',
+    'fe80::1',
+    'fec0::1',
+    '::ffff:127.0.0.1',
+    // This machine written inside the addresses that translate and tunnel IPv4.
+    '64:ff9b::7f00:1',
+    '2002:7f00:1::1',
+    // Ranges that take such addresses in: everything, and IPv4's written inside IPv6.
+    '0.0.0.0/0',
+    '::/0',
+    '8.0.0.0/5',
+    '::ffff:0:0/96',
+    '::ffff:a00:0/104',
+    '64:ff9b::/96',
+    '2002::/16',
+  ]
   const from = (kernel: Kernel, key: string, address: string, headers = {}) =>
     fromConnection(address, () => call(kernel, '/orders', key, { headers }))
   const refusals = (logger: ReturnType<typeof memoryLogger>) =>
     logger.entries.filter((entry) => entry.message.includes('was refused')).map((e) => e.message)
 
-  it('can’t be made where the site was told nothing of what stands in front of it', async () => {
-    const { admin, make } = await site()
-    for (const near of [
-      ...NEAR,
-      '169.254.1.1',
-      '100.64.0.0/10',
-      '::ffff:127.0.0.1',
-      // Ranges that take such addresses in: everything, and IPv4's written inside IPv6.
-      '0.0.0.0/0',
-      '::/0',
-      '8.0.0.0/5',
-      '::ffff:0:0/96',
-      '::ffff:a00:0/104',
-    ]) {
-      await expect(
-        make(admin.user, ['shop.orders:read'], { allowedAddresses: [near] }),
-        near,
-      ).rejects.toMatchObject({
-        code: 'invalid_input',
-        message: expect.stringContaining('is, or takes in, this server or a private network'),
-      })
+  it('can’t be made, whatever the site was told', async () => {
+    for (const told of TOLD) {
+      const { admin, make } = await site({ plugins: [shop], ...told })
+      for (const near of told === TOLD[0] ? NEAR : NEAR.slice(0, 3)) {
+        await expect(
+          make(admin.user, ['shop.orders:read'], { allowedAddresses: [near] }),
+          `${near} ${JSON.stringify(told)}`,
+        ).rejects.toMatchObject({
+          code: 'invalid_input',
+          message: expect.stringContaining('is, or takes in, this server or a private network'),
+        })
+      }
     }
-    // The message says how to tell it, and where that would be untrue.
-    await expect(
-      make(admin.user, ['shop.orders:read'], { allowedAddresses: ['203.0.113.7', '10.1.2.3'] }),
-    ).rejects.toThrow(
-      /“10\.1\.2\.3”.*wasn’t told what stands in front of it.*no proxy, load balancer, tunnel or container’s published port.*CMS_DIRECT=1.*under cms serve, in its environment.*Behind a proxy such an address is never taken/,
+    const { admin, make } = await site()
+    // The message says why, and what a caller there uses instead. It names no setting: none helps.
+    const refused = await make(admin.user, ['shop.orders:read'], {
+      allowedAddresses: ['203.0.113.7', '10.1.2.3'],
+    }).catch((error: Error) => error.message)
+    expect(refused).toMatch(
+      /“10\.1\.2\.3”.*A key’s list takes addresses of the internet only.*make a key without a list/,
     )
+    expect(refused).not.toMatch(/CMS_[A-Z_]+/)
     // An address of the internet's is a caller's own whatever stands in front, or nobody's:
     // such a list lets no proxy's address in.
     const open = await make(admin.user, ['shop.orders:read'], {
@@ -398,185 +433,108 @@ describe('a list that names this server or a private network', () => {
     expect(open.record.allowedAddresses).toHaveLength(4)
   })
 
-  it('can be made where the site was told nothing stands in front: by its operator, or by cms serve', async () => {
-    for (const told of [
-      { directConnections: true },
-      // `cms serve`, told the same, starts its release so.
-      { addressFromProxy: true, addressHeader: 'x-real-ip', nearFromProxy: true },
-    ]) {
-      const { admin, make } = await site({ plugins: [shop], ...told })
-      const { record } = await make(admin.user, ['shop.orders:read'], { allowedAddresses: NEAR })
-      expect(record.allowedAddresses, JSON.stringify(told)).toEqual(NEAR)
-    }
-  })
-
-  it('can’t be made behind a proxy, whose header is the only word for such an address', async () => {
-    for (const told of [
-      { addressFromProxy: true, addressHeader: 'x-real-ip' },
-      { addressFromProxy: true },
-      // Two answers to one question: the proxy is believed.
-      { addressFromProxy: true, addressHeader: 'x-real-ip', directConnections: true },
-      // The CMS's own proxy vouches only where the site is behind one.
-      { nearFromProxy: true },
-    ]) {
-      const { admin, make } = await site({ plugins: [shop], ...told })
-      await expect(
-        make(admin.user, ['shop.orders:read'], { allowedAddresses: ['127.0.0.1'] }),
-        JSON.stringify(told),
-      ).rejects.toMatchObject({ code: 'invalid_input' })
-    }
-    const { admin, make } = await site({
-      plugins: [shop],
-      addressFromProxy: true,
-      addressHeader: 'x-real-ip',
-    })
-    await expect(
-      make(admin.user, ['shop.orders:read'], { allowedAddresses: ['10.0.0.0/8'] }),
-    ).rejects.toThrow(
-      /“10\.0\.0\.0\/8” is, or takes in, this server or a private network\. Behind a proxy the site takes no such address from the proxy’s header: a visitor can write it where the proxy passes the header on\. List the callers’ public addresses\..*Under cms serve.*CMS_DIRECT=1 in its environment/,
-    )
-    // Public addresses are listed there as anywhere.
-    const { record } = await make(admin.user, ['shop.orders:read'], {
-      allowedAddresses: ['203.0.113.0/24'],
-    })
-    expect(record.allowedAddresses).toEqual(['203.0.113.0/24'])
-  })
-
-  it('lets nobody in by such an address where the site was told nothing, a key made before included', async () => {
-    const logger = memoryLogger()
-    const { kernel: untold, key } = await madeBefore({ logger })
-    for (const near of ['127.0.0.1', '10.0.0.5', '::ffff:10.0.0.5']) {
-      const response = await from(untold, key, near)
-      expect(response.status, near).toBe(403)
-      expect(await response.json()).toEqual({
-        error: 'That API key can’t be used from this address.',
+  it.each(TOLD)(
+    'lets nobody in by such an address, a key made before included: told %j',
+    async (told) => {
+      const { kernel, key } = await madeBefore(told)
+      // Every way such an address reaches the site: the connection's own, and a header's word.
+      const written = [
+        '127.0.0.1',
+        '::1',
+        '10.3.3.3',
+        '::ffff:127.0.0.1',
+        '::ffff:a03:303',
+        '[::1]:443',
+        '127.0.0.1:8080',
+        '64:ff9b::7f00:1',
+        '2002:a03:303::1',
+      ]
+      for (const near of ['127.0.0.1', '::1', '10.0.0.5', '::ffff:10.0.0.5', 'fe80::1%lo0']) {
+        expect((await from(kernel, key, near)).status, near).toBe(403)
+        for (const value of written) {
+          for (const header of ['x-real-ip', 'x-forwarded-for', 'cf-connecting-ip']) {
+            const response = await from(kernel, key, near, { [header]: value })
+            expect(response.status, `${near} ${header}: ${value}`).toBe(403)
+          }
+        }
+        // The last address of X-Forwarded-For is the proxy's word: near there is refused too.
+        expect(
+          (await from(kernel, key, near, { 'x-forwarded-for': '203.0.113.9, 10.0.0.9' })).status,
+        ).toBe(403)
+      }
+      // A key with no list was never about addresses.
+      const admin = await signIn(kernel)
+      const free = await kernel.apiKeys.create(admin.user, {
+        name: 'Free',
+        scopes: ['shop.orders:read'],
       })
-    }
-    // An address of the internet's that the list names is the caller's own: let in.
-    expect((await from(untold, key, '203.0.113.9')).status).toBe(200)
-    expect((await from(untold, key, '203.0.113.10')).status).toBe(403)
-    // The owner is told why their key stopped, once, with how to put it right.
-    const said = refusals(logger)
-    expect(said).toHaveLength(1)
-    expect(said[0]).toContain(
-      'the request came from 127.0.0.1, this server or a private network. The site wasn’t told what stands in front of it',
-    )
-    expect(said[0]).toContain('CMS_DIRECT=1')
-    // A key with no list was never about addresses.
-    const admin = await signIn(untold)
-    const free = await untold.apiKeys.create(admin.user, {
-      name: 'Free',
-      scopes: ['shop.orders:read'],
-    })
-    expect((await from(untold, free.key, '127.0.0.1')).status).toBe(200)
-  })
+      expect((await from(kernel, free.key, '127.0.0.1')).status).toBe(200)
+    },
+  )
 
-  it('is never taken from a proxy’s header: a visitor writes it where the proxy only passes the header on', async () => {
-    // The operator named X-Real-IP, and their proxy writes X-Forwarded-For and passes the
-    // other on. A stranger then writes the header himself.
-    const logger = memoryLogger()
-    const { kernel, key } = await madeBefore({
-      addressFromProxy: true,
-      addressHeader: 'x-real-ip',
-      logger,
-    })
-    for (const written of [
-      '127.0.0.1',
-      '::1',
-      '10.3.3.3',
-      '::ffff:127.0.0.1',
-      '::ffff:a03:303',
-      '[::1]:443',
-      '127.0.0.1:8080',
-    ]) {
-      const response = await from(kernel, key, '10.0.0.5', { 'x-real-ip': written })
-      expect(response.status, written).toBe(403)
-    }
-    // An address of the internet's still rests on the proxy setting the header, as the
-    // handbook says: the office on the list is let in, by the proxy's word or a stranger's.
-    expect((await from(kernel, key, '10.0.0.5', { 'x-real-ip': '203.0.113.9' })).status).toBe(200)
-    // The owner is told why, once, and what to do instead.
-    const said = refusals(logger)
-    expect(said).toHaveLength(1)
-    expect(said[0]).toContain(
-      'the proxy’s header (x-real-ip) named 127.0.0.1, this server or a private network. Behind a proxy the site takes no such address from the proxy’s header',
-    )
-    // The same by the last address of X-Forwarded-For.
-    const forwarded = await madeBefore({ addressFromProxy: true, addressHeader: 'x-forwarded-for' })
+  it('still lets the office on such a key’s list in, by the address the site knows it by', async () => {
+    const direct = await madeBefore({})
+    expect((await from(direct.kernel, direct.key, '203.0.113.9')).status).toBe(200)
+    expect((await from(direct.kernel, direct.key, '203.0.113.10')).status).toBe(403)
+    // Behind a proxy that rests on the proxy setting its header, as the handbook says.
+    const proxied = await madeBefore({ trustProxy: true, addressHeader: 'x-real-ip' })
+    const through = (value: string) =>
+      from(proxied.kernel, proxied.key, '10.0.0.5', { 'x-real-ip': value })
+    expect((await through('203.0.113.9')).status).toBe(200)
+    expect((await through('203.0.113.10')).status).toBe(403)
+    const forwarded = await madeBefore({ trustProxy: true, addressHeader: 'x-forwarded-for' })
     const sent = (value: string) =>
       from(forwarded.kernel, forwarded.key, '10.0.0.5', { 'x-forwarded-for': value })
-    expect((await sent('203.0.113.9, 10.0.0.9')).status).toBe(403)
-    expect((await sent('6.6.6.6, 127.0.0.1')).status).toBe(403)
     expect((await sent('127.0.0.1, 203.0.113.9')).status).toBe(200)
+    expect((await sent('203.0.113.9, 10.0.0.9')).status).toBe(403)
   })
 
-  it('is taken from the CMS’s own proxy, told that nothing stands in front of it', async () => {
-    // `cms serve` writes X-Real-IP on every request, from the connection it accepted. Told
-    // CMS_DIRECT=1 it writes a caller on this machine or its network as that caller; told
-    // nothing, it writes the address that stands for nobody.
-    const { kernel, key } = await madeBefore({
-      addressFromProxy: true,
-      addressHeader: 'x-real-ip',
-      nearFromProxy: true,
-    })
-    const by = (written: string) => from(kernel, key, '127.0.0.1', { 'x-real-ip': written })
-    expect((await by('127.0.0.1')).status).toBe(200)
-    expect((await by('10.3.3.3')).status).toBe(200)
-    expect((await by('203.0.113.9')).status).toBe(200)
-    expect((await by('192.168.1.1')).status).toBe(403)
-    expect((await by('100::1')).status).toBe(403)
-    // The release's own connection, with no word of the caller, is nobody.
-    expect((await from(kernel, key, '127.0.0.1')).status).toBe(403)
-  })
-
-  it('is the caller’s own with nothing in front, unless the request carries a proxy’s headers', async () => {
-    // CMS_DIRECT=1 is the operator's word, believed without a check. A request that arrives
-    // from this machine or a private network with a proxy's headers contradicts it: a proxy
-    // somebody forgot, with every visitor behind it. Such a request is let in nowhere.
-    const logger = memoryLogger()
-    const { kernel, key } = await madeBefore({ directConnections: true, logger })
-    expect((await from(kernel, key, '127.0.0.1')).status).toBe(200)
-    expect((await from(kernel, key, '10.0.0.5')).status).toBe(200)
-    expect((await from(kernel, key, '192.168.1.1')).status).toBe(403)
-    expect(refusals(logger)).toEqual([])
-    const carrying: Record<string, string>[] = [
-      { 'x-forwarded-for': '203.0.113.7' },
-      { 'x-real-ip': '203.0.113.7' },
-      { forwarded: 'for=203.0.113.7' },
-      { via: '1.1 nginx' },
-      { 'cf-connecting-ip': '203.0.113.7' },
-      { 'x-azure-clientip': '203.0.113.7' },
-    ]
-    for (const headers of carrying) {
-      for (const near of ['127.0.0.1', '10.0.0.5']) {
-        const response = await from(kernel, key, near, headers)
-        expect(response.status, `${near} ${JSON.stringify(headers)}`).toBe(403)
-      }
-    }
-    // The framework's own fill is no proxy's header: a request that came without one passes.
-    const filled = await fromConnection(
-      '127.0.0.1',
-      () => call(kernel, '/orders', key, { headers: { 'x-forwarded-for': '127.0.0.1' } }),
-      { forwardedFor: false },
-    )
-    expect(filled.status).toBe(200)
-    // From the internet a caller is the address they connect from, whatever they carry: their
-    // own office's proxy writes such headers too.
-    expect(
-      (await from(kernel, key, '203.0.113.9', { 'x-forwarded-for': '10.1.1.1', via: '1.1 office' }))
-        .status,
-    ).toBe(200)
-    // Said to the owner of the key, and to the operator, with what to change.
-    expect(refusals(logger)).toEqual([
-      expect.stringContaining(
-        'CMS_DIRECT=1 says nothing stands in front of the site, and the request came from 127.0.0.1 carrying a proxy’s headers (x-forwarded-for)',
+  it('tells the operator why, by its reason, and one reason doesn’t keep another out of the log', async () => {
+    // No proxy: the address is the connection's own, and the line says what it may be.
+    const untold = memoryLogger()
+    const alone = await madeBefore({ logger: untold })
+    await from(alone.kernel, alone.key, '127.0.0.1')
+    await from(alone.kernel, alone.key, '10.0.0.5')
+    expect(refusals(untold)).toEqual([
+      expect.stringMatching(
+        /the request came from 127\.0\.0\.1, this server or a private network, and a key’s list takes addresses of the internet only\. If a proxy of yours is in front, that address is the proxy’s and not the visitor’s: set CMS_TRUST_PROXY=1 and name the header it writes with CMS_ADDRESS_HEADER\. If it is a caller on the server or its network, it uses a key without a list\./,
       ),
     ])
-    expect(
-      logger.entries.some((entry) =>
-        entry.message.includes('CMS_DIRECT=1 says nothing stands in front of this site'),
+
+    // Behind a proxy: the header's word, said as that; and a request without the header is
+    // another reason, said in the same minute.
+    const logger = memoryLogger()
+    const proxied = await madeBefore({ trustProxy: true, addressHeader: 'x-real-ip', logger })
+    await from(proxied.kernel, proxied.key, '10.0.0.5', { 'x-real-ip': '127.0.0.1' })
+    await from(proxied.kernel, proxied.key, '10.0.0.5', { 'x-real-ip': '10.9.9.9' })
+    await from(proxied.kernel, proxied.key, '10.0.0.5')
+    await from(proxied.kernel, proxied.key, '10.0.0.5')
+    expect(refusals(logger)).toEqual([
+      expect.stringMatching(
+        /the request came from 127\.0\.0\.1, this server or a private network, by the proxy’s header \(x-real-ip\), and a key’s list takes addresses of the internet only\. If that is a caller on the server or its network, it uses a key without a list\./,
       ),
-    ).toBe(true)
+      expect.stringMatching(
+        /behind the proxy the visitor’s address isn’t known, because the header CMS_ADDRESS_HEADER names \(x-real-ip\) held no address\. Set CMS_ADDRESS_HEADER/,
+      ),
+    ])
+    // Neither line names a setting that no longer exists.
+    expect(refusals(logger).join('\n')).not.toContain('CMS_DIRECT')
+
+    // Under cms serve the visitor is cms serve's to name: its log says why it could not, and
+    // its environment is where a proxy in front of it is named. Not this release's header.
+    const served = memoryLogger()
+    const release = await madeBefore({
+      trustProxy: true,
+      addressHeader: 'x-real-ip',
+      underServe: true,
+      logger: served,
+    })
+    await from(release.kernel, release.key, '127.0.0.1', { 'x-real-ip': '100::1' })
+    const [line, ...more] = refusals(served)
+    expect(more).toEqual([])
+    expect(line).toContain('because cms serve did not name the visitor')
+    expect(line).toContain('in the environment of cms serve')
+    expect(line).not.toContain('Set CMS_ADDRESS_HEADER to the one header your proxy sets')
   })
 })
 

@@ -1,3 +1,4 @@
+export { entryIsNear } from './api-keys'
 export {
   ADMIN_PREFIX,
   LOGIN_PATH,
@@ -89,6 +90,7 @@ export {
   addressHeaderName,
   addressNotices,
   addressSaid,
+  cleanAddress,
   PROXY_HEADERS,
   UNKNOWN_VISITOR,
 } from './tracing'
@@ -101,7 +103,6 @@ export {
   watchClientAddresses,
   type AddressRead,
   type AddressRefusal,
-  type Front,
 } from './client-address'
 export {
   DatabaseUpdateRequiredError,

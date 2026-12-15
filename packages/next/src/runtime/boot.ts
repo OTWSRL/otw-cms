@@ -31,14 +31,7 @@ export function bootSite(
   db: Database,
   { env = process.env, onChange, onJobQueued, cacheMemory }: BootOptions = {},
 ): Promise<Kernel> {
-  const {
-    trustProxy,
-    addressFromProxy,
-    addressFromPlatform,
-    addressHeader,
-    direct,
-    nearFromProxy,
-  } = proxySettings(env)
+  const { trustProxy, addressHeader, underServe } = proxySettings(env)
   // Said once for the process: by the site's instrumentation when the server starts, or here,
   // at the first boot, by a script or a site that has no instrumentation file.
   sayProxySettings(env)
@@ -51,12 +44,9 @@ export function bootSite(
     env,
     secret: env.CMS_SECRET || undefined,
     trustProxy,
-    addressFromProxy,
-    addressFromPlatform,
     addressHeader,
     addressNoticesSaid: true,
-    directConnections: direct,
-    nearFromProxy,
+    underServe,
     // Webhooks and guarded requests stay off this machine and private networks unless told.
     allowPrivateAddresses: env.CMS_ALLOW_PRIVATE_ADDRESSES === '1',
     updates: updateServiceFromEnv(env),

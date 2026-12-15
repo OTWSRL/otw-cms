@@ -46,30 +46,21 @@ describe('what a release is started with', () => {
       dataDir: '/site/.data/pglite',
       uploadsDir: '/site/.data/uploads',
     }
-    const env = releaseEnvironment({ ...told, direct: false })
+    const env = releaseEnvironment(told)
+    // These and no other: no setting says an address is good for more than counting.
     expect(env).toEqual({
       CMS_SUPERVISOR_URL: 'http://127.0.0.1:4999',
       CMS_SUPERVISOR_TOKEN: 'a-token',
       // Without these two a release counts every visitor of the site as one.
       CMS_TRUST_PROXY: '1',
       CMS_ADDRESS_HEADER: 'x-real-ip',
-      // And never "nothing is in front" by the site's own .env: cms serve is. Only where
-      // cms serve itself was told that nothing stands in front of it.
-      CMS_DIRECT: '',
       CMS_DATA_DIR: '/site/.data/pglite',
       CMS_UPLOADS_DIR: '/site/.data/uploads',
     })
-    expect(releaseEnvironment({ ...told, direct: true }).CMS_DIRECT).toBe('1')
     // With Postgres the release has no folder of the embedded database's to be told of.
     expect(
       'CMS_DATA_DIR' in
-        releaseEnvironment({
-          controlUrl: 'u',
-          token: 't',
-          dataDir: null,
-          uploadsDir: '/u',
-          direct: false,
-        }),
+        releaseEnvironment({ controlUrl: 'u', token: 't', dataDir: null, uploadsDir: '/u' }),
     ).toBe(false)
     // A release started with them reads a visitor from what cms serve writes.
     const read = fromConnection('127.0.0.1', () =>
@@ -128,6 +119,23 @@ describe('the public proxy', () => {
     ])
   })
 
+  it('is told, for each request, whether the release that answers is an older one', async () => {
+    const live = await release()
+    let older = false
+    const port = await listen(
+      publicProxy(
+        {},
+        () => live,
+        () => {},
+        () => older,
+      ),
+    )
+    const ask = () => fetch(`http://127.0.0.1:${port}/`).then((response) => response.json())
+    expect((await ask()).realIp).toBe('127.0.0.1')
+    older = true
+    expect((await ask()).realIp).toBe('100::1')
+  })
+
   it('says what a request shows through the same output', async () => {
     const live = await release()
     const said: string[] = []
@@ -183,7 +191,6 @@ http
         forwardedFor: request.headers['x-forwarded-for'] ?? null,
         trustProxy: process.env.CMS_TRUST_PROXY ?? null,
         addressHeader: process.env.CMS_ADDRESS_HEADER ?? null,
-        direct: process.env.CMS_DIRECT ?? null,
         serveVersion: status.serveVersion ?? null,
         database: status.database ?? null,
       }),
@@ -200,17 +207,29 @@ http
     }
     await write('fake-next/package.json', '{"name":"next","version":"16.4.6"}')
     await write('fake-next/dist/bin/next', STAND_IN)
-    await write(
-      'site/package.json',
-      JSON.stringify({
-        name: 'site',
-        private: true,
-        scripts: { build: 'node -e ""' },
-        dependencies: { next: 'file:../fake-next' },
-      }),
-    )
-    await write('site/cms.config.json', '{"plugins":[]}')
-    execFileSync('npm', ['install'], { cwd: join(top, 'site'), env: quietNpm(top), stdio: 'pipe' })
+    // The CMS as each site has it installed: of this program's own version, and of one
+    // from before its rules for visitors' addresses.
+    const sites: [site: string, installed: string][] = [
+      ['site', version],
+      ['older', '1.24.0'],
+    ]
+    for (const [site, installed] of sites) {
+      await write(
+        `cms-${site}/package.json`,
+        JSON.stringify({ name: '@otwdesign/next', version: installed }),
+      )
+      await write(
+        `${site}/package.json`,
+        JSON.stringify({
+          name: 'site',
+          private: true,
+          scripts: { build: 'node -e ""' },
+          dependencies: { next: 'file:../fake-next', '@otwdesign/next': `file:../cms-${site}` },
+        }),
+      )
+      await write(`${site}/cms.config.json`, '{"plugins":[]}')
+      execFileSync('npm', ['install'], { cwd: join(top, site), env: quietNpm(top), stdio: 'pipe' })
+    }
   }, 120_000)
 
   afterEach(async () => {
@@ -219,20 +238,11 @@ http
   afterAll(() => rm(top, { recursive: true, force: true }))
 
   /** `cms serve` for the site, with `env` beside what npm needs; resolves once it serves. */
-  async function serving(env: Record<string, string>) {
+  async function serving(env: Record<string, string>, site = 'site') {
     const port = await freePort()
     const child = spawn(
       process.execPath,
-      [
-        BIN,
-        'serve',
-        '--root',
-        join(top, 'site'),
-        '--port',
-        String(port),
-        '--hostname',
-        '127.0.0.1',
-      ],
+      [BIN, 'serve', '--root', join(top, site), '--port', String(port), '--hostname', '127.0.0.1'],
       { env: { ...quietNpm(top), ...env }, stdio: ['ignore', 'pipe', 'pipe'] },
     )
     running.push(child)
@@ -261,39 +271,48 @@ http
       const { ask, output } = await serving({})
       const who = await ask('/who')
       // What every release is started with: this proxy says who is asking, in X-Real-IP.
-      expect(who).toMatchObject({ trustProxy: '1', addressHeader: 'x-real-ip', direct: '' })
+      expect(who).toMatchObject({ trustProxy: '1', addressHeader: 'x-real-ip' })
       // What the supervisor says of itself to the site it serves.
       expect(who).toMatchObject({ serveVersion: version, database: 'embedded' })
-      // A connection from this machine with nothing told is nobody's, whatever it carries,
-      // and a proxy's word in it is reported through cms serve's own output.
-      expect(who.realIp).toBe('100::1')
+      // This test's connection is from this machine: itself while it carries nothing of a
+      // proxy's, and nobody's once it does, which is said through cms serve's own output.
+      expect(who.realIp).toBe('127.0.0.1')
       expect((await ask('/', { 'x-real-ip': '203.0.113.7' })).realIp).toBe('100::1')
       expect(output()).toContain('CMS_ADDRESS_HEADER names no header')
+      expect(output()).not.toContain('from before 1.26.0')
     },
   )
 
+  it('reads a proxy in front of it from its environment', { timeout: 150_000 }, async () => {
+    const proxied = await serving({ CMS_TRUST_PROXY: '1', CMS_ADDRESS_HEADER: 'x-forwarded-for' })
+    expect(await proxied.ask('/', { 'x-forwarded-for': '6.6.6.6, 203.0.113.7' })).toMatchObject({
+      realIp: '203.0.113.7',
+      forwardedFor: '203.0.113.7',
+    })
+    // A setting of an earlier draft of this version means nothing, to cms serve or a release.
+    const once = await serving({ CMS_DIRECT: '1' })
+    expect(await once.ask('/', { 'x-forwarded-for': '203.0.113.7' })).toMatchObject({
+      realIp: '100::1',
+    })
+    expect(once.output()).not.toContain('CMS_DIRECT')
+  })
+
   it(
-    'reads what stands in front of it from its environment, and hands the release the same',
+    'names nobody from this machine or a proxy to a release from before 1.26.0, and says so',
     { timeout: 150_000 },
     async () => {
-      // Told nothing stands in front: said back at the start, a local caller is itself, the
-      // release is told so, and a proxy's headers from this machine contradict it.
-      const direct = await serving({ CMS_DIRECT: '1' })
-      expect(direct.output()).toContain(
-        'cms: CMS_DIRECT=1: cms serve takes it that nothing stands in front of it',
+      // As after a roll back, or a restart on the release on record. This test's connection
+      // is from this machine, where a proxy of the operator's would connect from too.
+      const older = await serving(
+        { CMS_TRUST_PROXY: '1', CMS_ADDRESS_HEADER: 'x-real-ip' },
+        'older',
       )
-      expect(await direct.ask('/')).toMatchObject({ realIp: '127.0.0.1', direct: '1' })
-      expect((await direct.ask('/', { 'x-forwarded-for': '203.0.113.7' })).realIp).toBe('100::1')
-      expect(direct.output()).toContain('CMS_DIRECT=1 says nothing stands in front of cms serve')
-      await Promise.all(running.splice(0).map(stopped))
-
-      // Told a proxy of the operator's is in front, and which header it writes.
-      const proxied = await serving({ CMS_TRUST_PROXY: '1', CMS_ADDRESS_HEADER: 'x-forwarded-for' })
-      expect(await proxied.ask('/', { 'x-forwarded-for': '6.6.6.6, 203.0.113.7' })).toMatchObject({
-        realIp: '203.0.113.7',
-        forwardedFor: '203.0.113.7',
-        direct: '',
-      })
+      expect(older.output()).toContain(
+        'cms: This release is from before 1.26.0 and has none of its rules for visitors’ addresses.',
+      )
+      expect((await older.ask('/')).realIp).toBe('100::1')
+      expect((await older.ask('/', { 'x-real-ip': '203.0.113.7' })).realIp).toBe('100::1')
+      expect((await older.ask('/', { 'x-real-ip': '127.0.0.1' })).forwardedFor).toBe('100::1')
     },
   )
 })

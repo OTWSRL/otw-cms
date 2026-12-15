@@ -81,37 +81,22 @@ export interface AddressRead {
    * nobody told the site of.
    */
   forwardedFor: boolean | null
-  /**
-   * The site was told it runs on a platform that stands in front of every request, and this
-   * one arrived straight from an address of the internet's: it isn't on that platform.
-   */
-  offPlatform?: true
 }
 
 /**
  * Where a request comes from: with `proxied`, what the proxy says in `header`, the one the
  * operator named; the connection's own otherwise, and when no header is named or the named
- * one holds no address.
- *
- * `platform` is a proxy that is the hosting platform itself (Vercel): it writes the header
- * on every request, and no request reaches the site but through it. So its header is
- * believed where nobody noted how a request arrived, and a request noted as arriving
- * straight from an address of the internet's shows the site isn't on that platform at all
- * (`VERCEL=1` brought to a server of one's own): its header is then the visitor's to write,
- * and the connection's address is the visitor's.
+ * one holds no address. No platform is known by a name of its own: one that stands in front
+ * of a site is a proxy like any other, with a header to name.
  */
 export function readAddress(
   headers: Headers,
   proxied: boolean,
   header: string | null = null,
-  platform = false,
 ): AddressRead {
   const { address: own, forwardedFor } = readConnectionNote(connection.getStore())
   if (!proxied) return { address: own, visitor: own !== null, said: false, forwardedFor }
-  if (platform && own !== null && !isNear(own)) {
-    return { address: own, visitor: true, said: false, forwardedFor, offPlatform: true }
-  }
-  const said = addressSaid((name) => headers.get(name) ?? undefined, header, forwardedFor, platform)
+  const said = addressSaid((name) => headers.get(name) ?? undefined, header, forwardedFor)
   return said === undefined
     ? { address: own, visitor: false, said: false, forwardedFor }
     : { address: said, visitor: true, said: true, forwardedFor }
@@ -122,9 +107,8 @@ export function clientAddress(
   headers: Headers,
   proxied: boolean,
   header: string | null = null,
-  platform = false,
 ): string | null {
-  return readAddress(headers, proxied, header, platform).address
+  return readAddress(headers, proxied, header).address
 }
 
 /**
@@ -168,60 +152,37 @@ export function proxyWords(
   return names
 }
 
-/** What stands in front of a site, as the site was told. */
-export interface Front {
-  /** A proxy the site trusts says who is asking, in the header the operator named. */
-  proxied: boolean
-  /**
-   * That proxy is the CMS's own (`cms serve`), told that nothing stands in front of it. It
-   * writes the header on every request, from the connection it accepted: an address of this
-   * machine or a private network in it is a caller's own, and no visitor's word.
-   */
-  vouched: boolean
-  /** No proxy, and the operator's word that nothing stands in front (`CMS_DIRECT`). */
-  direct: boolean
-}
-
 /** Why a request is let into nothing by its address. */
 export type AddressRefusal =
-  /** Only the proxy's address is known, not the visitor's. */
+  /** The visitor's address isn't known: only the proxy's is, or none at all. */
   | 'unknown'
-  /** A header named this machine or a private network: a visitor can write that. */
-  | 'header'
-  /** It came from such an address, and the site was told nothing of what stands in front. */
-  | 'untold'
-  /** It came from such an address carrying a proxy's headers, at a site told nothing is in front. */
-  | 'contradicted'
+  /** The address is this machine's or a private network's, whoever said it. */
+  | 'near'
 
 /**
  * The address a list of allowed addresses is asked about, or why none is.
  *
- * An address of the internet's is asked about as it was read. One of this machine or a
+ * Only an address of the internet's, known to be the visitor's. One of this machine or a
  * private network is where a proxy connects from, with every caller behind it, and what a
- * visitor writes into a header to seem to be the server. So it is taken only:
- * - from the connection itself, at a site told that nothing stands in front of it, when the
- *   request carries nothing of a proxy's (`words`, from `proxyWords()`);
- * - from the header of the CMS's own proxy, which was told the same (`vouched`).
- * Never from another proxy's header: nothing tells a header the proxy set from one it passed on.
+ * visitor writes into a header to seem to be the server; nothing a site is told tells those
+ * from a caller that really is there. Settings that tried to (the operator's word that
+ * nothing stands in front, a proxy of the CMS's own vouching for its header) each let a
+ * stranger in by a key that was good "only from the server". So no list is asked about such
+ * an address, by any setting: a caller on the server itself uses a key without a list.
  */
 export function addressForList(
   read: AddressRead,
-  front: Front,
-  words: readonly string[],
 ): { address: string } | { refused: AddressRefusal } {
   if (!read.visitor || read.address === null) return { refused: 'unknown' }
-  if (!isNear(read.address)) return { address: read.address }
-  if (read.said) return front.vouched ? { address: read.address } : { refused: 'header' }
-  if (!front.direct) return { refused: 'untold' }
-  return words.length > 0 ? { refused: 'contradicted' } : { address: read.address }
+  return isNear(read.address) ? { refused: 'near' } : { address: read.address }
 }
 
 /**
  * Whether a request looks as one that a proxy nobody told the site of passed on: it carries
  * a proxy's headers (`words`), on a connection from this machine or a private network, at a
  * site that trusts no proxy. The site can't know (a caller on the same network can write the
- * headers too), so it is something to say to the operator; only a list of addresses acts on
- * it, by letting such a request in nowhere.
+ * headers too), so it is something to say to the operator, and nothing acts on it: every
+ * visitor behind such a proxy is counted as the proxy, and no list lets its address in.
  */
 export function fromUntoldProxy(read: AddressRead, words: readonly string[]): boolean {
   return !read.said && read.address !== null && words.length > 0 && isNear(read.address)

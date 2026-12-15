@@ -464,13 +464,6 @@ describe('an API route with a rate limit', () => {
       said: false,
       forwardedFor: null,
     })
-    // Only a platform that hands requests over without a server of Node's, and writes the
-    // header itself on every one, is believed unnoted.
-    expect(readAddress(unnoted, true, 'x-forwarded-for', true)).toMatchObject({
-      address: '203.0.113.9',
-      visitor: true,
-      said: true,
-    })
     // A header the framework never fills needs no note.
     expect(
       readAddress(new Headers({ 'x-real-ip': '203.0.113.9' }), true, 'x-real-ip'),
@@ -600,7 +593,6 @@ describe('an API route with a rate limit', () => {
       '2001:db8::1',
       '::ffff:203.0.113.7',
       '::ffff:cb00:7107',
-      '100::1',
       'no',
     ]) {
       expect(isNear(far), far).toBe(false)
@@ -628,48 +620,6 @@ describe('an API route with a rate limit', () => {
     expect(rangeIsNear('203.0.113.0', 24)).toBe(false)
     expect(rangeIsNear('11.0.0.0', 8)).toBe(false)
     expect(rangeIsNear('2001:db8::', 32)).toBe(false)
-  })
-
-  it('still says so once the operator said nothing is in front: that word is what such a request contradicts', async () => {
-    const logger = memoryLogger()
-    const kernel = await createKernel({
-      db: createDb(),
-      logger,
-      strict: true,
-      directConnections: true,
-      plugins: [
-        plugin('shop', {
-          setup(cms) {
-            cms.routes.api({
-              method: 'GET',
-              path: '/try',
-              rateLimit: { limit: 5, windowSeconds: 60 },
-              handler: () => Response.json({ ok: true }),
-            })
-          },
-        }),
-      ],
-    })
-    const get = (address: string, headers: Record<string, string> = {}) =>
-      fromConnection(address, () =>
-        kernel.handleApi(new Request(`${ORIGIN}/api/p/shop/try`, { headers })),
-      )
-    const said = () =>
-      logger.entries.filter((entry) => entry.level === 'error').map((entry) => entry.message)
-    // A caller that reaches the site directly sends nothing of a proxy's: nothing to say.
-    await get('127.0.0.1')
-    await get('203.0.113.7', { 'x-forwarded-for': '6.6.6.6', via: '1.1 office' })
-    expect(said()).toEqual([])
-    await get('127.0.0.1', { 'x-forwarded-for': '6.6.6.6', 'x-real-ip': '6.6.6.6' })
-    expect(said()).toEqual([
-      expect.stringContaining(
-        'CMS_DIRECT=1 says nothing stands in front of this site, and a request arrived from 127.0.0.1, this machine or a private network, carrying a proxy’s headers (x-forwarded-for, x-real-ip)',
-      ),
-    ])
-    expect(said()[0]).toContain('take CMS_DIRECT out, set CMS_TRUST_PROXY=1')
-    // Said once in ten minutes, not at every request.
-    await get('10.0.0.5', { 'x-real-ip': '6.6.6.6' })
-    expect(said()).toHaveLength(1)
   })
 
   it('counts by what the proxy says in the header the site names', async () => {

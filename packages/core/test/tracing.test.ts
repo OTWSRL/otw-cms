@@ -473,31 +473,29 @@ describe('who a request comes from', () => {
     expect(heard.map((summary) => summary.ip)).toEqual(['203.0.113.7', '10.0.0.1'])
   })
 
-  it('can come from a proxy’s header on a platform that is one, without trusting its host header', async () => {
+  it('can come from a proxy’s header without trusting that proxy’s word for the site’s own address', async () => {
     const heard = await listening({
       trustProxy: false,
       addressFromProxy: true,
-      addressFromPlatform: true,
-      addressHeader: 'x-forwarded-for',
+      addressHeader: 'x-real-ip',
     })
-    // A platform hands requests over without a server of Node's, so nothing notes how one
-    // arrived, or from its own machinery beside the site. It writes the header on every one.
-    await from({ 'x-forwarded-for': '203.0.113.7' }, undefined)
-    await from({ 'x-forwarded-for': '6.6.6.6, 203.0.113.8' }, '127.0.0.1')
-    expect(heard.map((summary) => summary.ip)).toEqual(['203.0.113.7', '203.0.113.8'])
+    await from({ 'x-real-ip': '203.0.113.7' }, '127.0.0.1')
+    expect(heard.map((summary) => summary.ip)).toEqual(['203.0.113.7'])
   })
 
-  it('is the connection’s own where a request reaches a "platform" site straight from the internet', async () => {
-    // VERCEL=1 brought to a server of one's own. On Vercel no request arrives straight from a
-    // visitor; here every one does, and the header is the visitor's to write.
-    const heard = await listening({
-      addressFromProxy: true,
-      addressFromPlatform: true,
-      addressHeader: 'x-forwarded-for',
-    })
-    await from({ 'x-forwarded-for': '203.0.113.9' }, '198.51.100.20')
-    await from({ 'x-forwarded-for': '127.0.0.1' }, '2001:db8::20')
-    expect(heard.map((summary) => summary.ip)).toEqual(['198.51.100.20', '2001:db8::20'])
+  it('is not an X-Forwarded-For that nobody noted the arrival of, on any host', async () => {
+    // A host that hands requests over without a server of Node's leaves nothing noted. The
+    // header may then be the framework's own fill: a site there names another header.
+    const heard = await listening({ addressFromProxy: true, addressHeader: 'x-forwarded-for' })
+    await from({ 'x-forwarded-for': '203.0.113.7' }, undefined)
+    await from({ 'x-forwarded-for': '6.6.6.6, 203.0.113.8' }, '127.0.0.1')
+    expect(heard.map((summary) => summary.ip)).toEqual([null, '203.0.113.8'])
+  })
+
+  it('reads a link-local caller’s address without the interface it came by', async () => {
+    const heard = await listening()
+    await from({}, 'fe80::1%en0')
+    expect(heard.map((summary) => summary.ip)).toEqual(['fe80::1'])
   })
 
   it('isn’t told when nothing can tell it', async () => {

@@ -128,6 +128,15 @@ function parseAddress(
   return { address, prefix, family: version === 4 ? 'ipv4' : 'ipv6' }
 }
 
+/**
+ * Whether an entry of a key's list is, or takes in, this machine or a private network. A new
+ * key can't have such an entry; a key made before 1.26.0 may, and it matches no caller now.
+ */
+export function entryIsNear(entry: string): boolean {
+  const parsed = parseAddress(entry)
+  return parsed !== null && rangeIsNear(parsed.address, parsed.prefix)
+}
+
 /** Whether a request's address is one a key may be used from. */
 function addressAllowed(allowed: readonly string[], address: string | null): boolean {
   if (allowed.length === 0) return true
@@ -158,27 +167,16 @@ export interface ApiKeyServiceOptions {
   can(user: User, capability: string): boolean
   getUser(id: string): Promise<User | null>
   now?: () => Date
-  /**
-   * Whether a list of allowed addresses can name this machine or a private network, and why
-   * not where it can't:
-   * - `'yes'`: the site was told nothing stands in front of it (`CMS_DIRECT`), itself or by
-   *   `cms serve`, so such an address is a caller's own;
-   * - `'untold'`: it was told nothing at all: a connection from such an address may be a
-   *   proxy's, with every caller behind it;
-   * - `'proxied'`: a proxy says who is asking, in a header, and a header that names such an
-   *   address is never believed.
-   * Defaults to `'untold'`.
-   */
-  near?: 'yes' | 'untold' | 'proxied'
 }
 
-/** What an owner is told when a list names such an address and the site was told nothing. */
+/**
+ * What an owner is told when a list names this machine or a private network. No setting
+ * makes such an address good: behind a proxy every caller comes from one, a visitor can
+ * write one into a header, and nothing the site is told tells those from a caller that is
+ * really there.
+ */
 export const NEAR_ADDRESS_HELP =
-  'The site wasn’t told what stands in front of it, and behind a proxy every caller would come from such an address. Where callers reach the site directly, with no proxy, load balancer, tunnel or container’s published port in between, say so with CMS_DIRECT=1 (under cms serve, in its environment). Behind a proxy such an address is never taken.'
-
-/** And where a proxy says who is asking. */
-export const NEAR_BEHIND_PROXY_HELP =
-  'Behind a proxy the site takes no such address from the proxy’s header: a visitor can write it where the proxy passes the header on. List the callers’ public addresses. (Under cms serve with nothing else in front of it, CMS_DIRECT=1 in its environment makes cms serve’s own word for a direct caller good.)'
+  'A key’s list takes addresses of the internet only: behind a proxy every visitor comes from such an address, and nothing tells them from a caller that is really there. For a caller on the server itself or on its private network, make a key without a list.'
 
 export function createApiKeyService(options: ApiKeyServiceOptions) {
   const { db, scopes } = options
@@ -232,9 +230,9 @@ export function createApiKeyService(options: ApiKeyServiceOptions) {
         const parsed = parseAddress(each)
         if (!parsed) {
           invalid(`“${each.slice(0, 60)}” isn’t an address or a range such as 203.0.113.0/24.`)
-        } else if (options.near !== 'yes' && rangeIsNear(parsed.address, parsed.prefix)) {
+        } else if (rangeIsNear(parsed.address, parsed.prefix)) {
           invalid(
-            `“${each.slice(0, 60)}” is, or takes in, this server or a private network. ${options.near === 'proxied' ? NEAR_BEHIND_PROXY_HELP : NEAR_ADDRESS_HELP}`,
+            `“${each.slice(0, 60)}” is, or takes in, this server or a private network. ${NEAR_ADDRESS_HELP}`,
           )
         }
       }
