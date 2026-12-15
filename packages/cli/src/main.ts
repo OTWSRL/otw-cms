@@ -2,29 +2,15 @@ import { execFile, spawn } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { join, relative, resolve } from 'node:path'
 import { parseArgs, promisify } from 'node:util'
-import { consoleLogger, DEFAULT_BRAND, type Brand } from '@otwdesign/core'
-import { migrationModeFromEnv } from '@otwdesign/next/server'
+import type { Brand } from '@otwdesign/core'
 import { displayPath, generate, readConfig } from './generate.ts'
-import { migrate } from './migrate.ts'
-import { serve } from './serve/index.ts'
 import { CMS_WRITTEN, LAUNCHER_FILE } from './launcher.ts'
 import { commandFile, ownLauncherReport, scriptsReport } from './site-check.ts'
-import { applyPlugin, applyUpdate, finishOwedInstall, type UpdateIo } from './update-command.ts'
-import { loadEnv, loadSite } from './site.ts'
-import {
-  commitUpdate,
-  detectPackageManager,
-  install,
-  installOwed,
-  oweInstall,
-  planInstall,
-  planRemove,
-  planSite,
-  settleInstall,
-  writeConfig,
-  writeManifest,
-  type UpdatePlan,
-} from './update.ts'
+import type { UpdateIo } from './update-command.ts'
+import type { UpdatePlan } from './update.ts'
+
+// What `generate` needs is all that loads with the program: every `dev` and `build` runs it.
+// The other commands load what they need when they run, the CMS's own packages among it.
 
 const USAGE = `Usage: node cms.mjs <command> [options]   (in the site's folder)
 
@@ -102,6 +88,11 @@ async function runGenerate(root: string): Promise<void> {
 }
 
 async function runMigrate(root: string): Promise<void> {
+  const [{ consoleLogger }, { migrate }, { loadEnv, loadSite }] = await Promise.all([
+    import('@otwdesign/core'),
+    import('./migrate.ts'),
+    import('./site.ts'),
+  ])
   const env = loadEnv(root)
   const site = await loadSite(root)
   const result = await migrate({
@@ -182,23 +173,37 @@ async function cleanTree(root: string): Promise<boolean> {
 }
 
 /** What the update and plugin commands touch: the real files, package manager and git. */
-const io: UpdateIo = {
-  log: (line) => console.log(line),
-  writeManifest,
-  writeConfig,
-  owe: oweInstall,
-  owed: installOwed,
-  settle: settleInstall,
-  packageManager: detectPackageManager,
-  install,
-  generateInstalled: (site) => runInstalledCli(site, ['generate']),
-  cleanTree,
-  commit: commitUpdate,
-  migratesAtDeploy: (site) => migrationModeFromEnv(loadEnv(site)) === 'deploy',
-  now: Date.now,
+async function updateIo(): Promise<UpdateIo> {
+  const [update, { migrationModeFromEnv }, { loadEnv }] = await Promise.all([
+    import('./update.ts'),
+    import('@otwdesign/next/server'),
+    import('./site.ts'),
+  ])
+  return {
+    log: (line) => console.log(line),
+    writeManifest: update.writeManifest,
+    writeConfig: update.writeConfig,
+    owe: update.oweInstall,
+    owed: update.installOwed,
+    settle: update.settleInstall,
+    packageManager: update.detectPackageManager,
+    install: update.install,
+    generateInstalled: (site) => runInstalledCli(site, ['generate']),
+    cleanTree,
+    commit: update.commitUpdate,
+    migratesAtDeploy: (site) => migrationModeFromEnv(loadEnv(site)) === 'deploy',
+    now: Date.now,
+  }
 }
 
 async function runUpdate(root: string, names: readonly string[]): Promise<void> {
+  const [io, { applyUpdate, finishOwedInstall }, { planSite }, { DEFAULT_BRAND }] =
+    await Promise.all([
+      updateIo(),
+      import('./update-command.ts'),
+      import('./update.ts'),
+      import('@otwdesign/core'),
+    ])
   // First: a plan is made from what is installed.
   await finishOwedInstall(root, io, values.check)
   const plan = await planSite(root, {
@@ -219,6 +224,11 @@ async function runPlugin(root: string, action: string | undefined, name: string 
       `Use \`${CMS_WRITTEN} plugin add <package>\` or \`${CMS_WRITTEN} plugin remove <package>\`.`,
     )
   }
+  const [io, { applyPlugin, finishOwedInstall }, { planInstall, planRemove }] = await Promise.all([
+    updateIo(),
+    import('./update-command.ts'),
+    import('./update.ts'),
+  ])
   const finished = await finishOwedInstall(root, io)
   const plan = action === 'add' ? await planInstall(root, name) : await planRemove(root, name)
   // The run that was stopped had taken it off the list already; its install is now done.
@@ -248,6 +258,7 @@ async function main(): Promise<void> {
     const port = Number(values.port ?? process.env.PORT ?? 3000)
     if (!Number.isInteger(port) || port < 0 || port > 65535)
       throw new Error('--port must be a port number')
+    const { serve } = await import('./serve/index.ts')
     return serve({
       root,
       port,
