@@ -674,6 +674,19 @@ async function boot(
   }
   /** Whether the site is reached over https, as this request reached it: for its cookies. */
   const secureFor = (request: Request) => new URL(siteOrigin(request)).protocol === 'https:'
+  let saidStaleScheme = 0
+  /**
+   * A Site address left on `http://` while browsers reach the site over https: the site's
+   * cookies are set as for plain http, and its own links and emails say `http://`. Only an
+   * administrator can change the setting, so they are told, ten minutes apart at most.
+   */
+  const staleScheme = (site: string, origin: string) => {
+    if (Date.now() - saidStaleScheme < 600_000) return
+    saidStaleScheme = Date.now()
+    logger.error(
+      `The Site address in Settings is ${site}, and a browser reached the site at ${origin}. Change the Site address to the https one (Settings › General): until then the site’s cookies are set without Secure, and its links and emails say http.`,
+    )
+  }
 
   // Routes and form actions with a rate limit count each visitor by the address their request
   // comes from. A site's instrumentation starts the noting of connections when the server
@@ -2247,6 +2260,7 @@ async function boot(
       pages: (pages) => stores.hooks.applyFilters('sitemap.pages', pages, {}),
     }),
     siteOrigin,
+    staleScheme,
     maxUploadBytes,
     directUploads: () => mediaUploads.direct(),
     mail,
@@ -2328,6 +2342,7 @@ function buildKernel(input: {
   sitemap: Sitemap
   /** The site's address: the one in Settings, or else the one this request came to. */
   siteOrigin: (request: Request) => string
+  staleScheme: (site: string, origin: string) => void
   maxUploadBytes: number
   directUploads: () => { minBytes: number } | null
   mail: MailService
@@ -2545,6 +2560,7 @@ function buildKernel(input: {
         keyLimited: input.keyLimited,
         listedOrigins: input.listedOrigins,
         siteOrigin: input.siteOrigin,
+        staleScheme: input.staleScheme,
         customerFor: (token, origin) => input.connections.authenticate(token, origin),
       }),
 

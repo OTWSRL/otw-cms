@@ -1002,10 +1002,16 @@ export interface ApiRoute {
    * script's request (`fetch()`, `XMLHttpRequest`, `sendBeacon`) as sent from a framed page,
    * nor a form whose own `target` leaves the frame (`target="_top"`): both reach the handler
    * with this or without. And browsers say it only to a site reached over https, or on
-   * localhost. There, a browser's post that carries a session's cookie and no
-   * `Sec-Fetch-Dest` at all (a proxy removed it, or the browser is older than 2023) is
-   * answered 403 as well, unless the route sets this; on a plain-http site nothing can be
-   * told, and the frame headers are what holds.
+   * localhost. There, a browser's post that carries the cookie of a session that stands and
+   * no `Sec-Fetch-Dest` that can be gone by (a proxy removed or emptied it, the browser is
+   * older than 2023, or the word is neither `document` nor `empty`) is answered 403 as well,
+   * unless the route sets this; on a plain-http site nothing can be told, and the frame
+   * headers are what holds. The site is taken to be reached over https where the request, a
+   * trusted proxy or the Site address says so. A guest, and anyone whose only cookies are a
+   * plugin's own, is not asked for the word: nobody signed in is acting.
+   *
+   * Set it too for a route that a browser posts to by itself with another word, such as a
+   * reporting endpoint (`report`).
    */
   embeddable?: boolean
   handler: ApiHandler
@@ -1096,10 +1102,16 @@ export interface SiteAction {
    * script's request (`fetch()`, `XMLHttpRequest`, `sendBeacon`) as sent from a framed page,
    * nor a form whose own `target` leaves the frame (`target="_top"`): both reach the handler
    * with this or without. And browsers say it only to a site reached over https, or on
-   * localhost. There, a browser's post that carries a session's cookie and no
-   * `Sec-Fetch-Dest` at all (a proxy removed it, or the browser is older than 2023) is
-   * answered 403 as well, unless the route sets this; on a plain-http site nothing can be
-   * told, and the frame headers are what holds.
+   * localhost. There, a browser's post that carries the cookie of a session that stands and
+   * no `Sec-Fetch-Dest` that can be gone by (a proxy removed or emptied it, the browser is
+   * older than 2023, or the word is neither `document` nor `empty`) is answered 403 as well,
+   * unless the route sets this; on a plain-http site nothing can be told, and the frame
+   * headers are what holds. The site is taken to be reached over https where the request, a
+   * trusted proxy or the Site address says so. A guest, and anyone whose only cookies are a
+   * plugin's own, is not asked for the word: nobody signed in is acting.
+   *
+   * Set it too for a route that a browser posts to by itself with another word, such as a
+   * reporting endpoint (`report`).
    */
   embeddable?: boolean
   handler: (input: SiteActionInput) => SiteActionResult | void | Promise<SiteActionResult | void>

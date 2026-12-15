@@ -1,8 +1,14 @@
 import { defineAdmin } from '@otwdesign/sdk'
 import { describe, expect, it } from 'vitest'
 import { actionEmbeddable } from '../src/admin'
-import { FRAMED_MESSAGE, sentFromFrame, UNMARKED_MESSAGE } from '../src/api'
-import { bootKernel, formPost, ORIGIN, plugin, signIn } from './helpers'
+import {
+  fetchDestination,
+  FRAMED_MESSAGE,
+  reachedOverHttps,
+  sentFromFrame,
+  UNMARKED_MESSAGE,
+} from '../src/api'
+import { bootKernel, formPost, memoryLogger, ORIGIN, plugin, signIn } from './helpers'
 
 // A click led onto a button inside another site's frame reaches the site as a form posted
 // from inside a frame, and the browser says so in Sec-Fetch-Dest. Frame headers on pages keep
@@ -12,7 +18,7 @@ import { bootKernel, formPost, ORIGIN, plugin, signIn } from './helpers'
 /** What browsers send in Sec-Fetch-Dest for a request a frame made by navigating. */
 const FRAMES = ['iframe', 'frame', 'embed', 'object', 'fencedframe']
 
-async function site(options: { allowedOrigins?: string[] } = {}) {
+async function site(options: Omit<Parameters<typeof bootKernel>[0], 'plugins' | 'admin'> = {}) {
   const ran: string[] = []
   const shop = plugin('shop', {
     setup(cms) {
@@ -30,6 +36,25 @@ async function site(options: { allowedOrigins?: string[] } = {}) {
         handler: () => {
           ran.push('read')
           return Response.json([])
+        },
+      })
+      // Every way a request changes something, not only a form's.
+      for (const method of ['PUT', 'PATCH', 'DELETE'] as const) {
+        cms.routes.api({
+          method,
+          path: '/orders/:id',
+          handler: () => {
+            ran.push(method)
+            return new Response(null, { status: 204 })
+          },
+        })
+      }
+      cms.routes.api({
+        method: 'POST',
+        path: '/who',
+        handler: async (_request, context) => {
+          ran.push((await context.user()) ? 'someone' : 'nobody')
+          return new Response(null, { status: 201 })
         },
       })
       cms.routes.api({
@@ -99,6 +124,73 @@ describe('a request the browser says a frame made', () => {
     }
     expect(from({})).toBe(false)
     expect(from({ 'x-frame': 'iframe', referer: `${ORIGIN}/?sec-fetch-dest=iframe` })).toBe(false)
+  })
+
+  it('is known through what a proxy may do to the word: sent twice, quoted, spaced', () => {
+    const read = (value: string | null) =>
+      fetchDestination(
+        new Request(`${ORIGIN}/api/p/shop/orders`, {
+          method: 'POST',
+          headers: value === null ? {} : { 'sec-fetch-dest': value },
+        }),
+      )
+    // One frame's word among them is a frame, however the rest reads.
+    for (const value of [
+      'iframe',
+      'iframe, iframe',
+      'document, iframe',
+      'iframe,document',
+      '"iframe"',
+      ' "IFrame" ',
+      'empty, "object"',
+      'fencedframe, ',
+    ]) {
+      expect(read(value), value).toBe('frame')
+    }
+    // A page of its own, and a script's request: the two words that come with a post.
+    for (const value of ['document', 'empty', 'Document', '"document"', 'document, document']) {
+      expect(read(value), value).toBe('own')
+    }
+    // Nothing to go by: no word, an emptied one, and any word that is neither. A frame's
+    // word of a browser to come is not taken for a page's.
+    for (const value of [
+      null,
+      '',
+      ' ',
+      '""',
+      ',',
+      'image',
+      'script',
+      'report',
+      'iframes',
+      'portal',
+      'document, image',
+      'document,',
+      'nested-document',
+    ]) {
+      expect(read(value), String(value)).toBe('unsaid')
+    }
+  })
+
+  it('is refused whatever the method that changes something, and however the word arrived', async () => {
+    const { kernel, ran } = await site()
+    const { cookie } = await signIn(kernel, 'customer')
+    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+      for (const word of ['iframe', 'iframe, iframe', '"iframe"', 'document, embed']) {
+        const sent: Record<string, string>[] = [{ origin: ORIGIN, cookie }, { origin: ORIGIN }, {}]
+        for (const headers of sent) {
+          await refused(
+            await kernel.handleApi(
+              new Request(`${ORIGIN}/api/p/shop/orders${method === 'POST' ? '' : '/7'}`, {
+                method,
+                headers: { ...headers, 'sec-fetch-dest': word },
+              }),
+            ),
+          )
+        }
+      }
+    }
+    expect(ran).toEqual([])
   })
 
   it('is refused by a plugin’s route before the handler runs, when it would change something', async () => {
@@ -366,7 +458,137 @@ describe('a request that says nothing of where it was sent from', () => {
     expect(await blocked.json()).toEqual({ error: 'Cross-origin request blocked' })
   })
 
-  it('goes by the site’s own address, as a browser does, and not by the page that sent it', async () => {
+  it('is refused whatever the word is that says nothing, and whatever the method', async () => {
+    const { kernel, ran } = await site()
+    const { cookie } = await signIn(kernel, 'customer')
+    // Emptied by a proxy that "clears" the header, or a word that is no page's and no frame's.
+    for (const word of ['', ' ', '""', 'image', 'report', 'portal', 'document, image']) {
+      await unmarked(await post(kernel, { cookie, 'sec-fetch-dest': word }))
+    }
+    for (const method of ['PUT', 'PATCH', 'DELETE']) {
+      const response = await kernel.handleApi(
+        new Request(new URL('/api/p/shop/orders/7', SECURE), {
+          method,
+          headers: { origin: SECURE, cookie },
+        }),
+      )
+      await unmarked(response)
+    }
+    // By the cookie's other name too, the one an https site sets.
+    await unmarked(
+      await post(kernel, { cookie: cookie.replace('cms_session', '__Host-cms_session') }),
+    )
+    expect(ran).toEqual([])
+  })
+
+  it('lets a cookie that is no session any more act as nobody, so its browser can sign in again', async () => {
+    // A session that ended (signed out elsewhere, expired, an account that was deleted) leaves
+    // its cookie in the browser. Refused for it, that browser could never sign in again
+    // behind a proxy that takes the word off.
+    const { kernel, ran } = await site()
+    const { cookie } = await signIn(kernel, 'customer')
+    for (const dead of [
+      'cms_session=not-a-session',
+      '__Host-cms_session=not-a-session',
+      // The secure name is the one read where both are sent.
+      `__Host-cms_session=gone; ${cookie}`,
+    ]) {
+      const response = await post(kernel, { cookie: dead }, { path: '/api/p/shop/who' })
+      expect(response.status, dead).toBe(201)
+    }
+    expect(ran).toEqual(['nobody', 'nobody', 'nobody'])
+    ran.length = 0
+    // The sign-in form itself, from such a browser: answered as a form, not refused at the door.
+    const signInAgain = await kernel.handleApi(
+      new Request(new URL(kernel.actionUrl('core', 'login'), SECURE), {
+        method: 'POST',
+        headers: {
+          origin: SECURE,
+          cookie: 'cms_session=not-a-session',
+          'content-type': 'application/x-www-form-urlencoded',
+        },
+        body: 'email=nobody%40cms.test&password=wrong',
+      }),
+    )
+    expect(signInAgain.status).not.toBe(403)
+    // And a session that stands is refused as before.
+    await unmarked(await post(kernel, { cookie }, { path: '/api/p/shop/who' }))
+    // Signed out, the same cookie is nobody's from then on.
+    await kernel.auth.signOut(cookie.split('=')[1]!)
+    expect((await post(kernel, { cookie }, { path: '/api/p/shop/who' })).status).toBe(201)
+    expect(ran.at(-1)).toBe('nobody')
+  })
+
+  it('knows the site is reached over https by any source that says so', async () => {
+    const request = (url: string) => new Request(url, { method: 'POST' })
+    const over = (url: string, origin: string, reached: string, address: string) =>
+      reachedOverHttps(request(url), origin, reached, address)
+    // The request itself, a trusted proxy's word for it, the Site address.
+    expect(over('https://shop.test/x', 'http://a.test', 'http://b.test', 'http://c.test')).toBe(
+      true,
+    )
+    expect(over('http://in:3000/x', 'http://a.test', 'https://shop.test', 'http://c.test')).toBe(
+      true,
+    )
+    expect(over('http://in:3000/x', 'http://a.test', 'http://in:3000', 'https://shop.test')).toBe(
+      true,
+    )
+    // The browser's own word, for a page on the Site address's own host.
+    expect(
+      over('http://in:3000/x', 'https://shop.test', 'http://in:3000', 'http://shop.test'),
+    ).toBe(true)
+    // Not for another host's page, which may be https while this site is not: a browser sends
+    // its word by the address it posts to, not by the page it posts from.
+    expect(
+      over('http://in:3000/x', 'https://admin.shop.test', 'http://in:3000', 'http://shop.test'),
+    ).toBe(false)
+    expect(
+      over('http://in:3000/x', 'https://shop.test:8443', 'http://in:3000', 'http://shop.test'),
+    ).toBe(false)
+    expect(
+      over('http://shop.test/x', 'http://shop.test', 'http://shop.test', 'http://shop.test'),
+    ).toBe(false)
+    expect(over('http://shop.test/x', 'null', 'http://shop.test', 'not an address')).toBe(false)
+  })
+
+  it('is not switched off by a Site address left on http after the site moved behind TLS', async () => {
+    // The Site address is adopted from an administrator's first visit and stays as it was. A
+    // proxy the site trusts says how visitors reach it now.
+    const logger = memoryLogger()
+    const { kernel, ran } = await site({
+      settings: { 'site.url': 'http://shop.test' },
+      trustProxy: true,
+      logger,
+    })
+    const { cookie } = await signIn(kernel, 'customer')
+    const through = (headers: Record<string, string>) =>
+      kernel.handleApi(
+        new Request('http://127.0.0.1:3000/api/p/shop/orders', {
+          method: 'POST',
+          headers: {
+            origin: SECURE,
+            'x-forwarded-host': 'shop.test',
+            'x-forwarded-proto': 'https',
+            ...headers,
+          },
+        }),
+      )
+    await unmarked(await through({ cookie }))
+    expect(ran).toEqual([])
+    expect((await through({ cookie, 'sec-fetch-dest': 'document' })).status).toBe(201)
+    // The administrator is told the setting was left behind, once, where a request shows it.
+    await through({ cookie, 'sec-fetch-dest': 'document' })
+    const said = logger.entries.filter((entry) =>
+      entry.message.includes('The Site address in Settings'),
+    )
+    expect(said).toHaveLength(1)
+    expect(said[0]!.level).toBe('error')
+    expect(said[0]!.message).toContain(
+      'The Site address in Settings is http://shop.test, and a browser reached the site at https://shop.test. Change the Site address to the https one',
+    )
+  })
+
+  it('goes by the address the browser posts to, not by the page that sent it', async () => {
     // A browser sends its word to an address it reaches over https, whatever page the form
     // stood on. A page of another origin the site lets act (its admin on a host of its own)
     // posting to a plain-http site sends none; posting to an https site, it does.

@@ -1,6 +1,6 @@
 import { bearerKey, type KeyRefusal } from './api-keys'
 import { bearerToken } from './connections'
-import { isSiteOrigin, type OriginPolicy } from './origins'
+import { isSiteOrigin, publicOrigin, type OriginPolicy } from './origins'
 import { countedUnder, visitorCounter } from './rate-limit'
 import type {
   ApiContext,
@@ -38,53 +38,82 @@ export interface ApiEntry {
 
 /** What a browser sends in `Sec-Fetch-Dest` for a request made by a frame's own navigation. */
 const FRAME_DESTINATIONS = new Set(['iframe', 'frame', 'embed', 'object', 'fencedframe'])
+/**
+ * And for a request that acts from a page of its own: a form posted (`document`), a script's
+ * request (`empty`). Nothing else a browser says there comes with a form or a script's post.
+ */
+const OWN_DESTINATIONS = new Set(['document', 'empty'])
 
 /**
- * Whether the browser says a request is a frame's own: a form posted, or a link followed,
- * inside an `<iframe>`. Browsers write `Sec-Fetch-Dest` themselves and no page's script can
- * set it, so it is the one thing a request says about being framed that the framing page
- * can't hide.
+ * What the browser says a request was sent from, in `Sec-Fetch-Dest`:
+ * - `'frame'`: a frame's own, a form posted or a link followed inside an `<iframe>`;
+ * - `'own'`: a page of its own, or a script's request;
+ * - `'unsaid'`: nothing that can be gone by. No header, an empty one (what a proxy leaves
+ *   that "clears" it), or a word that is neither: a frame's word of a browser to come is not
+ *   taken for a page's.
+ *
+ * Browsers write the header themselves and no page's script can set it, so it is the one
+ * thing a request says about being framed that the framing page can't hide. A header sent
+ * twice arrives joined by a comma, and a proxy may put it in quotes: each word is read, and
+ * one frame's word among them is a frame.
  *
  * What it can't say:
  * - A form whose own `target` leaves the frame (`target="_top"`, `_parent`, `_blank`) is a
  *   page of its own to the browser: `document`. Nothing a server is sent tells it apart.
  * - A script's request (`fetch()`, `XMLHttpRequest`, `sendBeacon`) is `empty`, framed or not.
- * - A request can come with no `Sec-Fetch-Dest` at all: `comesUnmarked()` says when, and
- *   what is done about it.
  */
+export function fetchDestination(request: Request): 'frame' | 'own' | 'unsaid' {
+  const header = request.headers.get('sec-fetch-dest')
+  if (header === null) return 'unsaid'
+  // As every browser sends it: nothing more is looked at.
+  if (header === 'document' || header === 'empty') return 'own'
+  const words = header.split(',').map((word) =>
+    word
+      .trim()
+      .replace(/^"(.*)"$/, '$1')
+      .trim()
+      .toLowerCase(),
+  )
+  if (words.some((word) => FRAME_DESTINATIONS.has(word))) return 'frame'
+  return words.every((word) => OWN_DESTINATIONS.has(word)) ? 'own' : 'unsaid'
+}
+
+/** Whether the browser says a request is a frame's own: see `fetchDestination()`. */
 export function sentFromFrame(request: Request): boolean {
-  return FRAME_DESTINATIONS.has(request.headers.get('sec-fetch-dest')?.toLowerCase() ?? '')
+  return fetchDestination(request) === 'frame'
 }
 
 export const FRAMED_MESSAGE =
   'This can’t be done from inside a frame. Open the page in its own tab and try again.'
 
 /**
- * Whether a request that would act as someone signed in says nothing of where it was sent
- * from, on a site where every browser says it.
+ * Whether browsers reach the site over https, by any source that says so: the request as it
+ * reached the site (`reached`: its own address, or a trusted proxy's word for it), the Site
+ * address in Settings (`site`), and the browser's own word for the page that sent the
+ * request, where that page is the site's by its host.
  *
- * Browsers send `Sec-Fetch-Dest` to a site they reach over https (every one since 2023), and
- * to localhost. So a browser's own post to an https site that carries a session's cookie and
- * no such header has had it taken off on the way: by a proxy or CDN in front of the site, or
- * it comes from a browser older than that. Either way the door can't know whether a frame
- * sent it, and not knowing is not "not framed".
- *
- * It is the site's own address that decides (`site`, as the request reached it: looked up
- * only for a request that got this far), since that is what a browser goes by. Over plain
- * http that isn't localhost no browser sends the header, and refusing there would refuse
- * every form of everyone signed in: such a site has its frame headers and nothing more. A
- * request with no cookie of a session acts as nobody: it passes.
+ * Any one of them is enough. A Site address left on `http://` after the site moved behind
+ * TLS must not switch off what follows from https, and a browser that says its page is
+ * `https://` the site's own host is reaching that host over https.
  */
-export function comesUnmarked(request: Request, site: () => string): boolean {
+export function reachedOverHttps(
+  request: Request,
+  origin: string,
+  reached: string,
+  site: string,
+): boolean {
+  if (request.url.startsWith('https://') || reached.startsWith('https://')) return true
+  if (site.startsWith('https://')) return true
   return (
-    !request.headers.has('sec-fetch-dest') &&
-    sessionTokenFromHeader(request.headers.get('cookie')) !== null &&
-    site().startsWith('https://')
+    origin.startsWith('https://') &&
+    URL.canParse(origin) &&
+    URL.canParse(site) &&
+    new URL(origin).host === new URL(site).host
   )
 }
 
 export const UNMARKED_MESSAGE =
-  'This site couldn’t tell whether that was sent from inside a frame, so it wasn’t done: the request came without the Sec-Fetch-Dest header that every current browser sends. Update your browser and try again. If this is your site, a proxy or CDN in front of it is removing Sec-Fetch headers: have it pass them on.'
+  'This site couldn’t tell whether that was sent from inside a frame, so it wasn’t done: the request came without the Sec-Fetch-Dest header that every current browser sends. Update your browser and try again. If this is your site, a proxy or CDN in front of it is removing or emptying Sec-Fetch headers: have it pass them on as they are.'
 
 /** A route's CORS, checked and tidied when the route was registered. */
 export interface CorsRule {
@@ -161,6 +190,11 @@ export interface ApiDependencies {
   listedOrigins(): readonly string[]
   /** The site's own public address, as this request reached it. */
   siteOrigin(request: Request): string
+  /**
+   * Told where a browser says its page is `https://` the site's own host while the Site
+   * address in Settings says `http://`: the setting was left behind when the site moved.
+   */
+  staleScheme?(site: string, origin: string): void
   /** Whose token a connected site's is, presented from `origin`, or `null`. */
   customerFor(token: string, origin: string): Promise<User | null>
 }
@@ -192,6 +226,7 @@ export async function dispatchApi(
     keyLimited,
     listedOrigins,
     siteOrigin,
+    staleScheme,
     customerFor,
   }: ApiDependencies,
 ): Promise<Response> {
@@ -245,11 +280,36 @@ export async function dispatchApi(
   // can replace them, and a page reached by a client-side link never asked for a document.
   // So the door that acts refuses, whatever led there; a route says when a frame is its place.
   if (!safe && !match.route.value.embeddable) {
-    if (sentFromFrame(incoming)) return errorResponse(403, FRAMED_MESSAGE)
-    // And where the browser's word for it was taken off on the way, it refuses too. Only a
-    // browser's own page is asked: a request with no Origin is a script's on a server or a
-    // payment provider's call, which acts as nobody; another site's page has its own rule below.
-    if (origin !== null && !foreign && comesUnmarked(incoming, () => siteOrigin(incoming))) {
+    const said = fetchDestination(incoming)
+    if (said === 'frame') return errorResponse(403, FRAMED_MESSAGE)
+    // And where the browser's word for it was taken off on the way, it refuses too.
+    //
+    // Browsers send `Sec-Fetch-Dest` to a site they reach over https (every one since 2023),
+    // and to localhost. So a browser's own post to an https site that carries a session's
+    // cookie and no such word has had it taken off or emptied on the way, by a proxy or CDN
+    // in front of the site, or comes from a browser older than that. Either way the door
+    // can't know whether a frame sent it, and not knowing is not "not framed".
+    //
+    // Only a browser's own page is asked: a request with no Origin is a script's on a server
+    // or a payment provider's call, which acts as nobody; another site's page has its own
+    // rule below. Over plain http that isn't localhost no browser sends the word, and
+    // refusing there would refuse every form of everyone signed in: such a site has its
+    // frame headers and nothing more. And a cookie left by a session that has ended acts as
+    // nobody: it must not keep its browser from signing in again.
+    const session =
+      said === 'unsaid' && origin !== null && !foreign
+        ? sessionTokenFromHeader(incoming.headers.get('cookie'))
+        : null
+    if (
+      session !== null &&
+      reachedOverHttps(
+        incoming,
+        origin!,
+        publicOrigin(incoming, origins.trustProxy),
+        siteOrigin(incoming),
+      ) &&
+      (await userForSession(session)) !== null
+    ) {
       return errorResponse(403, UNMARKED_MESSAGE)
     }
   }
@@ -278,13 +338,17 @@ export async function dispatchApi(
       ? new Response(null, { status: response.status, headers: response.headers })
       : response
   }
+  // The site's address is worked out from the request as it came, before anything is taken
+  // off it.
+  const site = siteOrigin(incoming)
+  if (!safe && origin !== null && !foreign && origin !== site && site.startsWith('http://')) {
+    if (reachedOverHttps(incoming, origin, site, site)) staleScheme?.(site, origin)
+  }
   return answer(
     handle(
       match,
       request,
-      // The site's address is worked out from the request as it came, before anything is
-      // taken off it.
-      { url, method, safe, origin, crossSite, site: siteOrigin(incoming) },
+      { url, method, safe, origin, crossSite, site },
       { logger, userForSession, limited, keyFor, keyLimited, customerFor },
     ),
   )
