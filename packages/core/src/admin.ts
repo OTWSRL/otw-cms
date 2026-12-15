@@ -181,6 +181,8 @@ export interface ActionDependencies {
    * site with no Site address takes it from where an administrator works.
    */
   adoptAddress?(user: User, origin: string): Promise<void>
+  /** Told when a post is refused as from another site's page (see the API's own). */
+  crossOrigin?(request: Request): void
 }
 
 export function adminPath(pluginId: string, path: string): string {
@@ -268,6 +270,7 @@ export function createActionHandler(action: InternalAction, deps: ActionDependen
   return async (request) => {
     const origin = request.headers.get('origin')
     if (!origin || !isSiteOrigin(origin, request, deps.origins)) {
+      deps.crossOrigin?.(request)
       return Response.json({ error: 'Cross-origin request blocked' }, { status: 403 })
     }
     if (!isForm(request)) {

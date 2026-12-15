@@ -164,7 +164,7 @@ const UPDATE_WORDING: Wording = {
 }
 
 /**
- * What to tell an administrator when the release now live has another version of the command
+ * What to tell an administrator when the release now live has a newer version of the command
  * than the `cms serve` that is running it: `cms serve` is the site's own install, which an
  * update from the admin doesn't touch, so its own part of that version (its proxy, its update
  * steps) isn't running until someone installs and starts it again.
@@ -174,7 +174,10 @@ export function staleServe(
   versions: Readonly<Record<string, string>>,
 ): string | null {
   const released = versions['@otwdesign/cli']
-  if (!ownVersion || !released || released === ownVersion) return null
+  // Only a newer release: after a Roll back the release is the older one, and installing in
+  // the site's folder would put an older cms serve back in front of it.
+  if (!ownVersion || !released || !semver.valid(released) || !semver.valid(ownVersion)) return null
+  if (!semver.gt(released, ownVersion)) return null
   return `cms serve itself is still version ${ownVersion}: on the server, install in the site’s folder (npm install, or your package manager’s) and start cms serve again, so that its own part of ${released} runs too.`
 }
 
@@ -198,7 +201,7 @@ export function beforeAddressRules(versions: Readonly<Record<string, string>>): 
 }
 
 /** What an administrator and the log are told while such a release answers. */
-export const OLDER_RELEASE_NOTE = `This release is from before ${ADDRESS_RULES_SINCE} and has none of its rules for visitors’ addresses. So cms serve names it only visitors that connect from the internet themselves: behind a proxy of yours every visitor is counted as one and they share each rate limit, and an API key that is only good from some addresses is refused. Update the site again to end that.`
+export const OLDER_RELEASE_NOTE = `This release is from before ${ADDRESS_RULES_SINCE} and has none of its rules for visitors’ addresses. So cms serve names it only visitors that connect from the internet themselves: behind a proxy of yours every visitor is counted as one and they share each rate limit, and an API key whose list names particular addresses is refused (one whose list takes in every address, such as ::/0, opens for everyone, as it always did). Update the site again to end that.`
 
 function toCheck(plan: UpdatePlan, at: Date): UpdateCheck {
   return {
@@ -248,7 +251,7 @@ export class Supervisor {
   /**
    * A check, with what an administrator must know while a release from before 1.26.0 answers
    * among its warnings: the screen that shows it is that older release's own, and shows a
-   * check's warnings, so the note lasts as long as the check does, past later jobs.
+   * check's warnings. Asked when the overview is read, never stored.
    */
   #noted(check: UpdateCheck): UpdateCheck {
     if (!this.older() || check.warnings.includes(OLDER_RELEASE_NOTE)) return check
@@ -300,14 +303,7 @@ export class Supervisor {
       release = built
     }
     this.#goLive(await this.#deps.start(release, log), release)
-    if (this.older()) {
-      this.#deps.output(`cms: ${OLDER_RELEASE_NOTE}`)
-      // On the Updates screen too, as a restart on the release on record leaves no job.
-      this.#state.lastCheck = this.#noted(
-        this.#state.lastCheck ?? toCheck(EMPTY_PLAN, this.#deps.now()),
-      )
-      await this.#deps.save(this.#state)
-    }
+    if (this.older()) this.#deps.output(`cms: ${OLDER_RELEASE_NOTE}`)
   }
 
   async stop(): Promise<void> {
@@ -326,7 +322,11 @@ export class Supervisor {
       current: current ? strip(current) : null,
       releases: this.#state.releases.map(strip),
       autoUpdate: this.#state.autoUpdate,
-      lastCheck: this.#state.lastCheck,
+      // Asked of the release that answers now, whatever job last ran: the note lasts exactly
+      // as long as an older release is live (round seven's l3, finding 3).
+      lastCheck: this.older()
+        ? this.#noted(this.#state.lastCheck ?? toCheck(EMPTY_PLAN, this.#deps.now()))
+        : this.#state.lastCheck,
       job: this.#job?.job ?? null,
     }
   }
@@ -356,21 +356,23 @@ export class Supervisor {
     const run = this.#begin('check', ['Check versions'])
     try {
       const plan = await run.step('Check versions', () => this.#deps.plan(current, {}))
-      this.#state.lastCheck = this.#noted(toCheck(plan, this.#deps.now()))
+      this.#state.lastCheck = toCheck(plan, this.#deps.now())
       await this.#deps.save(this.#state)
       const count = (plan.core ? 1 : 0) + plan.plugins.filter((plugin) => plugin.to).length
       const summary = count === 0 ? 'Everything is up to date.' : `${count} update(s) available.`
       run.finish('succeeded', summary, this.#deps.now())
       return summary
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      this.#state.lastCheck = this.#noted({
-        ...toCheck(EMPTY_PLAN, this.#deps.now()),
-        error: message,
+      const said = `Couldn't check for updates: ${message(error)}`
+      this.#state.lastCheck = { ...toCheck(EMPTY_PLAN, this.#deps.now()), error: message(error) }
+      // Finished before anything else can fail: a check left running refuses every later
+      // update, Roll back and check until a restart (round seven's l3, finding 2).
+      run.finish('failed', said, this.#deps.now())
+      this.#deps.output(`cms: ${said}`)
+      await this.#deps.save(this.#state).catch((saving: unknown) => {
+        this.#deps.output(`cms: and its result could not be saved: ${message(saving)}`)
       })
-      await this.#deps.save(this.#state)
-      run.finish('failed', `Couldn't check for updates: ${message}`, this.#deps.now())
-      return `Couldn't check for updates: ${message}`
+      return said
     }
   }
 
@@ -506,7 +508,7 @@ export class Supervisor {
         (error: unknown) => message(error),
       )
     if (copied !== null) {
-      const said = `The new release is live, and copying its files back to the site failed: ${copied}. The site’s own package.json and route files still say the release before; put right what stopped the copy (a file cms serve can’t write, say) and update again.`
+      const said = copyBackFailed('The new release is live', copied, release.dir)
       run.log(`cms: ${said}`)
       this.#deps.output(`cms: ${said}`)
       return run.finish('failed', said, now())
@@ -587,7 +589,7 @@ export class Supervisor {
         now(),
       )
     }
-    await run
+    const copied = await run
       .step('Finish', async () => {
         // What the release going live has that the one leaving doesn't, and the other way round:
         // a plugin added since goes from the site's files, one removed since comes back.
@@ -606,18 +608,33 @@ export class Supervisor {
         await this.#deps.save(this.#state)
         await this.#deps.writeBack(target, changes)
       })
-      .catch((error: unknown) => {
-        // The release gone back to answers; only the site's files weren't brought in step.
-        const said = `Copying the release’s files back to the site failed: ${message(error)}. The site’s own package.json still says the release before.`
+      .then(
+        () => null,
+        (error: unknown) => message(error),
+      )
+      .then((copied) => {
+        // The release gone back to answers; only the site's files weren't brought in step,
+        // and the job says so as its last word, as an update's does.
+        if (copied === null) return null
+        const said = copyBackFailed(
+          'Rolled back: the release gone back to is live',
+          copied,
+          target.dir,
+        )
         run.log(`cms: ${said}`)
         this.#deps.output(`cms: ${said}`)
+        return said
       })
+    const older = this.older()
+    if (older) {
+      run.log(`cms: ${OLDER_RELEASE_NOTE}`)
+      this.#deps.output(`cms: ${OLDER_RELEASE_NOTE}`)
+    }
     // Said by this program, in the job's last word: the screen that shows it is the older
     // release's own, which knows nothing of this.
-    if (!this.older()) return run.finish('succeeded', 'Rolled back.', now())
-    run.log(`cms: ${OLDER_RELEASE_NOTE}`)
-    run.finish('succeeded', `Rolled back. ${OLDER_RELEASE_NOTE}`, now())
-    this.#deps.output(`cms: ${OLDER_RELEASE_NOTE}`)
+    const note = older ? ` ${OLDER_RELEASE_NOTE}` : ''
+    if (copied !== null) return run.finish('failed', `${copied}${note}`, now())
+    run.finish('succeeded', `Rolled back.${note}`, now())
   }
 
   async setAutoUpdate(mode: AutoUpdateMode): Promise<string> {
@@ -649,6 +666,16 @@ const EMPTY_PLAN: UpdatePlan = {
   blockers: [],
   warnings: [],
   linked: [],
+}
+
+/**
+ * What a job says when copying a release's files back to the site failed after the switch:
+ * some of the site's files may already say the release that is live, and some not, and an
+ * update finds nothing to do until a newer release is out. So it names the folder to copy
+ * them from.
+ */
+function copyBackFailed(what: string, failure: string, from: string): string {
+  return `${what}, and copying its files back to the site failed: ${failure}. Some of the site’s own files (package.json, the lockfile, the route files cms generate keeps) may not say that release yet. Put right what stopped the copy (a file cms serve can’t write, say), then copy those files from ${from} into the site’s folder.`
 }
 
 function message(error: unknown): string {

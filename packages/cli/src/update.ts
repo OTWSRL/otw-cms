@@ -174,6 +174,18 @@ function coreSupport(
 }
 
 /** `commerce` for `@otwdesign/plugin-commerce`, `forum` for `@acme/forum`, `core` for the CMS's own packages. */
+/**
+ * Whether `typed` names `plugin` as `resolveTargets()` would take it: the full name, a
+ * first-party plugin's short name, or the last part of the name. For a command typed again
+ * after the run it names was finished, when the plugin may already be gone.
+ */
+export function namesPlugin(typed: string, plugin: string): boolean {
+  const name = typed.trim()
+  return (
+    name === plugin || `@otwdesign/plugin-${name}` === plugin || plugin.split('/').at(-1) === name
+  )
+}
+
 export function resolveTargets(site: SitePackages, names: readonly string[]): string[] {
   return names.map((name) => {
     if (name === 'core') return CORE_VERSION_FROM

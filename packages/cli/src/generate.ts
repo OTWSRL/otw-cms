@@ -364,7 +364,7 @@ export function retiredFiles({ srcDir }: SiteLayout): { path: string; replacedBy
 }
 
 /** `own` is the site's file where a replaceable one would go; `removed`, a retired file. */
-export type FileStatus = 'written' | 'unchanged' | 'kept' | 'own' | 'removed'
+export type FileStatus = 'written' | 'unchanged' | 'kept' | 'own' | 'removed' | 'not-a-file'
 
 export interface GenerateResult {
   files: { path: string; status: FileStatus }[]
@@ -473,7 +473,12 @@ export async function generate({
     // A link in a managed file's place is the site's own, wherever it leads: written
     // through, the file would land outside the site. So is a folder, or anything but a file.
     if (await notAFile(target)) {
-      files.push({ path: managed.path, status: managed.replaceable ? 'own' : 'kept' })
+      const status = managed.replaceable
+        ? 'own'
+        : managed.path === LAUNCHER_FILE
+          ? 'kept'
+          : 'not-a-file'
+      files.push({ path: managed.path, status })
       continue
     }
     const existing = await readIfExists(target)

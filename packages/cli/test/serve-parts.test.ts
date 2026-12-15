@@ -487,5 +487,11 @@ describe('what an administrator is told when cms serve itself is behind the rele
     // Nothing to compare: a release that doesn't say, or a program that doesn't know itself.
     expect(staleServe('1.26.0', {})).toBeNull()
     expect(staleServe(undefined, { '@otwdesign/cli': '1.26.0' })).toBeNull()
+    // Never toward an older version: after a Roll back the release is older than cms serve,
+    // and the advice would put an older cms serve back in front (round seven's l3, finding 1).
+    expect(staleServe('1.26.0', { '@otwdesign/cli': '1.25.0' })).toBeNull()
+    expect(staleServe('1.26.1', { '@otwdesign/cli': '1.26.0' })).toBeNull()
+    expect(staleServe('1.26.0', { '@otwdesign/cli': 'workspace:*' })).toBeNull()
+    expect(staleServe('1.26.0', { '@otwdesign/cli': '1.26.1' })).toContain('still version 1.26.0')
   })
 })

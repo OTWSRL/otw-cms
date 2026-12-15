@@ -1,3 +1,4 @@
+import { fromConnection } from '../src/client-address'
 import { describe, expect, it } from 'vitest'
 import { bootKernel, plugin } from './helpers'
 
@@ -35,7 +36,11 @@ const echo = plugin('echo', {
 
 describe('origins behind a proxy', () => {
   it('trusts the forwarded host and protocol when told the proxy is trusted', async () => {
-    const kernel = await bootKernel({ plugins: [echo], trustProxy: true })
+    const booted = await bootKernel({ plugins: [echo], trustProxy: true })
+    // Every request through the proxy beside the site, as a real one's connection is.
+    const kernel = {
+      handleApi: (request: Request) => fromConnection('127.0.0.1', () => booted.handleApi(request)),
+    }
     const login = await kernel.handleApi(
       proxied(LOGIN, 'https://shop.example', { referer: 'https://shop.example/admin/login?x=1' }),
     )

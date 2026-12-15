@@ -7,6 +7,7 @@ import { MARKER } from '../src/generate.ts'
 import { COMMAND_PATH, launcherLines } from '../src/launcher.ts'
 import {
   installOwed,
+  namesPlugin,
   nextSpec,
   oweInstall,
   repairsSaid,
@@ -648,6 +649,14 @@ describe('writeChanges', () => {
     expect(await installOwed(root)).toEqual({ kind: 'update', commit: false })
     await writeFile(note, 'owed: {"kind":"nonsense"}\n')
     expect(await installOwed(root)).toEqual({ kind: 'update', commit: false })
+    // Fields that aren't what this program writes are not taken: no plugin to list, no commit.
+    await writeFile(
+      note,
+      'owed: {"kind":"add","plugin":{"name":7,"to":["1.2.0"]},"commit":"yes","core":1}\n',
+    )
+    expect(await installOwed(root)).toEqual({ kind: 'add', commit: false })
+    await writeFile(note, 'owed: {"kind":"remove","plugin":{"name":"@acme/forum"},"commit":1}\n')
+    expect(await installOwed(root)).toEqual({ kind: 'remove', commit: false })
     // Owed twice is owed once; settled twice is settled.
     await oweInstall(root, { kind: 'update', commit: false })
     await settleInstall(root)
@@ -945,5 +954,18 @@ describe('the launcher an update writes for an older site', () => {
     expect(await readFile(join(site, 'cms.mjs'), 'utf8')).toBe(
       [MARKER, ...launcherLines(COMMAND_PATH), ''].join('\n'),
     )
+  })
+})
+
+describe('the name a plugin command is typed with', () => {
+  it('names the plugin as the plan would take it, even once the plugin is gone', () => {
+    // `plugin remove page-cache` typed again after the removal it names was finished: the
+    // plugin isn't installed any more, so it is matched by name alone (round seven's l4).
+    expect(namesPlugin('page-cache', '@otwdesign/plugin-page-cache')).toBe(true)
+    expect(namesPlugin(' @acme/forum ', '@acme/forum')).toBe(true)
+    expect(namesPlugin('forum', '@acme/forum')).toBe(true)
+    expect(namesPlugin('blog', '@acme/forum')).toBe(false)
+    expect(namesPlugin('plugin-page-cache', '@otwdesign/plugin-page-cache')).toBe(true)
+    expect(namesPlugin('acme', '@acme/forum')).toBe(false)
   })
 })

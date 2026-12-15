@@ -1000,8 +1000,9 @@ export interface ApiRoute {
    *
    * What the door goes by is the browser's own word, which has limits. No browser marks a
    * script's request (`fetch()`, `XMLHttpRequest`, `sendBeacon`) as sent from a framed page,
-   * nor a form whose own `target` leaves the frame (`target="_top"`): both reach the handler
-   * with this or without. And browsers say it only to a site reached over https, or on
+   * nor a form whose own `target` leaves the frame (`target="_top"`), nor a form a service
+   * worker of the site sends on with `fetch()` (offline support, a plugin's): each reaches
+   * the handler with this or without. A worker should let navigations pass as they are. And browsers say it only to a site reached over https, or on
    * localhost. There, a browser's post that carries the cookie of a session that stands and
    * no `Sec-Fetch-Dest` that can be gone by (a proxy removed or emptied it, the browser is
    * older than 2023, or the word is neither `document` nor `empty`) is answered 403 as well,
@@ -1100,8 +1101,9 @@ export interface SiteAction {
    *
    * What the door goes by is the browser's own word, which has limits. No browser marks a
    * script's request (`fetch()`, `XMLHttpRequest`, `sendBeacon`) as sent from a framed page,
-   * nor a form whose own `target` leaves the frame (`target="_top"`): both reach the handler
-   * with this or without. And browsers say it only to a site reached over https, or on
+   * nor a form whose own `target` leaves the frame (`target="_top"`), nor a form a service
+   * worker of the site sends on with `fetch()` (offline support, a plugin's): each reaches
+   * the handler with this or without. A worker should let navigations pass as they are. And browsers say it only to a site reached over https, or on
    * localhost. There, a browser's post that carries the cookie of a session that stands and
    * no `Sec-Fetch-Dest` that can be gone by (a proxy removed or emptied it, the browser is
    * older than 2023, or the word is neither `document` nor `empty`) is answered 403 as well,
@@ -2829,7 +2831,9 @@ export interface RequestSummary {
    * front (`CMS_TRUST_PROXY`), names the header that proxy writes the address in
    * (`CMS_ADDRESS_HEADER`), and the request connects from that proxy: then what that header
    * says, for `X-Forwarded-For` its last address. No other header is read, so behind a proxy
-   * whose header isn't named this is the proxy's own address. `null` when it can't be told.
+   * whose header isn't named this is the proxy's own address. `null` when it can't be told:
+   * among others where nothing noted the request's connection (a runtime that isn't Node's
+   * own server, such as Bun's), which is then nobody's, whatever header it carries.
    */
   ip: string | null
   /**

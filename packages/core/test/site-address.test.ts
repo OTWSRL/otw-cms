@@ -1,3 +1,4 @@
+import { fromConnection } from '../src/client-address'
 import type { OutgoingMail } from '@otwdesign/sdk'
 import { describe, expect, it } from 'vitest'
 import { isLoopback } from '../src/origins'
@@ -137,17 +138,19 @@ describe('the site’s address, in the links its emails carry', () => {
       settings: { 'users.can_register': true },
       trustProxy: true,
     })
-    const asked = await viaProxy.handleApi(
-      new Request(`http://internal:3000${viaProxy.actionUrl('core', 'account-lost-password')}`, {
-        method: 'POST',
-        headers: {
-          origin: EVIL,
-          'x-forwarded-host': 'evil.example',
-          'x-forwarded-proto': 'http',
-          'content-type': 'application/x-www-form-urlencoded',
-        },
-        body: 'email=victim%40example.com',
-      }),
+    const asked = await fromConnection('127.0.0.1', () =>
+      viaProxy.handleApi(
+        new Request(`http://internal:3000${viaProxy.actionUrl('core', 'account-lost-password')}`, {
+          method: 'POST',
+          headers: {
+            origin: EVIL,
+            'x-forwarded-host': 'evil.example',
+            'x-forwarded-proto': 'http',
+            'content-type': 'application/x-www-form-urlencoded',
+          },
+          body: 'email=victim%40example.com',
+        }),
+      ),
     )
     expect(asked.headers.get('location')).toMatch(/flash=/)
   })

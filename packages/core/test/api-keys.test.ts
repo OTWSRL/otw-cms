@@ -229,8 +229,11 @@ describe('an API key', () => {
     const { key } = await make(admin.user, ['shop.orders:read'], {
       allowedAddresses: ['1.2.3.0/24', '2a01:4f8::1'],
     })
+    // Through the proxy beside the site, which names the visitor.
     const from = (address: string | null) =>
-      call(kernel, '/orders', key, { headers: address ? { 'x-real-ip': address } : {} })
+      fromConnection('10.0.0.1', () =>
+        call(kernel, '/orders', key, { headers: address ? { 'x-real-ip': address } : {} }),
+      )
     expect((await from('1.2.3.9')).status).toBe(200)
     expect((await from('2a01:4f8::1')).status).toBe(200)
     for (const elsewhere of ['203.0.114.9', '2a01:4f8::2', null]) {
@@ -511,9 +514,11 @@ describe('a list that names this server or a private network', () => {
     // Each address it came from, once a minute: a second one isn't hidden behind the first.
     expect(refusals(untold)).toEqual([
       expect.stringMatching(
-        /the request came from 127\.0\.0\.1, this server or a private network, and a key’s list takes addresses of the internet only\. If a proxy of yours is in front, that address is the proxy’s and not the visitor’s: set CMS_TRUST_PROXY=1 and name the header it writes with CMS_ADDRESS_HEADER\. If it is a caller on the server or its network, it uses a key without a list\./,
+        /the request came from 127\.0\.0\.1, an address that isn’t the internet’s \(this server, a private network, or a range kept for another use\), and a key’s list takes addresses of the internet only\. If a proxy of yours is in front, that address is the proxy’s and not the visitor’s: set CMS_TRUST_PROXY=1 and name the header it writes with CMS_ADDRESS_HEADER\. If it is a caller on the server or its network, it uses a key without a list\./,
       ),
-      expect.stringContaining('the request came from 10.0.0.5, this server or a private network'),
+      expect.stringContaining(
+        'the request came from 10.0.0.5, an address that isn’t the internet’s',
+      ),
     ])
 
     // Behind a proxy: the header's word, said as that; and a request without the header is
@@ -526,10 +531,10 @@ describe('a list that names this server or a private network', () => {
     await from(proxied.kernel, proxied.key, '10.0.0.5')
     expect(refusals(logger)).toEqual([
       expect.stringMatching(
-        /the request came from 127\.0\.0\.1, this server or a private network, by the proxy’s header \(x-real-ip\), and a key’s list takes addresses of the internet only\. If that is a caller on the server or its network, it uses a key without a list\./,
+        /the request came from 127\.0\.0\.1, an address that isn’t the internet’s \(this server, a private network, or a range kept for another use\), by the proxy’s header \(x-real-ip\), and a key’s list takes addresses of the internet only\. If that is a caller on the server or its network, it uses a key without a list\./,
       ),
       expect.stringContaining(
-        'the request came from 10.9.9.9, this server or a private network, by the proxy’s header',
+        'the request came from 10.9.9.9, an address that isn’t the internet’s (this server, a private network, or a range kept for another use), by the proxy’s header',
       ),
       expect.stringMatching(
         /behind the proxy the visitor’s address isn’t known, because the header CMS_ADDRESS_HEADER names \(x-real-ip\) held no address\. Set CMS_ADDRESS_HEADER/,
@@ -625,7 +630,9 @@ describe('limits on keys', () => {
     const { key } = await make()
     const wrong = `otw_${'b'.repeat(43)}`
     const from = (address: string, sent: string) =>
-      call(kernel, '/orders', sent, { headers: { 'x-real-ip': address } })
+      fromConnection('10.0.0.1', () =>
+        call(kernel, '/orders', sent, { headers: { 'x-real-ip': address } }),
+      )
     for (let n = 0; n < 20; n++) expect((await from('5.6.7.7', wrong)).status).toBe(401)
     const slowed = await from('5.6.7.7', wrong)
     expect(slowed.status).toBe(429)

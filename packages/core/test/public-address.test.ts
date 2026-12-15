@@ -29,6 +29,8 @@ describe('a range of addresses', () => {
     ['64:ff9b::', 96],
     ['2002::', 16],
     ['fd00::', 8],
+    // Across two blocks: multicast and the reserved block beside it, taken whole.
+    ['224.0.0.0', 3],
     ['::ffff:10.0.0.0', 104],
     ['4000::', 3],
   ] as const)('%s/%i holds no public address: it matches nobody', (address, prefix) => {
@@ -75,5 +77,99 @@ describe('the answers kept for the addresses asked most', () => {
     expect(isNear('1.2.3.7')).toBe(false)
     expect(isNear('2a01:4f8::7')).toBe(false)
     expect(isNear('not an address')).toBe(false)
+  })
+})
+
+describe('where an operator’s own proxy can connect from', () => {
+  it('is this machine, the private ranges, a carrier’s shared range and link-local', async () => {
+    const { isPrivateNetwork } = await import('../src/public-address')
+    for (const address of [
+      '127.0.0.1',
+      '127.8.9.1',
+      '::1',
+      '10.0.0.5',
+      '172.16.0.1',
+      '172.31.255.254',
+      '192.168.1.9',
+      '100.64.0.1',
+      '100.127.255.1',
+      '169.254.1.1',
+      'fd00::5',
+      'fc00::1',
+      'fe80::1',
+      '::ffff:10.0.0.5',
+      '::ffff:127.0.0.1',
+    ]) {
+      expect(isPrivateNetwork(address), address).toBe(true)
+    }
+  })
+
+  it('is not 6to4, Teredo or NAT64, which carry visitors of the internet, nor anyone else', async () => {
+    // Taken for the proxy's, a caller from one of these wrote who they were (round seven's l2,
+    // finding 3).
+    const { isPrivateNetwork } = await import('../src/public-address')
+    for (const address of [
+      '2002:c000:201::1',
+      '2001:0:4136:e378:8000:63bf:3fff:fdd2',
+      '64:ff9b::808:808',
+      '64:ff9b:1::1',
+      '192.0.2.1',
+      '198.18.0.1',
+      '100.128.0.1',
+      '172.32.0.1',
+      '1.2.3.4',
+      '2a01:4f8::1',
+      '::ffff:8.8.8.8',
+      '::',
+      '0.0.0.0',
+      'fe80::1%en0',
+      'not an address',
+    ]) {
+      expect(isPrivateNetwork(address), address).toBe(false)
+    }
+  })
+})
+
+describe('a list of a proxy’s ranges', () => {
+  it('matches an address by its own family: no IPv6 range takes in an IPv4 caller', async () => {
+    // Node's BlockList matched every IPv4 address against `::/0` to `::/96` (round seven's l3,
+    // finding 5): a CDN's IPv6 range made every IPv4 caller the proxy.
+    const { rangeList } = await import('../src/public-address')
+    const v6only = rangeList(['::/96', '::/64', '2400:cb00::/32'])
+    for (const caller of ['1.2.3.4', '10.0.0.5', '::ffff:1.2.3.4'])
+      expect(v6only(caller), caller).toBe(false)
+    expect(v6only('2400:cb00::9')).toBe(true)
+    expect(v6only('2400:cb01::9')).toBe(false)
+    // IPv4 ranges, written either way, take in IPv4 callers written either way.
+    const v4 = rangeList(['173.245.48.0/20', '::ffff:103.21.244.0/118'])
+    for (const caller of [
+      '173.245.48.9',
+      '::ffff:173.245.48.9',
+      '103.21.244.7',
+      '::ffff:103.21.247.255',
+    ]) {
+      expect(v4(caller), caller).toBe(true)
+    }
+    for (const caller of ['173.245.64.1', '103.21.248.1', '2400:cb00::9', 'nonsense']) {
+      expect(v4(caller), caller).toBe(false)
+    }
+  })
+})
+
+describe('the answers a proxy trust keeps', () => {
+  it('are the same answers past their bound, and an unnoted connection is never trusted', async () => {
+    const { proxyTrust } = await import('../src/proxy-trust')
+    for (const trusts of [proxyTrust(), proxyTrust(['173.245.48.0/20'])]) {
+      expect(trusts(null)).toBe(false)
+      expect(trusts('127.0.0.1')).toBe(true)
+      expect(trusts('5.6.7.8')).toBe(false)
+      for (let n = 0; n < 2000; n++) trusts(`2a01:4f8::${n.toString(16)}`)
+      expect(trusts('127.0.0.1')).toBe(true)
+      expect(trusts('5.6.7.8')).toBe(false)
+      expect(trusts(null)).toBe(false)
+    }
+    expect(proxyTrust()('10.0.0.5')).toBe(true)
+    expect(proxyTrust(['173.245.48.0/20'])('10.0.0.5')).toBe(false)
+    expect(proxyTrust(['173.245.48.0/20'])('173.245.48.9')).toBe(true)
   })
 })

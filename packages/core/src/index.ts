@@ -34,8 +34,21 @@ export {
   type WebhookService,
 } from './webhooks'
 export { createSafeFetch, PrivateAddressError } from './safe-fetch'
-export { noticesByAddress, type NoticesByAddress } from './notice-limit'
-export { isPublicAddress, parseRange, rangeHasNoPublic, rangeIsAllPublic } from './public-address'
+export {
+  addressTally,
+  noticesByAddress,
+  type AddressTally,
+  type NoticesByAddress,
+  type Tallied,
+} from './notice-limit'
+export {
+  isPrivateNetwork,
+  isPublicAddress,
+  parseRange,
+  rangeHasNoPublic,
+  rangeIsAllPublic,
+} from './public-address'
+export { readTrustSetting, trustSaidBack, type TrustSetting } from './proxy-trust'
 export type { WebhookStatus } from './core-schema'
 export { ACCOUNT_PATH, signInUrl, type AccountService } from './accounts'
 export type { UsersService } from './users'

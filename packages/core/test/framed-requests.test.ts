@@ -583,30 +583,27 @@ describe('a request that says nothing of where it was sent from', () => {
     })
     const { cookie } = await signIn(kernel, 'customer')
     const through = (headers: Record<string, string>) =>
-      kernel.handleApi(
-        new Request('http://127.0.0.1:3000/api/p/shop/orders', {
-          method: 'POST',
-          headers: {
-            origin: SECURE,
-            'x-forwarded-host': 'shop.test',
-            'x-forwarded-proto': 'https',
-            ...headers,
-          },
-        }),
+      fromConnection('127.0.0.1', () =>
+        kernel.handleApi(
+          new Request('http://127.0.0.1:3000/api/p/shop/orders', {
+            method: 'POST',
+            headers: {
+              origin: SECURE,
+              'x-forwarded-host': 'shop.test',
+              'x-forwarded-proto': 'https',
+              ...headers,
+            },
+          }),
+        ),
       )
     await unmarked(await through({ cookie }))
     expect(ran).toEqual([])
     expect((await through({ cookie, 'sec-fetch-dest': 'document' })).status).toBe(201)
-    // The administrator is told the setting was left behind, once, where a request shows it.
+    // Nothing is said of the setting on a request's word: a caller writes X-Forwarded-Proto, and
+    // the framework builds the request's own address from it (round six's k1 F2, round seven's
+    // l1 F1). The setting is the operator's to read on the Settings screen.
     await through({ cookie, 'sec-fetch-dest': 'document' })
-    const said = logger.entries.filter((entry) =>
-      entry.message.includes('The Site address in Settings'),
-    )
-    expect(said).toHaveLength(1)
-    expect(said[0]!.level).toBe('error')
-    expect(said[0]!.message).toContain(
-      'The Site address in Settings is http://shop.test, and browsers reach the site over https. Change it to https://shop.test (Settings › General)',
-    )
+    expect(logger.entries.filter((entry) => entry.message.includes('Site address'))).toEqual([])
   })
 
   it('takes a trusted proxy’s word that the site is reached over https, whatever the page’s own host', async () => {

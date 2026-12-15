@@ -106,7 +106,7 @@ async function installWritten(root: string, manager: PackageManager, io: UpdateI
 export async function finishOwedInstall(
   root: string,
   io: UpdateIo,
-  { check = false, commit = false, brand }: { check?: boolean; commit?: boolean; brand: Brand },
+  { check = false }: { check?: boolean } = {},
 ): Promise<Owed | null> {
   const owed = await io.owed(root)
   if (!owed) return null
@@ -125,15 +125,11 @@ export async function finishOwedInstall(
     await io.writeConfig(root, [{ name: owed.plugin.name, from: '', to: owed.plugin.to }])
   }
   await io.generateInstalled(root)
-  if (owed.commit && commit) {
-    const branch = `${owed.kind === 'update' ? `cms-update-${owed.core ?? 'plugins'}` : `cms-plugin-${owed.kind}`}-${io.now().toString(36)}`
-    await io.commit(root, branch, owedCommitMessage(owed, brand))
+  // Never committed here: the tree may hold what the owner changed since the first run (a
+  // registry token in .npmrc, work in progress), and this run never asked it to be clean.
+  if (owed.commit) {
     io.log(
-      `cms: committed the earlier run’s changes on ${branch}. Push it and open a pull request.`,
-    )
-  } else if (owed.commit) {
-    io.log(
-      'cms: the earlier run was --commit, and its changes are not committed yet. Run the same command with --commit to put them on a branch of their own. Don’t stash them: package.json and the lockfile hold the update.',
+      `cms: the earlier run had --commit, and this one commits nothing: the tree may hold your own changes since. Commit the update yourself, by name: package.json, the lockfile${owed.kind === 'update' ? '' : ', cms.config.json'} and the files \`cms generate\` keeps (their first line says @generated). Don’t stash them: those files hold the update.`,
     )
   }
   io.log(finishedWords(owed, manager, io.migratesAtDeploy(root)))
@@ -144,12 +140,6 @@ export async function finishOwedInstall(
 function describeOwed(owed: Owed): string {
   if (owed.kind === 'update') return owed.core ? `update to ${owed.core}` : 'update'
   return `plugin ${owed.kind === 'add' ? 'add' : 'remove'}${owed.plugin ? ` of ${owed.plugin.name}` : ''}`
-}
-
-function owedCommitMessage(owed: Owed, brand: Brand): string {
-  if (owed.kind === 'update') return updateCommitMessage(brand, owed.core)
-  const name = owed.plugin?.name ?? 'a plugin'
-  return owed.kind === 'add' ? `Add ${name} ${owed.plugin?.to ?? ''}`.trim() : `Remove ${name}`
 }
 
 /** The last words of the run that was cut short: what is left to do now that it is done. */

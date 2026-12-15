@@ -15,7 +15,7 @@ const day = (date: Date | null) => (date ? date.toISOString().slice(0, 10) : nul
 export function works(key: ApiKey, now: number = Date.now()): string {
   if (key.expiresAt && key.expiresAt.getTime() <= now) return 'Expired'
   if (key.allowedAddresses.length > 0 && key.allowedAddresses.every(entryMatchesNobody)) {
-    return 'From nowhere: its list names only private addresses, which are no longer taken. Make a key without a list for a caller on the server.'
+    return 'From nowhere: its list names only addresses that aren’t the internet’s (this server, private networks, documentation and other kept ranges), which no list takes any more. Make a key without a list for a caller on the server.'
   }
   return key.expiresAt ? `Until ${day(key.expiresAt)}` : 'Until revoked'
 }
@@ -24,7 +24,9 @@ export function works(key: ApiKey, now: number = Date.now()): string {
 export function from(key: ApiKey): string {
   if (key.allowedAddresses.length === 0) return 'Anywhere'
   return key.allowedAddresses
-    .map((entry) => (entryMatchesNobody(entry) ? `${entry} (private: no longer taken)` : entry))
+    .map((entry) =>
+      entryMatchesNobody(entry) ? `${entry} (not the internet’s: no longer taken)` : entry,
+    )
     .join(', ')
 }
 

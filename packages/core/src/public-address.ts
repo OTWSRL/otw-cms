@@ -1,4 +1,4 @@
-import { BlockList, isIP, isIPv4, isIPv6 } from 'node:net'
+import { isIP, isIPv4, isIPv6 } from 'node:net'
 
 /*
  * Which addresses are the open internet's: the one answer to that question, for the guarded
@@ -150,14 +150,80 @@ export function rangeHasNoPublic(address: string, prefix: number): boolean {
   const parsed = bytesOf(address)
   if (!parsed) return true
   const { bytes, v4 } = parsed
-  if (v4) return NOT_PUBLIC_V4.some(([block, bits]) => inside(bytes, prefix, block, bits))
+  if (v4) return covered(bytes, prefix, NOT_PUBLIC_V4, 32)
   if (inside(bytes, prefix, V4_MAPPED, 96)) {
     return rangeHasNoPublic(bytes.slice(12).join('.'), prefix - 96)
   }
   // A wider range around the IPv4 addresses written in IPv6 takes the public ones in too.
   if (overlaps(bytes, prefix, V4_MAPPED, 96)) return false
-  if (!overlaps(bytes, prefix, GLOBAL_V6, 3)) return true
-  return NOT_PUBLIC_V6.some(([block, bits]) => inside(bytes, prefix, block, bits))
+  return covered(bytes, prefix, NOT_PUBLIC_V6_ANYWHERE, 128)
+}
+
+/** Every IPv6 range that isn't public: the special ones, and all outside 2000::/3. */
+const NOT_PUBLIC_V6_ANYWHERE: readonly (readonly [Bytes, number])[] = [
+  ...NOT_PUBLIC_V6,
+  [[0x00], 3],
+  [[0x40], 2],
+  [[0x80], 1],
+]
+
+/** `start` with the bit at `index` set to `value`, as long as `width` bits. */
+function withBit(start: Bytes, index: number, value: 0 | 1, width: number): Bytes {
+  const bytes = Array.from({ length: width / 8 }, (_, i) => start[i] ?? 0)
+  const mask = 0x80 >> (index % 8)
+  bytes[index >> 3] = value ? bytes[index >> 3]! | mask : bytes[index >> 3]! & ~mask
+  return bytes
+}
+
+/**
+ * Whether the blocks together hold the whole range `start`/`bits`: one holds it, or each of
+ * its halves is held (`224.0.0.0/3` is multicast and the reserved block beside it, two
+ * blocks). Halves are looked at only where a block holds part of them, so it stays small.
+ */
+function covered(
+  start: Bytes,
+  bits: number,
+  blocks: readonly (readonly [Bytes, number])[],
+  width: number,
+): boolean {
+  if (blocks.some(([block, blockBits]) => inside(start, bits, block, blockBits))) return true
+  if (bits >= width) return false
+  if (!blocks.some(([block, blockBits]) => overlaps(start, bits, block, blockBits))) return false
+  return (
+    covered(withBit(start, bits, 0, width), bits + 1, blocks, width) &&
+    covered(withBit(start, bits, 1, width), bits + 1, blocks, width)
+  )
+}
+
+/*
+ * Where an operator's own proxy can connect from: this machine, the private ranges (RFC 1918,
+ * unique local IPv6), a carrier's shared range (100.64.0.0/10, which some container and
+ * cloud networks use), and link-local; IPv4 among them also as IPv6 writes it (`::ffff:`).
+ * Not everything that isn't public: 6to4, Teredo and NAT64 carry visitors of the internet,
+ * and documentation and benchmarking ranges carry nobody's proxy.
+ */
+const PRIVATE_V4: readonly [Bytes, number][] = [
+  [[127], 8],
+  [[10], 8],
+  [[172, 16], 12],
+  [[192, 168], 16],
+  [[100, 64], 10],
+  [[169, 254], 16],
+]
+const PRIVATE_V6: readonly [Bytes, number][] = [
+  [[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], 128],
+  [[0xfc], 7],
+  [[0xfe, 0x80], 10],
+]
+
+/** Whether an address is one an operator's own proxy can connect from: see above. */
+export function isPrivateNetwork(address: string): boolean {
+  const v4 = ipv4Bytes(address)
+  if (v4) return PRIVATE_V4.some(([block, bits]) => within(v4, block, bits))
+  const v6 = ipv6Bytes(address)
+  if (!v6) return false
+  if (within(v6, V4_MAPPED, 96)) return isPrivateNetwork(v6.slice(12).join('.'))
+  return PRIVATE_V6.some(([block, bits]) => within(v6, block, bits))
 }
 
 /** An address or a range (`1.2.3.0/24`), as a key's list or `CMS_TRUST_PROXY` holds it, or `null`. */
@@ -174,15 +240,33 @@ export function parseRange(
   return { address, prefix, family: version === 4 ? 'ipv4' : 'ipv6' }
 }
 
-/** A list of addresses and ranges (each one `parseRange()` reads) as one test of an address. */
+/**
+ * A list of addresses and ranges (each one `parseRange()` reads) as one test of an address,
+ * family by family: an IPv4 caller is matched by IPv4 ranges and by ranges written as IPv4
+ * in IPv6 (`::ffff:10.0.0.0/104`); an IPv6 caller by IPv6 ranges only. (Node's own BlockList
+ * matches every IPv4 address against an IPv6 range as wide as `::/96`: a CDN's `::/96`, or a
+ * typing slip, would have made every IPv4 caller the proxy.)
+ */
 export function rangeList(entries: readonly string[]): (address: string) => boolean {
-  const list = new BlockList()
+  const v4: [Bytes, number][] = []
+  const v6: [Bytes, number][] = []
   for (const entry of entries) {
     const parsed = parseRange(entry)
-    if (parsed) list.addSubnet(parsed.address, parsed.prefix, parsed.family)
+    const bytes = parsed && bytesOf(parsed.address)
+    if (!parsed || !bytes) continue
+    if (bytes.v4) v4.push([bytes.bytes, parsed.prefix])
+    else if (parsed.prefix >= 96 && within(bytes.bytes, V4_MAPPED, 96)) {
+      v4.push([bytes.bytes.slice(12), parsed.prefix - 96])
+    } else v6.push([bytes.bytes, parsed.prefix])
   }
   return (address) => {
-    const version = isIP(address)
-    return version !== 0 && list.check(address, version === 4 ? 'ipv4' : 'ipv6')
+    const parsed = bytesOf(address)
+    if (!parsed) return false
+    if (parsed.v4) return v4.some(([block, bits]) => within(parsed.bytes, block, bits))
+    if (within(parsed.bytes, V4_MAPPED, 96)) {
+      const inner = parsed.bytes.slice(12)
+      return v4.some(([block, bits]) => within(inner, block, bits))
+    }
+    return v6.some(([block, bits]) => within(parsed.bytes, block, bits))
   }
 }

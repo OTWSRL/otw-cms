@@ -191,10 +191,10 @@ export interface ApiDependencies {
   /** The site's own public address, as this request reached it. */
   siteOrigin(request: Request): string
   /**
-   * Told where a browser says its page is `https://` the site's own host while the Site
-   * address in Settings says `http://`: the setting was left behind when the site moved.
+   * Told when a post is refused as from another site's page, so the operator can be told
+   * where the reason is a proxy whose word the site doesn't take.
    */
-  staleScheme?(site: string): void
+  crossOrigin?(request: Request): void
   /** Whose token a connected site's is, presented from `origin`, or `null`. */
   customerFor(token: string, origin: string): Promise<User | null>
 }
@@ -226,7 +226,7 @@ export async function dispatchApi(
     keyLimited,
     listedOrigins,
     siteOrigin,
-    staleScheme,
+    crossOrigin,
     customerFor,
   }: ApiDependencies,
 ): Promise<Response> {
@@ -317,6 +317,7 @@ export async function dispatchApi(
   // stranger. No cookie it carries is read, by this or by the handler.
   const crossSite = foreign && lets(cors)
   if (!safe && foreign && !crossSite) {
+    crossOrigin?.(incoming)
     return errorResponse(403, 'Cross-origin request blocked')
   }
   const request = crossSite ? withoutCookies(incoming) : incoming
@@ -341,9 +342,6 @@ export async function dispatchApi(
   // The site's address is worked out from the request as it came, before anything is taken
   // off it.
   const site = siteOrigin(incoming)
-  if (!safe && origin !== null && !foreign && origin !== site && site.startsWith('http://')) {
-    if (reachedOverHttps(incoming, origin, site, site)) staleScheme?.(site)
-  }
   return answer(
     handle(
       match,

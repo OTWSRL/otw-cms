@@ -221,7 +221,7 @@ describe('cms update', () => {
     // The same command again: it finishes the update, and says what the cut-short run would
     // have said last, the migrate step included.
     const { io: on, did, said } = io()
-    expect(await finishOwedInstall(root, on, { brand: BRAND })).toEqual({
+    expect(await finishOwedInstall(root, on)).toEqual({
       kind: 'update',
       core: '1.26.0',
       commit: false,
@@ -234,11 +234,14 @@ describe('cms update', () => {
     ])
     expect(await installOwed(root)).toBeNull()
     // Then it owes nothing, and says nothing.
-    expect(await finishOwedInstall(root, on, { brand: BRAND })).toBeNull()
+    expect(await finishOwedInstall(root, on)).toBeNull()
     expect(did).toHaveLength(3)
   })
 
-  it('commits what an earlier --commit run owed, when asked to commit again, and never says to stash it', async () => {
+  it('never commits what an earlier --commit run owed, and says which files to commit', async () => {
+    // Between the two runs the owner did what the message said, and more: a registry token in
+    // .npmrc, work of their own. A finishing run that committed the tree would put them in
+    // the update's branch and pull request (round seven's l4, finding 1).
     await olderSite()
     await applyUpdate(
       root,
@@ -248,29 +251,28 @@ describe('cms update', () => {
       io(failing('stopped')).io,
     ).catch(() => {})
     expect(await installOwed(root)).toMatchObject({ kind: 'update', commit: true })
-    // Without --commit: finished, and told the changes are not on a branch yet.
-    const plain = io()
-    await finishOwedInstall(root, plain.io, { brand: BRAND })
-    expect(plain.did).toEqual(['install', 'settle', 'generate'])
-    expect(plain.said.join('\n')).toContain(
-      'Don’t stash them: package.json and the lockfile hold the update.',
-    )
-    // With --commit: finished and committed on a branch of their own.
-    await applyUpdate(
-      root,
-      plan(CORE),
-      BRAND,
-      flags({ commit: true }),
-      io(failing('stopped')).io,
-    ).catch(() => {})
-    const again = io()
-    await finishOwedInstall(root, again.io, { commit: true, brand: BRAND })
-    expect(again.did).toEqual([
-      'install',
-      'settle',
-      'generate',
-      'commit cms-update-1.26.0-loyw3v28: Update OTW CMS to 1.26.0',
-    ])
+    for (const asked of [{}, { check: false }]) {
+      const again = io({ cleanTree: async () => false })
+      await oweInstall(root, { kind: 'update', core: '1.26.0', commit: true })
+      await finishOwedInstall(root, again.io, asked)
+      expect(again.did).toEqual(['install', 'settle', 'generate'])
+      expect(again.said.join('\n')).toContain(
+        'the earlier run had --commit, and this one commits nothing: the tree may hold your own changes since. Commit the update yourself, by name: package.json, the lockfile and the files `cms generate` keeps',
+      )
+      // Nothing it says sends the owner to a command that refuses the changed tree.
+      expect(again.said.join('\n')).not.toContain('with --commit')
+    }
+    // A plugin's: cms.config.json is one of its files.
+    await writeFile(join(root, 'cms.config.json'), '{"plugins":[]}\n')
+    const plugin = io()
+    await oweInstall(root, {
+      kind: 'add',
+      plugin: { name: '@acme/forum', to: '1.2.0' },
+      commit: true,
+    })
+    await finishOwedInstall(root, plugin.io)
+    expect(plugin.did).not.toContainEqual(expect.stringMatching(/^commit /))
+    expect(plugin.said.join('\n')).toContain('package.json, the lockfile, cms.config.json and')
     // And the refusal of a dirty tree says what stashing would lose.
     await expect(
       applyUpdate(
@@ -286,7 +288,7 @@ describe('cms update', () => {
   it('still owes the install when finishing it fails too', async () => {
     await oweInstall(root, { kind: 'update', core: '1.26.0', commit: false })
     const { io: on, did } = io(failing('still offline'))
-    await expect(finishOwedInstall(root, on, { brand: BRAND })).rejects.toThrow(
+    await expect(finishOwedInstall(root, on)).rejects.toThrow(
       /still offline[\s\S]*the install for it did not finish/,
     )
     expect(did).toEqual([])
@@ -310,7 +312,7 @@ describe('cms update', () => {
   it('with --check installs nothing for an owed install, and says what finishes it', async () => {
     await oweInstall(root, { kind: 'update', core: '1.26.0', commit: false })
     const { io: on, did, said } = io()
-    expect(await finishOwedInstall(root, on, { check: true, brand: BRAND })).toBeNull()
+    expect(await finishOwedInstall(root, on, { check: true })).toBeNull()
     expect(did).toEqual([])
     expect(said).toEqual([
       expect.stringContaining('`node cms.mjs update` finishes it first, with npm install'),
@@ -328,8 +330,8 @@ describe('cms update', () => {
     expect(await text('package.json')).toBe(before)
     expect(await installOwed(root)).toBeNull()
     expect(said[0]).toContain('cms: 2 lines of this site’s files hold the word cms by itself.')
-    expect(said).toContain('  package.json, scripts.build: cms generate && next build')
-    expect(said).toContain('  Dockerfile:1: RUN if ! cms --no-backup migrate; then exit 1; fi')
+    expect(said).toContain('  package.json, scripts.build')
+    expect(said).toContain('  Dockerfile:1')
     expect(said.at(-1)).toContain('cms: to search everything yourself')
 
     // In a site with nothing to find it says so, and what "nothing" covers.
@@ -387,7 +389,7 @@ describe('cms update', () => {
     await applyUpdate(root, plan(), BRAND, flags(), repair.io)
     const first = repair.said.join('\n')
     expect(first).toContain('rewrote the script build')
-    expect(first).toContain('  Dockerfile:1: ENTRYPOINT ["npx", "cms", "migrate"]')
+    expect(first).toContain('  Dockerfile:1')
     // The script it just rewrote holds the word no more.
     expect(first).not.toContain('scripts.build')
 
@@ -477,7 +479,7 @@ describe('cms plugin add and remove', () => {
     // Again, by any command: the owed install is finished and the plugin listed, as the run
     // that was cut short would have done, and said so.
     const again = io()
-    expect(await finishOwedInstall(root, again.io, { brand: BRAND })).toEqual({
+    expect(await finishOwedInstall(root, again.io)).toEqual({
       kind: 'add',
       plugin: { name: '@acme/forum', to: '1.2.0' },
       commit: false,

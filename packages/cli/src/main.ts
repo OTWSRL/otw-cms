@@ -74,6 +74,10 @@ async function runGenerate(root: string): Promise<void> {
       console.warn(
         `cms: kept ${displayPath(root, path)}: it has no "@generated" line, so it is yours. Compare it with a new site from create-otw-cms after updating.`,
       )
+    } else if (status === 'not-a-file') {
+      console.warn(
+        `cms: left ${displayPath(root, path)} alone: it is a link, a folder or something else than a file, and generate writes through none of them (a link could lead outside the site). Delete it for generate to write the file, or put a file of your own there.`,
+      )
     }
   }
   if (files.every(({ status }) => status === 'unchanged' || status === 'own')) {
@@ -205,8 +209,10 @@ async function runUpdate(root: string, names: readonly string[]): Promise<void> 
       import('@otwdesign/core'),
     ])
   const brand = (await readConfig(join(root, 'cms.config.json'))).brand ?? DEFAULT_BRAND
-  // First: a plan is made from what is installed.
-  await finishOwedInstall(root, io, { check: values.check, commit: values.commit, brand })
+  // First: a plan is made from what is installed. An update it finished is this command's own
+  // work: planning again would only say there is nothing newer.
+  const finished = await finishOwedInstall(root, io, { check: values.check })
+  if (finished?.kind === 'update') return
   const plan = await planSite(root, {
     major: values.major,
     pluginsOnly: values['plugins-only'],
@@ -224,17 +230,14 @@ async function runPlugin(root: string, action: string | undefined, name: string 
       `Use \`${CMS_WRITTEN} plugin add <package>\` or \`${CMS_WRITTEN} plugin remove <package>\`.`,
     )
   }
-  const [io, { applyPlugin, finishOwedInstall }, { planInstall, planRemove }, { DEFAULT_BRAND }] =
-    await Promise.all([
-      updateIo(),
-      import('./update-command.ts'),
-      import('./update.ts'),
-      import('@otwdesign/core'),
-    ])
-  const brand = (await readConfig(join(root, 'cms.config.json'))).brand ?? DEFAULT_BRAND
-  const finished = await finishOwedInstall(root, io, { commit: values.commit, brand })
-  // The same command again, as its message said: the run it finished was this one.
-  if (finished?.kind === action && finished.plugin?.name === name.trim()) return
+  const [io, { applyPlugin, finishOwedInstall }, { namesPlugin, planInstall, planRemove }] =
+    await Promise.all([updateIo(), import('./update-command.ts'), import('./update.ts')])
+  const finished = await finishOwedInstall(root, io)
+  // The same command again, as its message said, by the name it was typed with: the run it
+  // finished was this one.
+  if (finished?.kind === action && finished.plugin && namesPlugin(name, finished.plugin.name)) {
+    return
+  }
   const plan = action === 'add' ? await planInstall(root, name) : await planRemove(root, name)
   await applyPlugin(root, action, plan, { commit: values.commit }, io)
 }

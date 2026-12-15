@@ -122,9 +122,14 @@ describe('the public proxy', () => {
     const answer = await fetch(`http://127.0.0.1:${port}/`, {
       headers: { 'x-forwarded-for': '6.6.6.6, 1.2.3.7' },
     }).then((response) => response.json())
-    // Read from the named header of a proxy on this machine: the last address in it.
+    // Read from the named header of a proxy on this machine: the last address in it. Said back
+    // at start, and nothing more.
     expect(answer.realIp).toBe('1.2.3.7')
-    expect(said).toEqual([])
+    expect(said).toEqual([
+      expect.stringContaining(
+        'cms serve takes x-forwarded-for from connections from this machine only',
+      ),
+    ])
   })
 
   it('says what is wrong in its settings when it is made, before any request', async () => {

@@ -188,3 +188,29 @@ test('signing in to the admin inside a frame is refused', async ({ page, context
   await page.goto('/admin')
   await expect(page).toHaveURL(/\/admin\/login/)
 })
+
+test('a signed-in post that carries no browser word is refused where the site is https', async ({
+  page,
+  baseURL,
+}) => {
+  // The suite's site is plain http on localhost, where every browser sends the word: a build
+  // without this refusal passed the tests above (round six's k1 F4, round seven's l1 F4). Here
+  // the request says https, as a proxy in front would, and carries the session but no word.
+  await signInAsAdmin(page)
+  const https = new URL(baseURL!).host
+  const post = (headers: Record<string, string>) =>
+    page.request.post('/api/p/core/actions/account-email', {
+      headers: { origin: `https://${https}`, 'x-forwarded-proto': 'https', ...headers },
+      form: {},
+      maxRedirects: 0,
+    })
+  const unmarked = await post({})
+  expect(unmarked.status()).toBe(403)
+  expect((await unmarked.json()).error).toContain(
+    'the request came without the Sec-Fetch-Dest header',
+  )
+  // The same post with the word a browser's own form sends: past the door, to the form's own
+  // answer (it asks for an email address).
+  const marked = await post({ 'sec-fetch-dest': 'document' })
+  expect(marked.status()).not.toBe(403)
+})

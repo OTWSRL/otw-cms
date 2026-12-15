@@ -13,10 +13,10 @@ export function adminTitle(site: string, page = '%s'): string {
 }
 
 /**
- * Shown on every admin screen, to those who run updates, while the `cms serve` in front of
- * the site is older than the site: an update from the admin replaced the site and not it, so
- * the proxy in front is still the older one. Not on the Updates screen alone: whoever makes
- * an API key or adds a plugin in that window is on another screen.
+ * Shown on every admin screen, to those who run updates (`core.manage_updates`), while the
+ * `cms serve` in front of the site is older than the site: an update from the admin replaced
+ * the site and not it, so the proxy in front is still the older one. On every screen, not on
+ * the Updates screen alone, since whoever ran the update goes on to other screens.
  */
 export function StaleServe({
   overview,

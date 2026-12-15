@@ -1,5 +1,11 @@
 import { resolve } from 'node:path'
-import { addressNotices, parseRange, type Env } from '@otwdesign/core'
+import {
+  addressHeaderName,
+  addressNotices,
+  readTrustSetting,
+  trustSaidBack,
+  type Env,
+} from '@otwdesign/core'
 
 /**
  * `CMS_ACTIVE_PLUGINS` pins the active plugins and turns off activation in the admin. Unset,
@@ -70,10 +76,9 @@ export interface ProxySettings {
   underServe: boolean
   /** What whoever starts the site must be told; empty when there is nothing to say. */
   notices: string[]
+  /** What the settings let in, said back at start: no problem, the operator's word read back. */
+  told: string[]
 }
-
-const YES = ['1', 'true']
-const NO = ['0', 'false']
 
 /**
  * Two settings, and no platform known by its name: a host that stands in front of a site is
@@ -83,12 +88,17 @@ const NO = ['0', 'false']
  */
 export function proxySettings(env: Env): ProxySettings {
   const typed = env.CMS_TRUST_PROXY?.trim() ?? ''
-  const { trusted, ranges, unread } = trustFromSetting(typed)
+  const { trusted, ranges, unread, tooWide } = readTrustSetting(typed)
   const trustProxy = trusted
   const addressHeader = env.CMS_ADDRESS_HEADER || undefined
   const notices = addressNotices(trustProxy, addressHeader)
   // A value that means yes to its writer and nothing to the site is the site running without
   // what it was told: said, not guessed at.
+  if (tooWide.length > 0) {
+    notices.unshift(
+      `CMS_TRUST_PROXY lists ranges so wide they take in much of the internet, and they are not read: ${tooWide.join(', ').slice(0, 120)}. Every caller there could say who they are. List the addresses and ranges your proxy connects from, as its provider publishes them.`,
+    )
+  }
   if (unread.length > 0) {
     notices.unshift(
       trusted
@@ -104,32 +114,21 @@ export function proxySettings(env: Env): ProxySettings {
     )
   }
   const underServe = Boolean(env.CMS_SUPERVISOR_URL && env.CMS_SUPERVISOR_TOKEN)
+  // The operator's word, and what it lets in, said back at every start. Under cms serve the
+  // settings are cms serve's own, said in its log.
+  const header = addressHeaderName(addressHeader)
+  const told =
+    trustProxy && header && !underServe
+      ? [`CMS_TRUST_PROXY: ${trustSaidBack('the site', header, ranges)}`]
+      : []
   return {
     trustProxy,
     ...(ranges ? { trustedProxies: ranges } : {}),
     addressHeader,
     underServe,
     notices,
+    told,
   }
-}
-
-/**
- * `CMS_TRUST_PROXY` read: `1` or `true` trusts a proxy on this machine or a private network;
- * a list of addresses and ranges (`173.245.48.0/20, 2400:cb00::/32`) trusts those, and this
- * machine; `0`, `false` and nothing trust none. What isn't read is handed back to be said.
- */
-function trustFromSetting(typed: string): {
-  trusted: boolean
-  ranges?: string[]
-  unread: string[]
-} {
-  if (typed === '' || NO.includes(typed)) return { trusted: false, unread: [] }
-  if (YES.includes(typed)) return { trusted: true, unread: [] }
-  const entries = typed.split(/[\s,]+/).filter(Boolean)
-  const ranges = entries.filter((entry) => parseRange(entry) !== null)
-  const unread = entries.filter((entry) => parseRange(entry) === null)
-  if (ranges.length === 0) return { trusted: false, unread: [typed] }
-  return { trusted: true, ranges, unread }
 }
 
 const shared = globalThis as typeof globalThis & { __otwProxySettingsSaid?: boolean }
@@ -138,10 +137,16 @@ const shared = globalThis as typeof globalThis & { __otwProxySettingsSaid?: bool
  * Says what `proxySettings()` has to say, once for the process: Next.js compiles a site's
  * routes separately, and each copy of this file boots a kernel of its own.
  */
-export function sayProxySettings(env: Env = process.env, say = console.error): void {
+export function sayProxySettings(
+  env: Env = process.env,
+  say = console.error,
+  tell = console.log,
+): void {
   if (shared.__otwProxySettingsSaid) return
   shared.__otwProxySettingsSaid = true
-  for (const notice of proxySettings(env).notices) say(`[cms] ${notice}`)
+  const { notices, told } = proxySettings(env)
+  for (const notice of notices) say(`[cms] ${notice}`)
+  for (const line of told) tell(`[cms] ${line}`)
 }
 
 /** For tests: lets the next `sayProxySettings()` speak again. */

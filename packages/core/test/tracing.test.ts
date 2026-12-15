@@ -439,7 +439,9 @@ describe('who a request comes from', () => {
     })
     await from({ 'x-real-ip': '1.2.3.9' }, '173.245.48.9')
     await from({ 'x-real-ip': '1.2.3.9' }, '10.0.0.1')
-    expect(cdn.map((summary) => summary.ip)).toEqual(['1.2.3.9', '10.0.0.1'])
+    // A request nobody noted names nobody, whatever it carries (round seven's l2, finding 1).
+    await from({ 'x-real-ip': '1.2.3.9' }, undefined)
+    expect(cdn.map((summary) => summary.ip)).toEqual(['1.2.3.9', '10.0.0.1', null])
   })
 
   it('doesn’t take the framework’s own X-Forwarded-For for the proxy’s word', async () => {

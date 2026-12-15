@@ -1,3 +1,4 @@
+import { fromConnection } from '../src/client-address'
 import type { PageContext } from '@otwdesign/sdk'
 import { describe, expect, it } from 'vitest'
 import { bootKernel, formPost, ORIGIN, PASSWORD, plugin, redirectOf, signIn } from './helpers'
@@ -129,12 +130,15 @@ describe('what a plugin’s page is told of the request', () => {
 
     const proxied = shop()
     const behind = await bootKernel({ plugins: [proxied.definition], trustProxy: true })
-    await behind.resolvePage(
-      '/cart',
-      {},
-      request(
+    // Through the proxy beside the site: its word.
+    await fromConnection('127.0.0.1', () =>
+      behind.resolvePage(
+        '/cart',
         {},
-        { host: 'inner:3000', 'x-forwarded-host': 'shop.example', 'x-forwarded-proto': 'https' },
+        request(
+          {},
+          { host: 'inner:3000', 'x-forwarded-host': 'shop.example', 'x-forwarded-proto': 'https' },
+        ),
       ),
     )
     expect(proxied.seen.context?.origin).toBe('https://shop.example')

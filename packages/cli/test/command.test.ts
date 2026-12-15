@@ -1,10 +1,12 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { MARKER } from '../src/generate.ts'
+import { launcherLines } from '../src/launcher.ts'
 
 // The command has one way to be started, `node cms.mjs`, and no name to be typed. These hold
 // that nothing the project ships says otherwise, and run the real program for what it says
@@ -243,4 +245,110 @@ describe('the program itself', () => {
       await rm(site, { recursive: true, force: true })
     }
   }, 120_000)
+
+  /** npm that reaches nothing, with its files in the site's folder. */
+  const offline = (site: string) => ({
+    npm_config_registry: 'http://127.0.0.1:9/',
+    npm_config_offline: 'true',
+    npm_config_cache: join(site, '.npm-cache'),
+    npm_config_update_notifier: 'false',
+    npm_config_audit: 'false',
+    npm_config_fund: 'false',
+  })
+  /** A stand-in for a command, in `folder`, that notes what it was started with. */
+  const standIn = async (folder: string) => {
+    await mkdir(join(folder, 'bin'), { recursive: true })
+    await writeFile(
+      join(folder, 'package.json'),
+      JSON.stringify({ name: '@otwdesign/cli', version: '9.9.9', bin: { cms: 'bin/cms.js' } }),
+    )
+    await writeFile(
+      join(folder, 'bin', 'cms.js'),
+      "require('node:fs').writeFileSync(require('node:path').join(process.cwd(), 'started.txt'), process.argv.slice(2).join(' '))\n",
+    )
+  }
+  const owe = async (site: string, note: object) => {
+    const owed = join(site, 'node_modules', '.cache', 'otw-cms', 'install-owed')
+    await mkdir(join(owed, '..'), { recursive: true })
+    await writeFile(owed, `owed: ${JSON.stringify(note)}\n`)
+    return owed
+  }
+
+  it('finishes a removal typed again by its short name, and stops there', async () => {
+    const site = await mkdtemp(join(tmpdir(), 'cms-owed-remove-'))
+    try {
+      await standIn(join(site, 'own-cli'))
+      await writeFile(join(site, 'cms.config.json'), '{"plugins":[]}')
+      await writeFile(
+        join(site, 'package.json'),
+        JSON.stringify({ name: 'site', dependencies: { '@otwdesign/cli': 'file:own-cli' } }),
+      )
+      await owe(site, { kind: 'remove', plugin: { name: '@acme/forum', to: '' }, commit: false })
+      // Typed as it was the first time: the short name, which the plan resolved then.
+      const ran = run(['plugin', 'remove', 'forum'], site, offline(site))
+      expect(ran.stdout).toContain('cms: removed @acme/forum.')
+      expect(ran.stderr).not.toContain('is not an installed plugin')
+      expect(ran.status).toBe(0)
+    } finally {
+      await rm(site, { recursive: true, force: true })
+    }
+  }, 120_000)
+
+  it('finishes an owed update and ends with its words, not a plan of what is newer', async () => {
+    const site = await mkdtemp(join(tmpdir(), 'cms-owed-update-'))
+    try {
+      await standIn(join(site, 'own-cli'))
+      await writeFile(join(site, 'cms.config.json'), '{"plugins":[]}')
+      await writeFile(
+        join(site, 'package.json'),
+        JSON.stringify({ name: 'site', dependencies: { '@otwdesign/cli': 'file:own-cli' } }),
+      )
+      await owe(site, { kind: 'update', core: '1.26.0', commit: false })
+      const ran = run(['update'], site, offline(site))
+      expect(ran.status).toBe(0)
+      expect(ran.stdout).toContain('cms: updated.')
+      expect(ran.stdout).not.toMatch(/nothing to update|stays where it is/)
+    } finally {
+      await rm(site, { recursive: true, force: true })
+    }
+  }, 120_000)
+
+  it('starts the new version’s generate from the folder above that the launcher names', async () => {
+    // A workspace member with no command of its own: generate after the install is the
+    // root's, by the path the site's cms.mjs names, not a path the member doesn't have.
+    const top = await realpath(await mkdtemp(join(tmpdir(), 'cms-owed-member-')))
+    try {
+      await standIn(join(top, 'node_modules', '@otwdesign', 'cli'))
+      const site = join(top, 'apps', 'site')
+      await mkdir(site, { recursive: true })
+      await writeFile(join(site, 'cms.config.json'), '{"plugins":[]}')
+      await writeFile(join(site, 'package.json'), JSON.stringify({ name: 'site' }))
+      await writeFile(
+        join(site, 'cms.mjs'),
+        [MARKER, ...launcherLines('../../node_modules/@otwdesign/cli/bin/cms.js'), ''].join('\n'),
+      )
+      await owe(site, { kind: 'update', core: '1.26.0', commit: false })
+      const ran = run(['update'], site, offline(site))
+      expect(ran.status).toBe(0)
+      expect(await readFile(join(site, 'started.txt'), 'utf8')).toMatch(/^generate --root /)
+    } finally {
+      await rm(top, { recursive: true, force: true })
+    }
+  }, 120_000)
+
+  it('says why it leaves a link in a route file’s place alone, and that it is not the owner’s file', async () => {
+    const site = await realpath(await mkdtemp(join(tmpdir(), 'cms-linked-route-')))
+    try {
+      await writeFile(join(site, 'cms.config.json'), '{"plugins":[]}')
+      await mkdir(join(site, 'src', 'app', '(cms)'), { recursive: true })
+      await symlink(join(site, 'nowhere.tsx'), join(site, 'src', 'app', '(cms)', 'layout.tsx'))
+      const ran = run(['generate', '--root', site], site)
+      expect(ran.stderr).toContain(
+        'cms: left src/app/(cms)/layout.tsx alone: it is a link, a folder or something else than a file',
+      )
+      expect(ran.stderr).not.toContain('it has no "@generated" line')
+    } finally {
+      await rm(site, { recursive: true, force: true })
+    }
+  })
 })

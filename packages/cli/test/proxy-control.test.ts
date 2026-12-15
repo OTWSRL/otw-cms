@@ -445,17 +445,20 @@ describe('what the proxy tells a release about who is asking', () => {
       return { outerProxy, addressHeader, notices }
     }
     expect(read({})).toEqual({ outerProxy: false, addressHeader: null, notices: [] })
+    // Named alone, believed from this machine: said back too (round seven's l3, finding 6).
     expect(read({ CMS_ADDRESS_HEADER: ' X-Real-IP ' })).toEqual({
       outerProxy: false,
       addressHeader: 'x-real-ip',
-      notices: [],
+      notices: [
+        'cms: CMS_ADDRESS_HEADER: cms serve takes x-real-ip from connections from this machine only, a proxy beside it; with no CMS_TRUST_PROXY, no other connection’s is taken.',
+      ],
     })
     // Said back at every start: whose word it takes, and from where.
     expect(read({ CMS_TRUST_PROXY: 'true', CMS_ADDRESS_HEADER: 'x-forwarded-for' })).toEqual({
       outerProxy: true,
       addressHeader: 'x-forwarded-for',
       notices: [
-        'cms: CMS_TRUST_PROXY: cms serve takes x-forwarded-for from connections from this machine and private networks; a connection from anywhere else is its own caller, whatever it carries.',
+        'cms: CMS_TRUST_PROXY: cms serve takes x-forwarded-for from connections from this machine and private networks (10.…, 172.16–31.…, 192.168.…, 100.64–127.…, fc00::/7, link-local); a connection from anywhere else is its own caller, whatever it carries, and one whose address isn’t known is nobody.',
       ],
     })
     // A proxy vouched for and no header named: said at start, before any request.
@@ -613,12 +616,13 @@ describe('what the proxy tells a release about who is asking', () => {
     expect(warned).toEqual([expect.stringContaining('CMS_ADDRESS_HEADER names no header')])
   })
 
-  it('says a kind of problem for each address it comes from, a few addresses at a time', async () => {
-    // Three proxies nobody declared: each is named, not only the first (round six's K3-12).
+  it('says a kind of problem at once, then by the addresses that sent the most', async () => {
+    // A stranger with many addresses took the window's places, and a second CDN edge of the
+    // operator's was never named (round six's K3-12, round seven's l3, finding 4).
     const live = await release('one')
     const warned: string[] = []
     let clock = 1_000_000
-    let from = '172.31.77.3'
+    let from = '5.6.7.1'
     const server = createProxy(() => live, {
       warn: (message) => warned.push(message),
       now: () => clock,
@@ -634,25 +638,24 @@ describe('what the proxy tells a release about who is asking', () => {
           (response) => response.resume().on('end', resolve),
         ).on('error', reject)
       })
-    for (const each of ['172.31.77.3', '172.31.77.4', '172.31.77.5', '172.31.77.3']) {
-      from = each
-      await ask()
-    }
-    expect(warned.map((line) => /from (\S+),/.exec(line)?.[1])).toEqual([
-      '172.31.77.3',
-      '172.31.77.4',
-      '172.31.77.5',
-    ])
-    // A caller with many addresses fills five in ten minutes, and no more.
-    for (let n = 10; n < 20; n++) {
-      from = `172.31.77.${n}`
-      await ask()
-    }
-    expect(warned).toHaveLength(5)
-    clock += 10 * 60_000
-    from = '172.31.77.3'
     await ask()
-    expect(warned).toHaveLength(6)
+    expect(warned).toEqual([
+      expect.stringContaining('a request from 5.6.7.1 carried a proxy’s headers'),
+    ])
+    // The stranger's other addresses first, then the operator's own edge, sending most.
+    for (let n = 2; n <= 6; n++) {
+      from = `5.6.7.${n}`
+      await ask()
+    }
+    from = '173.245.48.9'
+    for (let n = 0; n < 8; n++) await ask()
+    expect(warned).toHaveLength(1)
+    clock += 10 * 60_000
+    from = '5.6.7.1'
+    await ask()
+    expect(warned).toHaveLength(2)
+    expect(warned[1]).toContain('14 requests carried a proxy’s headers')
+    expect(warned[1]).toContain('the most from 173.245.48.9 (8)')
   })
 
   it('asks for each request whether the release that answers is an older one', async () => {

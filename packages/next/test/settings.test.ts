@@ -63,6 +63,7 @@ describe('proxySettings', () => {
       addressHeader: undefined,
       underServe: false,
       notices: [],
+      told: [],
     })
   })
 
@@ -73,6 +74,10 @@ describe('proxySettings', () => {
         addressHeader: 'x-real-ip',
         underServe: false,
         notices: [],
+        // Said back at start, as what it is: no problem, and not at the level of one.
+        told: [
+          'CMS_TRUST_PROXY: the site takes x-real-ip from connections from this machine and private networks (10.…, 172.16–31.…, 192.168.…, 100.64–127.…, fc00::/7, link-local); a connection from anywhere else is its own caller, whatever it carries, and one whose address isn’t known is nobody.',
+        ],
       })
     }
   })
@@ -101,7 +106,15 @@ describe('proxySettings', () => {
     // Set up, it is a proxy like any other, with nothing more to say.
     expect(
       proxySettings({ VERCEL: '1', CMS_TRUST_PROXY: '1', CMS_ADDRESS_HEADER: 'x-real-ip' }),
-    ).toEqual({ trustProxy: true, addressHeader: 'x-real-ip', underServe: false, notices: [] })
+    ).toEqual({
+      trustProxy: true,
+      addressHeader: 'x-real-ip',
+      underServe: false,
+      notices: [],
+      told: [
+        'CMS_TRUST_PROXY: the site takes x-real-ip from connections from this machine and private networks (10.…, 172.16–31.…, 192.168.…, 100.64–127.…, fc00::/7, link-local); a connection from anywhere else is its own caller, whatever it carries, and one whose address isn’t known is nobody.',
+      ],
+    })
     // And nothing is said of a site that is not there.
     expect(proxySettings({ VERCEL: '0' }).notices).toEqual([])
     expect(proxySettings({ VERCEL: '' }).notices).toEqual([])
@@ -119,6 +132,8 @@ describe('proxySettings', () => {
       addressHeader: 'x-real-ip',
       underServe: true,
       notices: [],
+      // cms serve says its own: the release says nothing back.
+      told: [],
     })
     expect(proxySettings({ ...serve, CMS_SUPERVISOR_TOKEN: '' }).underServe).toBe(false)
     expect(proxySettings({ ...serve, CMS_SUPERVISOR_URL: undefined }).underServe).toBe(false)
@@ -144,6 +159,9 @@ describe('proxySettings', () => {
       addressHeader: 'cf-connecting-ip',
       underServe: false,
       notices: [],
+      told: [
+        'CMS_TRUST_PROXY: the site takes cf-connecting-ip from connections from this machine and from 173.245.48.0/20, 2400:cb00::/32; a connection from anywhere else is its own caller, whatever it carries, and one whose address isn’t known is nobody.',
+      ],
     })
     // What isn't one is said and left out; with nothing left, no proxy is trusted.
     const mixed = proxySettings({
@@ -214,5 +232,36 @@ describe('sayProxySettings', () => {
     )
     expect(said).toEqual([])
     forgetProxySettingsSaid()
+  })
+})
+
+describe('how wide a proxy’s ranges may be', () => {
+  it('reads no range that takes in much of the internet, and says so', () => {
+    // `0.0.0.0/0` would make every connection the proxy's, and every visitor whoever they
+    // say (round seven's l2, finding 4).
+    for (const wide of [
+      '0.0.0.0/0',
+      '0.0.0.0/0,::/0',
+      '0.0.0.0/1 ::/1',
+      '::ffff:0.0.0.0/96',
+      '2000::/3',
+    ]) {
+      const read = proxySettings({ CMS_TRUST_PROXY: wide, CMS_ADDRESS_HEADER: 'x-real-ip' })
+      expect(read.trustProxy, wide).toBe(false)
+      expect(read.notices[0], wide).toContain(
+        'lists ranges so wide they take in much of the internet',
+      )
+    }
+    // A CDN's own, and a wide one beside them: the CDN's are read, the wide one said.
+    const mixed = proxySettings({
+      CMS_TRUST_PROXY: '173.245.48.0/20 0.0.0.0/0',
+      CMS_ADDRESS_HEADER: 'x-real-ip',
+    })
+    expect(mixed.trustedProxies).toEqual(['173.245.48.0/20'])
+    expect(mixed.notices[0]).toContain('not read: 0.0.0.0/0')
+    expect(
+      proxySettings({ CMS_TRUST_PROXY: '1.0.0.0/8 2400::/16', CMS_ADDRESS_HEADER: 'x-real-ip' })
+        .trustedProxies,
+    ).toEqual(['1.0.0.0/8', '2400::/16'])
   })
 })

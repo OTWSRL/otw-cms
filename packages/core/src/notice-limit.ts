@@ -14,7 +14,7 @@ export interface NoticesByAddress {
 
 export function noticesByAddress(
   windowMs: number,
-  { perWindow = 5, now = Date.now }: { perWindow?: number; now?: () => number } = {},
+  { perWindow = 5, now = () => Date.now() }: { perWindow?: number; now?: () => number } = {},
 ): NoticesByAddress {
   const said = new Map<string, number>()
   const windows = new Map<string, { since: number; count: number }>()
@@ -38,6 +38,68 @@ export function noticesByAddress(
     },
     mark(kind) {
       said.set(kind, now())
+    },
+  }
+}
+
+/** What a tally of one kind of request says: the first one's address, or the last window's. */
+export type Tallied =
+  | { first: string }
+  | { summary: { since: number; requests: number; most: [address: string, requests: number][] } }
+
+/**
+ * A notice that names the addresses a kind of request comes from by how many requests each
+ * sent: the first request of its kind is said at once, by its address; after that, once a
+ * window, how many there were and the addresses that sent the most. A proxy of the
+ * operator's carries most of a site's requests, so it is named however many other callers,
+ * with whatever addresses, were there first (`noticesByAddress()` gives a window's places to
+ * whoever comes first). Bounded: a window counts a few hundred addresses at most, keeping the
+ * busiest.
+ */
+export interface AddressTally {
+  see(kind: string, address: string): Tallied | null
+}
+
+export function addressTally(
+  windowMs: number,
+  {
+    now = () => Date.now(),
+    kept = 256,
+    most = 5,
+  }: { now?: () => number; kept?: number; most?: number } = {},
+): AddressTally {
+  const windows = new Map<
+    string,
+    { since: number; requests: number; counts: Map<string, number> }
+  >()
+  const start = (kind: string, address: string, at: number) =>
+    windows.set(kind, { since: at, requests: 1, counts: new Map([[address, 1]]) })
+  return {
+    see(kind, address) {
+      const at = now()
+      const window = windows.get(kind)
+      if (!window) {
+        start(kind, address, at)
+        return { first: address }
+      }
+      if (at - window.since >= windowMs) {
+        start(kind, address, at)
+        const busiest = [...window.counts].sort(([, a], [, b]) => b - a).slice(0, most)
+        return { summary: { since: window.since, requests: window.requests, most: busiest } }
+      }
+      window.requests++
+      const counted = window.counts.get(address)
+      if (counted !== undefined) {
+        window.counts.set(address, counted + 1)
+        return null
+      }
+      if (window.counts.size >= kept) {
+        // Full: those seen once make room; if none was, a new address goes uncounted by name.
+        for (const [each, requests] of window.counts) if (requests === 1) window.counts.delete(each)
+        if (window.counts.size >= kept) return null
+      }
+      window.counts.set(address, 1)
+      return null
     },
   }
 }

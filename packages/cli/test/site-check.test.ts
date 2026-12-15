@@ -20,7 +20,6 @@ import {
   scriptsByName,
   scriptsReport,
   SEARCH,
-  withoutSecrets,
   type ManifestLike,
 } from '../src/site-check.ts'
 
@@ -384,19 +383,19 @@ describe('findMentions', () => {
     await write('run.cmd', '\ufeffnpx cms %*\n')
 
     const { found, read, left } = await findMentions(root)
-    expect(found.map(({ where, text }) => `${where} | ${text}`).sort()).toEqual(
+    expect(found.map(({ where }) => where).sort()).toEqual(
       [
-        'package.json, scripts.build | cms generate && next build',
-        'package.json, scripts.release | if ! cms --no-backup migrate; then exit 1; fi',
-        'Dockerfile:2 | RUN if ! cms --no-backup migrate; then exit 1; fi',
-        'deploy/release.mk:2 | @npx cms migrate',
-        'docs/deploy.html:2 | npx cms update',
-        'deploy.yml.example:1 | run: npx cms update --commit',
-        'Procfile:1 | web: cms --port $PORT serve',
-        '.github/workflows/cms-update.yml:2 | - run: npx cms update --commit',
-        'scripts/deploy.ps1:2 | npx cms migrate',
-        // The mark a Windows editor puts first is no part of the line.
-        'run.cmd:1 | npx cms %*',
+        'package.json, scripts.build',
+        'package.json, scripts.release',
+        'Dockerfile:2',
+        'deploy/release.mk:2',
+        'docs/deploy.html:2',
+        'deploy.yml.example:1',
+        'Procfile:1',
+        '.github/workflows/cms-update.yml:2',
+        'scripts/deploy.ps1:2',
+        // A line behind the mark a Windows editor puts first is still found.
+        'run.cmd:1',
       ].sort(),
     )
     expect(read).toBe(9)
@@ -531,20 +530,14 @@ describe('findMentions', () => {
 describe('what an owner who asked is told', () => {
   it('shows each line, says they are theirs to judge, what was not read, and a search', async () => {
     const lines = mentionsReport({
-      found: [
-        { where: 'Dockerfile:3', text: 'RUN npx cms migrate' },
-        { where: 'README.md:9', text: 'Never run `npx cms update` outside the site.' },
-      ],
+      found: [{ where: 'Dockerfile:3' }, { where: 'README.md:9' }],
       read: 12,
       left: ['deploy.sh (a link)'],
     })
     expect(lines[0]).toContain('cms: 2 lines of this site’s files hold the word cms by itself.')
-    expect(lines[0]).toContain('They are for you to judge')
+    expect(lines[0]).toContain('They are shown by file and line, not by what they say')
     expect(lines[0]).toContain('start the site’s own file there: `node cms.mjs …`')
-    expect(lines.slice(1, 3)).toEqual([
-      '  Dockerfile:3: RUN npx cms migrate',
-      '  README.md:9: Never run `npx cms update` outside the site.',
-    ])
+    expect(lines.slice(1, 3)).toEqual(['  Dockerfile:3', '  README.md:9'])
     expect(lines[3]).toContain('the scripts of package.json and 11 files of text')
     expect(lines[3]).toContain('Left unread here: deploy.sh (a link).')
     expect(lines[3]).toContain('a systemd unit, a deploy script on a server')
@@ -562,10 +555,7 @@ describe('what an owner who asked is told', () => {
   })
 
   it('points a site whose cms.mjs is its own at the command’s path, not at that file', () => {
-    const [line] = mentionsReport(
-      { found: [{ where: 'Dockerfile:3', text: 'RUN npx cms migrate' }], read: 2, left: [] },
-      false,
-    )
+    const [line] = mentionsReport({ found: [{ where: 'Dockerfile:3' }], read: 2, left: [] }, false)
     expect(line).toContain(`start it by its path there: node ${COMMAND_PATH} …`)
     expect(line).not.toContain('node cms.mjs')
     expect(line).toContain('1 line of this site’s files holds')
@@ -574,7 +564,6 @@ describe('what an owner who asked is told', () => {
   it('shows a bounded number of lines, however many there are', () => {
     const found = Array.from({ length: 6000 }, (_, i) => ({
       where: `docs/runbook-${i % 100}.md:${i}`,
-      text: `npx cms migrate ${'x'.repeat(500)}`,
     }))
     const left = Array.from({ length: 500 }, (_, i) => `folder-${i}/ (a link)`)
     const lines = mentionsReport({ found, read: 101, left })
@@ -584,9 +573,9 @@ describe('what an owner who asked is told', () => {
     expect(lines.join('\n').length).toBeLessThan(12_000)
   })
 
-  it('prints a site’s text without what a terminal would act on', () => {
+  it('prints a site’s file names without what a terminal would act on', () => {
     const lines = mentionsReport({
-      found: [{ where: 'a\u001b[2Jb.sh:1', text: 'npx cms\u0007 \u202emigrate\u2028x\r\ny' }],
+      found: [{ where: 'a\u001b[2Jb.sh:1\u0007 \u202emigrate\u2028x\r\ny' }],
       read: 2,
       left: ['c\u001b]0;x\u0007d (a link)'],
     })
@@ -598,34 +587,37 @@ describe('what an owner who asked is told', () => {
 })
 
 describe('what the list prints of a line', () => {
-  it('hides the password of an address and the value of a setting named as a secret', () => {
+  it('is where it is, never what it says', async () => {
     // A database or its user named cms puts its address on a line that holds the word, and
-    // what is printed may end in a CI's log (round six's k4, finding 6).
-    expect(withoutSecrets('DATABASE_URL: postgres://cms:s3cr3t@db:5432/cms')).toBe(
-      'DATABASE_URL: postgres://cms:***@db:5432/cms',
+    // what is printed may end in a CI's log (round six's k4 F6, round seven's l4).
+    await write(
+      'docker-compose.yml',
+      [
+        'DATABASE_URL: postgres://cms:s3cr3t@db:5432/cms',
+        '"password": "pw-json", "cms": true',
+        'psql --password pw-flag -c "select 1" # cms',
+        'Authorization: Bearer pw-bearer # cms',
+        'STRIPE_KEY=sk_live_pw-stripe cms',
+        `cms ${'a-'.repeat(20_000)}`,
+        '',
+      ].join('\n'),
     )
-    expect(
-      withoutSecrets('export DATABASE_URL=postgresql://cms:pw@host/cms && npx cms migrate'),
-    ).toBe('export DATABASE_URL=postgresql://cms:***@host/cms && npx cms migrate')
-    expect(withoutSecrets('CMS_SECRET=abc123 npx cms migrate')).toBe(
-      'CMS_SECRET=*** npx cms migrate',
-    )
-    expect(withoutSecrets('password: "hunter2" # cms')).toBe('password: *** # cms')
-    expect(withoutSecrets('API_KEY=xyz GITHUB_TOKEN=t npx cms update')).toBe(
-      'API_KEY=*** GITHUB_TOKEN=*** npx cms update',
-    )
-    expect(withoutSecrets('npx cms migrate --no-backup')).toBe('npx cms migrate --no-backup')
-  })
-
-  it('is so in the report, and an environment file of another name is not read', async () => {
-    await write('docker-compose.yml', 'DATABASE_URL: postgres://cms:s3cr3t@db:5432/cms\n')
     await write('prod.env', 'DATABASE_URL=postgres://cms:pw-second@db/cms\n')
-    await write('deploy/staging.env.local', 'DATABASE_URL=postgres://cms:pw-third@db/cms\n')
+    const started = Date.now()
     const found = await findMentions(root)
-    expect(found.found.map(({ where }) => where)).toEqual(['docker-compose.yml:1'])
     const report = mentionsReport(found).join('\n')
-    expect(report).toContain('postgres://cms:***@db:5432/cms')
-    expect(report).not.toMatch(/s3cr3t|pw-second|pw-third/)
+    expect(found.found.map(({ where }) => where)).toEqual([
+      'docker-compose.yml:1',
+      'docker-compose.yml:2',
+      'docker-compose.yml:3',
+      'docker-compose.yml:4',
+      'docker-compose.yml:5',
+      'docker-compose.yml:6',
+    ])
+    expect(report).toContain('  docker-compose.yml:1\n')
+    expect(report).not.toMatch(/s3cr3t|pw-|postgres:|sk_live/)
+    // And it takes no time a line can make long.
+    expect(Date.now() - started).toBeLessThan(2_000)
   })
 })
 

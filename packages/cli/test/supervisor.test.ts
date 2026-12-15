@@ -420,6 +420,24 @@ describe('Supervisor', () => {
     expect(events.at(-1)).toBe(`write back r1 ${WIKI}@`)
   })
 
+  it('ends a Roll back as failed when its files can’t be copied back, saying where they are', async () => {
+    // It ended "succeeded" with the site's files saying another release (round seven's l3,
+    // findings 7 and 9).
+    const { supervisor, deps } = await started('postgres')
+    supervisor.update({ packages: [FORUM] })
+    await supervisor.idle()
+    deps.writeBack = async () => {
+      throw new Error('EACCES: permission denied, open package.json')
+    }
+    supervisor.rollback('r1')
+    await supervisor.idle()
+    const { job, current } = supervisor.overview()
+    expect(current?.id).toBe('r1')
+    expect(job).toMatchObject({ kind: 'rollback', status: 'failed' })
+    expect(job!.summary).toContain('copying its files back to the site failed: EACCES')
+    expect(job!.summary).toMatch(/copy those files from \S+ into the site’s folder/)
+  })
+
   it('removes a plugin in a new release, and installs or removes nothing that is refused', async () => {
     const { supervisor, events } = await started('postgres', {
       plugins: {
@@ -529,6 +547,10 @@ describe('a release from before the rules for visitors’ addresses', () => {
     // The number alone decides: a build that kept an older number (a checkout of the CMS
     // between two releases) is taken for that older release (round six's K3-2).
     expect(older('1.25.0')).toBe(true)
+    // A pre-release of the version with the rules comes before it (round seven's l3, finding 9).
+    expect(older('1.26.0-beta.1')).toBe(true)
+    expect(older('1.26.0')).toBe(false)
+    expect(older('1.26.1-rc.0')).toBe(false)
   })
 
   it('is what the proxy is told while it answers, from the moment it does and no later', async () => {
@@ -678,5 +700,56 @@ describe('the note that an older release answers', () => {
     await fresh.start(() => {})
     await fresh.check()
     expect(fresh.overview().lastCheck!.warnings).toEqual([])
+  })
+
+  it('stays while an older release answers, after a job that kept one live, and only then', async () => {
+    // An update to another older release, or a plugin's install after a Roll back, keeps an
+    // older release live and used to drop the note (round seven's l3, finding 3).
+    const h = harness()
+    const supervisor = new Supervisor(state({ releases: [older()] }), h.deps, {
+      database: 'postgres',
+      ownVersion: '1.26.0',
+    })
+    await supervisor.start(() => {})
+    // A plugin's install after a Roll back: the release it builds keeps the CMS it had.
+    const build = h.deps.build
+    h.deps.build = async (...args) => {
+      const built = await build(...args)
+      return { ...built, versions: { ...built.versions, '@otwdesign/next': '1.25.0' } }
+    }
+    supervisor.update({ packages: [FORUM] })
+    await supervisor.idle()
+    expect(supervisor.overview().job?.status).toBe('succeeded')
+    expect(supervisor.older()).toBe(true)
+    expect(supervisor.overview().lastCheck!.warnings).toEqual([OLDER_RELEASE_NOTE])
+    // Once a release with the rules answers, the note is gone whatever was stored.
+    const updated = new Supervisor(
+      state({ releases: [{ ...live('r2'), versions: { '@otwdesign/next': '1.26.0' } }] }),
+      harness().deps,
+      { database: 'postgres', ownVersion: '1.26.0' },
+    )
+    await updated.start(() => {})
+    expect(updated.overview().lastCheck?.warnings ?? []).toEqual([])
+  })
+})
+
+describe('a check that fails', () => {
+  it('ends as failed and lets the next job start, whatever stops its result being saved', async () => {
+    // A state file cms serve can't write: the check was left running for good, every later
+    // update, Roll back and check refused (round seven's l3, finding 2).
+    const h = harness()
+    const supervisor = new Supervisor(state(), h.deps, {
+      database: 'postgres',
+      ownVersion: '1.26.0',
+    })
+    await supervisor.start(() => {})
+    h.deps.save = async () => {
+      throw new Error('EACCES: permission denied, open .cms/state.json')
+    }
+    const said = await supervisor.check()
+    expect(said).toContain("Couldn't check for updates: EACCES")
+    expect(supervisor.overview().job).toMatchObject({ kind: 'check', status: 'failed' })
+    expect(h.said).toContainEqual(expect.stringContaining('its result could not be saved'))
+    await expect(supervisor.check()).resolves.toContain("Couldn't check")
   })
 })

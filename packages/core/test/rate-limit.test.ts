@@ -459,12 +459,17 @@ describe('an API route with a rate limit', () => {
       visitor: false,
       said: false,
       forwardedFor: null,
+      unnoted: true,
     })
-    // A header the framework never fills needs no note.
-    expect(readAddress(new Headers({ 'x-real-ip': '1.2.3.9' }), true, 'x-real-ip')).toMatchObject({
-      address: '1.2.3.9',
-      visitor: true,
-      said: true,
+    // Nor any other header: a connection nobody noted can't be shown to be the proxy's (a reset
+    // connection Node still hands over, Bun, no register()), so nothing it writes is the
+    // proxy's word (round seven's l2, finding 1).
+    expect(readAddress(new Headers({ 'x-real-ip': '1.2.3.9' }), true, 'x-real-ip')).toEqual({
+      address: null,
+      visitor: false,
+      said: false,
+      forwardedFor: null,
+      unnoted: true,
     })
   })
 
@@ -477,12 +482,10 @@ describe('an API route with a rate limit', () => {
     for (let n = 0; n < 2; n++) await post(null, { 'x-forwarded-for': `1.2.3.${n}` })
     expect((await post(null, { 'x-forwarded-for': '1.2.3.99' })).status).toBe(429)
     const said = logger.entries.filter((entry) => entry.level === 'error').map((e) => e.message)
-    expect(said.join('\n')).toContain(
-      'nothing noted whether the request arrived with an X-Forwarded-For, which the framework otherwise fills in itself',
-    )
-    expect(said.join('\n')).toContain(
-      'Name a header your proxy sets that the framework doesn’t, such as x-real-ip',
-    )
+    expect(said.join('\n')).toContain('the connection’s own address isn’t known here')
+    expect(said.join('\n')).toContain('Run the site on Node.js’s own server')
+    // No header is offered as the way out: none is believed from such a connection.
+    expect(said.join('\n')).not.toContain('Name a header')
   })
 
   it('reads the address a proxy of the CMS’s own writes for "nobody" as nobody', () => {
@@ -644,7 +647,7 @@ describe('an API route with a rate limit', () => {
     expect((await post(null)).status).toBe(429)
     const said = logger.entries.filter((entry) => entry.level === 'error')
     expect(said).toHaveLength(1)
-    expect(said[0]!.message).toContain('CMS_TRUST_PROXY')
+    expect(said[0]!.message).toContain('Run the site on Node.js’s own server')
     // A visitor whose address is known isn't caught in it.
     expect((await post('1.2.3.7')).status).toBe(200)
   })

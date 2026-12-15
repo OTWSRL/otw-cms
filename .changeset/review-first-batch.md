@@ -47,7 +47,14 @@ whichever package declared it last, and `npx` looks for it in the folders above 
      update runs, writes `cms.mjs`, and says so while scripts of `package.json` are still the
      ones the site was made with: it reads that one file, by the letter, and nothing else, at
      every `dev` and `build`. **The last line of that first update is the old command's own,
-     and still names `cms migrate`: type `node cms.mjs migrate`.**
+     and still names `cms migrate`: type `node cms.mjs migrate`.** A member of a workspace
+     that keeps its packages in its root (npm, Yarn 1) has no command of its own to run by
+     that path, and 1.25.0's, run from the root, refuses the member: install the new
+     version for the member from the workspace's root first
+     (`npm install @otwdesign/next@^1.26.0 @otwdesign/cli@^1.26.0 -w <member>`, or
+     `yarn workspace <member> add …` with Yarn 1), then in the member's folder run
+     `node ../../node_modules/@otwdesign/cli/bin/cms.js generate`, with as many `../` as
+     lead to the root, which writes `cms.mjs`, and go on from step 2.
   2. Run `node cms.mjs update` once more. With nothing newer to install it still rewrites the
      four scripts (`dev`, `build`, `build:deploy`, `typecheck`) where they are still the
      scaffolder's text to the letter, and with them, once, moves `@otwdesign/cli` to
@@ -66,10 +73,9 @@ whichever package declared it last, and `npx` looks for it in the folders above 
      folders), what is installed or built, lockfiles, environment files (`.env`, `.env.local`,
      `prod.env`), files over 512 kB, or more than the first 200 files of one folder; it says
      what it left unread, shows at most 40 lines and counts the rest, and prints a `grep` line
-     that searches everything. In what it shows, a password in an address
-     (`postgres://cms:***@db/cms`) and the value of a setting named as a secret
-     (`CMS_SECRET=***`, a password, a token, a key) are hidden: its output may end in a CI's
-     log. Change the
+     that searches everything. It shows each line by its file and line number, not by what
+     it says: a line that holds the word often holds a database's address and password too,
+     and its output may end in a CI's log. Open each to judge it. Change the
      lines that start the command (`node cms.mjs migrate` in the Dockerfile's `ENTRYPOINT`,
      the three lines of `.github/workflows/cms-update.yml`), and what isn't in the site's
      folder: `ExecStart` in a systemd unit, a deploy script on a server, a host's build
@@ -90,10 +96,13 @@ cms`, `yarn global remove cms` or `bun remove --global cms`. Then change the dat
   files stay as written too. Either way the next `node cms.mjs update` or `plugin` command
   finishes it first, before it looks at anything else, and does what the run that was cut
   short would have done after the install: the new version's `generate`, a plugin added to
-  `cms.config.json`, a commit on a branch of its own where that run had `--commit` and this
-  one has it too, and the words that run would have ended with (an update's last one names
-  `node cms.mjs migrate`). Don't stash the changed files to start again: `package.json` and
-  the lockfile hold the update. (The files used to be left changed with nothing said;
+  `cms.config.json`, and the words that run would have ended with (an update's last one
+  names `node cms.mjs migrate`); then it stops. It commits nothing, even where that run had
+  `--commit`: the tree may hold your own changes since (a registry token in `.npmrc`, work
+  in progress), and a commit of it would carry them into the update's branch. It says which
+  files to commit, by name. Don't stash them to start again: `package.json` and the
+  lockfile hold the update. A plugin command typed again by the plugin's short name is
+  taken for the same command. (The files used to be left changed with nothing said;
   putting them back can't put back what was already installed.) A plugin is listed in
   `cms.config.json` only once its package is installed, and is taken off the list before its
   package goes: a plugin that is listed and missing is looked for by Node in every folder
@@ -119,17 +128,19 @@ document. So the door that acts refuses what it can tell, by the browser's own w
   in front of your site removes or empties `Sec-Fetch-*` headers, signed-in visitors' forms
   stop working until it passes them on as they are**; a browser from before 2023 (Safari
   before 16.4) can sign in, and while signed in can't post a form or sign out (its session
-  ends after two weeks, or by “Log Out Everywhere” from another browser or an administrator). A cookie left by a session that has
+  ends after two weeks, or when an administrator logs the account out everywhere, on
+  Users). A cookie left by a session that has
   ended is nobody's, and doesn't keep its browser from signing in again. A script that posts
   as a signed-in visitor with a session's cookie and an `Origin` must send the header as
   well, or use an API key. A site is taken to be reached over https where the request, a
   proxy the site trusts or the Site address in Settings says so: a Site address left on
-  `http://` after the site moved behind TLS no longer switches this off. Where the request or
-  the proxy says https and the Site address doesn't, the log says to change it (once in ten
-  minutes, naming only the Site address). A site behind TLS that trusts no proxy and keeps an
-  `http://` Site address refuses every form as cross-origin, its Settings form included, as
-  1.25.0 did, and writes no such line: tell it of the proxy (`CMS_TRUST_PROXY`) to reach
-  Settings. The Site address decides more than the links sent elsewhere: it is one of the
+  `http://` after the site moved behind TLS no longer switches this off. Nothing tells you of
+  such a Site address: a request's own word can't be what says it, since the framework
+  builds a request's address from any caller's `X-Forwarded-Proto`. Change it under
+  Settings › General when the site moves behind TLS. A site behind TLS that trusts no proxy
+  and keeps an `http://` Site address refuses every form as cross-origin, its Settings form
+  included, as 1.25.0 did: tell it of the proxy (`CMS_TRUST_PROXY`), or set `SITE_URL`, to
+  reach Settings. The Site address decides more than the links sent elsewhere: it is one of the
   words for https here, and for the session cookie's `Secure`. On a plain-http site that
   isn't localhost no browser sends the header, nothing can be told, and the frame headers are
   all that holds: serve a site over https.
@@ -199,26 +210,42 @@ shared one count.
   every request.** One it only passes on is the visitor's to write: each request is then
   whoever it says it is, for a limit and for a key's list alike.
 - **A proxy's word is taken from its own connections only.** `CMS_TRUST_PROXY=1` trusts a
-  proxy on this machine or a private network (`10.…`, `172.16.…`, `192.168.…`, `fd…`, and
-  every other address that isn't the internet's, below): a request that connects from the
-  internet is its own caller, whatever it carries, for its address and for the site's own
-  (`X-Forwarded-Host`, `-Proto`). A site reached past the proxy from the internet (a
+  proxy on this machine or a private network: `10.…`, `172.16–31.…`, `192.168.…`, a
+  carrier's shared `100.64–127.…`, `fc00::/7` and link-local (Vercel's own front reaches a
+  function from this machine's loopback). Not 6to4, Teredo or NAT64, which carry visitors
+  of the internet. A request that connects from anywhere else is its own caller, whatever it
+  carries, for its address and for the site's own host (`X-Forwarded-Host`). (Next.js
+  itself builds a request's own address from any caller's `X-Forwarded-Proto`; that is the
+  caller's word, and decides nothing here but whether its own post is refused.) A connection
+  nobody noted (a reset connection Node still hands over, Bun's server, a site whose
+  instrumentation file doesn't call the CMS's `register()`, the first request of a
+  serverless instance) is nobody: its visitor is unknown, counted with every other unknown
+  one, and no key with a list opens for it. A site reached past the proxy from the internet (a
   container's port Docker Engine on Linux publishes to everyone, an environment file carried
   to a server of its own) can't name another visitor. An engine that hands every caller its
   own private gateway address instead (Docker Desktop, rootless Docker) makes every caller
   look like the proxy: there, publish the port on `127.0.0.1` only, or not at all. **For a proxy that connects from the internet,
   such as a CDN, list its addresses and ranges instead of `1`**:
   `CMS_TRUST_PROXY=173.245.48.0/20,2400:cb00::/32` trusts those and this machine, and no
-  private network. Where a request from elsewhere carries the named header, the log says so,
-  naming the connection's address, once in ten minutes for each address.
+  private network. An IPv4 range matches IPv4 callers, an IPv6 range IPv6 ones (Node's own
+  matcher took every IPv4 caller into an IPv6 range as wide as `::/96`). A range wider than
+  an IPv4 `/8` or an IPv6 `/16` (`0.0.0.0/0`) is not read, and said. The site and `cms
+serve` say back at every start whose word they take, and from where. **Until a CDN in
+  front is listed**, the site doesn't take its word for the site's own address either: with
+  no Site address, every form posted through it is refused as from another site, the
+  first-run form included. Where a request from elsewhere carries the named header, or a
+  post refused that way carried a proxy's word, the log says so: the first at once, by its
+  address, then once in ten minutes how many there were and the addresses that sent the
+  most, so a CDN of yours is named however many others came first.
 - `x-forwarded-for` is told apart from the framework's own: Next.js writes that header itself,
   with the connection's address, on a request that came without one, so behind a proxy that
   doesn't write it the header named itself as the visitor. Whether a request arrived with the
   header is now noted before the framework touches it, and only a request that did is
-  believed in it. Where nothing notes that (a runtime that isn't Node's own server, such as
-  Bun's; a site whose own instrumentation file doesn't call the CMS's `register()`),
-  `x-forwarded-for` is not believed at all and the log says why: name a header there that the
-  framework doesn't fill in, such as `x-real-ip`.
+  believed in it. Where nothing notes a request's connection (a runtime that isn't Node's own
+  server, such as Bun's; a site whose own instrumentation file doesn't call the CMS's
+  `register()`), no header is believed at all, since nothing shows the connection is the
+  proxy's: every visitor there is one unknown visitor, and the log says to run the site on
+  Node's own server with an instrumentation file that calls the CMS's `register()`.
 - **An API key's "Only from" list takes addresses of the internet only.** This server
   (`127.0.0.1`), a private network (`10.…`, `192.168.…`) and every other address no visitor
   from the internet has can't be listed, and no caller is taken to come from one for a
@@ -246,8 +273,8 @@ shared one count.
   there: the first request an instance answers after it starts is noted by nothing, and on
   it that header is not believed. **Until you set both, every visitor is counted as one for
   each limit that counts by address, and every API key with an "Only from" list is refused
-  to its holder**: Vercel connects to the function from an address that isn't the
-  internet's. The site says both when it starts.
+  to its holder**: Vercel connects to the function from this machine's loopback address. The
+  site says both when it starts.
 - The site says what is wrong with these settings when its server starts: no header named, a
   header named without `CMS_TRUST_PROXY`, a `CMS_TRUST_PROXY` that isn't `1` or `true`, a
   name that isn't one, an entry of `CMS_TRUST_PROXY` that is no address or range,
@@ -259,7 +286,8 @@ shared one count.
   this machine or a private network carries a proxy's headers at a site that trusts none.
   A line that names an address is said for each address it comes from (a second proxy is
   not hidden behind the first), five addresses a window at most, so callers with many
-  addresses can't flood the log.
+  addresses can't flood the log; the lines about callers past the proxy go by the
+  busiest addresses, as above.
   That last one looks for `X-Forwarded-For`, `X-Real-IP`, `Forwarded`, `Via` and the common
   CDN headers only: a proxy that writes none of them (a tunnel, nginx's `proxy_pass` alone) is
   not seen, and every visitor behind it is counted as the proxy with nothing said. Nothing
@@ -271,24 +299,30 @@ shared one count.
   ranges; any other connection is its own caller. It reads both settings from its own
   environment and from the site's `.env` files (as `next start` does), and says back at
   every start whose word it takes and from where. Visitors behind a proxy nobody told it of
-  are counted as that proxy, and its log says so where a request shows it, once in ten
-  minutes for each kind and address, five addresses at a time. A forwarder on the same machine that adds no header (nginx's
+  are counted as that proxy, and its log says so where a request shows it: the first at
+  once, then once in ten minutes for each kind how many there were and the addresses that
+  sent the most. A header named without `CMS_TRUST_PROXY` is believed from this machine
+  only, and said back at start too. A forwarder on the same machine that adds no header (nginx's
   `proxy_pass` alone, a TCP proxy or tunnel) makes every visitor this machine's: they are
   counted together with the server's own scripts, and nothing is said. Where it doesn't know
   the visitor it tells the site "nobody" (an address no visitor has). It never sends an empty
   address, and drops a connection that has none left. Its releases need nothing set.
 - **After Roll back to a release from before 1.26.0**, that release has none of these rules.
   `cms serve` then names it only visitors that connect from the internet themselves: behind
-  a proxy of yours every visitor is counted as one, and no key with a list works, until you
-  update again. The roll back's message, the log of `cms serve` at every start, and
-  Dashboard › Updates among the last check's warnings say so, until the release that answers
-  is 1.26.0 or later. A release is known by the version of `@otwdesign/next` it has
+  a proxy of yours every visitor is counted as one, and a key whose list names particular
+  addresses is refused (one whose list takes in every address, such as `::/0`, opens for
+  everyone, as it did there), until you update again. The roll back's message, the log of
+  `cms serve` at every start, and Dashboard › Updates among the last check's warnings say
+  so, for as long as the release that answers is older, whatever job runs. `cms serve`
+  never tells you to install an older version of itself: after a Roll back the release is
+  older than `cms serve`, and that is right. A release is known by the version of `@otwdesign/next` it has
   installed: a build that kept an older number (a checkout of the CMS between two releases)
   is taken for that older release.
-- An update whose last step, copying the new release's files back to the site, fails (a
-  file `cms serve` can't write) leaves the new release answering and `cms serve` up, and
-  says so as the job's last word; any job that throws ends as failed and lets the next one
-  start. A release killed while it starts is given up on at once.
+- An update or a Roll back whose last step, copying the release's files back to the site,
+  fails (a file `cms serve` can't write) leaves that release answering and `cms serve` up,
+  and ends as failed, naming the release's folder to copy `package.json`, the lockfile and
+  the route files from. Any job that throws, a check included, ends as failed and lets the
+  next one start. A release killed while it starts is given up on at once.
 - **"An address of the internet" is one answer everywhere**: the one the CMS's guarded
   fetch already gives for where a server may connect. IPv4 outside IANA's special-purpose
   ranges, and IPv6 inside global unicast (`2000::/3`) outside them. Everything else is not
@@ -296,9 +330,9 @@ shared one count.
   the documentation ranges (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`,
   `2001:db8::/32`), IPv6 benchmarking (`2001:2::/48`), `5f00::/16`, NAT64 and 6to4 whatever
   they carry, and every IPv6 outside `2000::/3`. A key's list takes only ranges wholly of the
-  internet's, `cms serve`'s rule for an older release goes by it, and so does
-  `CMS_TRUST_PROXY=1`'s "private network". A link-local caller is read without the
-  interface it came by.
+  internet's, and `cms serve`'s rule for an older release goes by it. A range across
+  several such blocks (`224.0.0.0/3`) is taken whole. A link-local caller is read without
+  the interface it came by.
 - A request log's address is read from the header whole (a visitor's own list of 512 characters
   used to push the proxy's entry out of what was read).
 

@@ -87,6 +87,8 @@ export interface AddressRead {
    * (`ProxyTrust`): it came from the internet, past the proxy. Its own address is its caller's.
    */
   pastProxy?: true
+  /** Behind a trusted proxy, the connection was noted by nobody, so its visitor is unknown. */
+  unnoted?: true
   /**
    * Whether the request arrived with an `X-Forwarded-For` (before the framework fills one
    * in); `null` where nobody noted. On a site that trusts no proxy it is one sign of a proxy
@@ -109,6 +111,9 @@ export function readAddress(
 ): AddressRead {
   const { address: own, forwardedFor } = readConnectionNote(connection.getStore())
   if (!proxied) return { address: own, visitor: own !== null, said: false, forwardedFor }
+  // Nobody noted where it came from: nothing shows it is the proxy's, so no header is its word.
+  if (own === null)
+    return { address: null, visitor: false, said: false, forwardedFor, unnoted: true }
   if (!trusts(own))
     return { address: own, visitor: true, said: false, forwardedFor, pastProxy: true }
   const said = addressSaid((name) => headers.get(name) ?? undefined, header, forwardedFor)

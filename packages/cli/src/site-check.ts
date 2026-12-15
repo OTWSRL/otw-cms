@@ -267,12 +267,14 @@ const NOT_READ_FOLDERS = new Set(NOT_READ)
 const NOT_READ_FILES =
   /^(package(-lock)?\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|cms\.mjs|cms\.config\.json|\.env.*|.+\.env(\.[\w-]+)?|.+\.generated\..+|.+\.(tsbuildinfo|map|lock|log))$/
 
-/** A line of a site's file that holds the command's name. */
+/**
+ * A line of a site's file that holds the command's name: where it is, never what it says. A
+ * line that holds the word often holds a database's address and password too (a database or
+ * user called cms), and what is printed may end in a CI's log.
+ */
 export interface Mention {
   /** The file, from the site's folder, with its line where it has lines. */
   where: string
-  /** What is written there. */
-  text: string
 }
 
 /** What `findMentions()` found, and what it did not read. */
@@ -313,8 +315,7 @@ async function textOf(file: string): Promise<string | null | 'large' | 'unread'>
 function mentionsIn(text: string, where: string): Mention[] {
   const found: Mention[] = []
   text.split(/\r?\n/).forEach((line, i) => {
-    if (mentions(line.slice(0, MAX_LINE)))
-      found.push({ where: `${where}:${i + 1}`, text: line.trim() })
+    if (mentions(line.slice(0, MAX_LINE))) found.push({ where: `${where}:${i + 1}` })
   })
   return found
 }
@@ -341,7 +342,7 @@ export async function findMentions(root: string): Promise<Mentions> {
     read++
     for (const [name, value] of Object.entries(manifest.scripts ?? {})) {
       if (typeof value === 'string' && mentions(value.slice(0, MAX_LINE))) {
-        found.push({ where: `package.json, scripts.${name}`, text: value })
+        found.push({ where: `package.json, scripts.${name}` })
       }
     }
   } catch {
@@ -399,21 +400,6 @@ export async function findMentions(root: string): Promise<Mentions> {
  * Text from a site's files, as it may be printed: on one line, without the characters a
  * terminal acts on (escapes, bells, direction marks), and no longer than a line.
  */
-/**
- * A line with what may be a secret on it hidden: the password of an address
- * (`postgres://cms:<this>@db`), and the value of a setting whose name says it is one. A line
- * that holds the word `cms` often holds a database's address too, where the database or its
- * user is called cms; and what is printed may end in a CI's log.
- */
-export function withoutSecrets(text: string): string {
-  return text
-    .replace(/(\b[a-z][a-z0-9+.-]*:\/\/[^\s:@/]*):[^\s@/]*@/gi, '$1:***@')
-    .replace(
-      /\b([\w-]*(?:password|passwd|secret|token|api[_-]?key|private[_-]?key)[\w-]*)(\s*[:=]\s*)("[^"]*"|'[^']*'|\S+)/gi,
-      '$1$2***',
-    )
-}
-
 export function printable(text: string, most = 160): string {
   const clean = text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '?')
   return clean.length > most ? `${clean.slice(0, most - 1)}…` : clean
@@ -438,13 +424,8 @@ export function mentionsReport({ found, read, left }: Mentions, launcher = true)
     )
   } else {
     lines.push(
-      `cms: ${found.length} ${found.length === 1 ? 'line' : 'lines'} of this site’s files ${found.length === 1 ? 'holds' : 'hold'} the word cms by itself. They are for you to judge: a line may start the command by its name (cms migrate, npx cms …, node_modules/.bin/cms), or only talk about it. The package named cms on npm is someone else’s, and where the site’s own command isn’t installed, a line that says npx cms or bunx cms runs that package, with the site’s database address and secret.${launcher ? ` Where a line starts the command, start the site’s own file there: \`${CMS_WRITTEN} …\`.` : ` Where a line starts the command, start it by its path there: node ${COMMAND_PATH} ….`}`,
-      ...found
-        .slice(0, MAX_SHOWN)
-        .map(
-          (mention) =>
-            `  ${printable(mention.where, 120)}: ${printable(withoutSecrets(mention.text))}`,
-        ),
+      `cms: ${found.length} ${found.length === 1 ? 'line' : 'lines'} of this site’s files ${found.length === 1 ? 'holds' : 'hold'} the word cms by itself. They are shown by file and line, not by what they say (a line may hold a database’s password): open each and judge whether it starts the command by its name (cms migrate, npx cms …, node_modules/.bin/cms) or only talks about it. The package named cms on npm is someone else’s, and where the site’s own command isn’t installed, a line that says npx cms or bunx cms runs that package, with the site’s database address and secret.${launcher ? ` Where a line starts the command, start the site’s own file there: \`${CMS_WRITTEN} …\`.` : ` Where a line starts the command, start it by its path there: node ${COMMAND_PATH} ….`}`,
+      ...found.slice(0, MAX_SHOWN).map((mention) => `  ${printable(mention.where, 120)}`),
     )
     if (found.length > MAX_SHOWN) {
       const files = new Set(found.slice(MAX_SHOWN).map(({ where }) => where.replace(/:\d+$/, '')))
