@@ -1,7 +1,7 @@
 {
   "name": "@otwdesign/cli",
   "version": "1.25.0",
-  "description": "The otw-cms command for OTW CMS sites: generate, migrate, update and serve.",
+  "description": "The cms command for OTW CMS sites: generate, migrate, update and serve.",
   "license": "Apache-2.0",
   "author": "OTW SRL",
   "repository": {
@@ -20,8 +20,7 @@
   ],
   "type": "module",
   "bin": {
-    "cms": "./bin/cms.js",
-    "otw-cms": "./bin/cms.js"
+    "cms": "./bin/cms.js"
   },
   "exports": {
     ".": "./src/index.ts"

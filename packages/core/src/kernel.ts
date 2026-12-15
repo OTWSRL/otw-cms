@@ -586,7 +586,7 @@ async function startKernel(options: KernelOptions, start: StartOptions): Promise
     for (const [id, keys] of pending) {
       failed.set(
         id,
-        `Needs a database update (${keys.join(', ')}). Run \`npx otw-cms migrate\`, or update it from the admin.`,
+        `Needs a database update (${keys.join(', ')}). Run \`node cms.mjs migrate\`, or update it from the admin.`,
       )
       logger.warn(`Plugin "${id}" is waiting for a database update`, { plugin: id, pending: keys })
     }

@@ -1,27 +1,29 @@
 # @otwdesign/cli
 
-The command of an OTW CMS site, `otw-cms` (also called `cms`):
+The command of an OTW CMS site:
 
 - `generate` writes the site module and the CMS's route files from `cms.config.json`.
 - `migrate` backs up the database, then runs pending migrations.
 - `update` updates the CMS and its plugins to the newest compatible versions.
 - `serve` runs the site from built releases, with updates from the admin.
 
-A site made with `npm create otw-cms` has it among its dependencies. In the site's folder, after
+A site made with `npm create otw-cms` has it among its dependencies, and starts it through a
+file of its own that `cms generate` keeps in the site's root. In the site's folder, after
 installing:
 
 ```sh
-npx otw-cms --help
+node cms.mjs --help
 ```
 
-A file that runs the command without anyone typing it (a script in `package.json`, a Dockerfile,
-a systemd unit) starts it through the site's own launcher, a file `cms generate` keeps in the
-site's root: `node cms.mjs …`. It finds the site's install (its own `node_modules`, or the
-workspace's the site is in) and looks nothing up by a name.
+A person types that, and so does every file that runs the command by itself (a script in
+`package.json`, a Dockerfile, a systemd unit). `cms.mjs` names one path, the command's place in
+the site's `node_modules`, and looks nowhere else. In a workspace that keeps its packages in its
+root (npm, Yarn, Bun), run the command once by its path from the site's folder,
+`node ../../node_modules/@otwdesign/cli/bin/cms.js generate`: it writes that path into
+`cms.mjs`, and the file works from then on, for everyone who has the repository.
 
 Never start it as `npx cms` or `bunx cms`: the package named `cms` on npm is someone else's, and
-both run that one wherever the site's own command isn't installed. `otw-cms` on npm is the
-project's own, and outside a site it only says that nothing is installed there.
+both run that one wherever the site's own command isn't installed.
 
 Part of [OTW CMS](https://github.com/OTWSRL/otw-cms), a WordPress-style CMS for Next.js and
 PostgreSQL. Licensed under the Apache License 2.0.

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { MARKER } from '../src/generate.ts'
+import { COMMAND_PATH, launcherLines } from '../src/launcher.ts'
 import { startRelease } from '../src/serve/processes.ts'
 import { buildRelease, migrateRelease, removeRelease, writeBack } from '../src/serve/releases.ts'
 import { backupDatabase, loadState, restoreDatabase, saveState } from '../src/serve/state.ts'
@@ -108,7 +109,7 @@ describe('buildRelease', () => {
       expect(lines).toContainEqual(expect.stringMatching(/^cms: rewrote the script typecheck/))
       expect(release.notes).toEqual([
         expect.stringMatching(/^It rewrote the script typecheck in package\.json/),
-        '1 line of the site’s files still starts the cms command by its name: on the server, `npx otw-cms update --check` lists them.',
+        'Other files of the site (a Dockerfile, a workflow, a unit file) may still start the command by the name cms: after `npm install` in the site’s folder on the server, `node cms.mjs update --check` shows the lines that hold it.',
       ])
       // A rebuild with nothing to update writes nothing into the site's files, and notes nothing.
       const plain = await buildRelease(builder, 'r2', [], () => {})
@@ -128,6 +129,79 @@ describe('buildRelease', () => {
       buildRelease({ site: dir, manager: 'npm', releasesDir }, 'r1', [], () => {}),
     ).rejects.toThrow('npm run exited with 3')
     expect(await exists(join(releasesDir, 'r1'))).toBe(false)
+  })
+})
+
+describe('a release’s launcher', () => {
+  const launcher = (command?: string) => [MARKER, ...launcherLines(command), ''].join('\n')
+  const ABOVE = `../../${COMMAND_PATH}`
+
+  it(
+    'names the release’s own install, whatever the site’s names, and leaves an owner’s file alone',
+    { timeout: 60_000 },
+    async () => {
+      // A path into the folders above a release would start the site's command, of the
+      // version before, to build the new one.
+      const dir = await site()
+      const builder = {
+        site: dir,
+        manager: 'npm' as const,
+        releasesDir: join(dir, '.cms', 'releases'),
+      }
+      await write(join(dir, 'cms.mjs'), launcher(ABOVE))
+      const named = await buildRelease(builder, 'r1', [], () => {})
+      expect(await readFile(join(named.dir, 'cms.mjs'), 'utf8')).toBe(launcher())
+      // The site's own is not this build's to change.
+      expect(await readFile(join(dir, 'cms.mjs'), 'utf8')).toBe(launcher(ABOVE))
+
+      await write(join(dir, 'cms.mjs'), '// mine\n')
+      const own = await buildRelease(builder, 'r2', [], () => {})
+      expect(await readFile(join(own.dir, 'cms.mjs'), 'utf8')).toBe('// mine\n')
+    },
+  )
+
+  it(
+    'is written for the release’s own install where an older site had none',
+    { timeout: 60_000 },
+    async () => {
+      // The command running now is the supervisor's, in the folders above the release: a
+      // launcher written there must not name it.
+      const dir = await site()
+      const manifest = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8'))
+      manifest.scripts.typecheck = 'cms generate && next typegen && tsc --noEmit'
+      await writeFile(join(dir, 'package.json'), json(manifest))
+      const release = await buildRelease(
+        { site: dir, manager: 'npm', releasesDir: join(dir, '.cms', 'releases') },
+        'r1',
+        [{ name: 'not-listed', from: '1.0.0', to: '1.0.1' }],
+        () => {},
+      )
+      expect(await readFile(join(release.dir, 'cms.mjs'), 'utf8')).toBe(launcher())
+    },
+  )
+
+  it('comes back to the site with the other files, unless the site’s names another install', async () => {
+    const dir = join(root, 'site')
+    const release = { id: 'r2', dir: join(root, 'release'), createdAt: '', versions: {} }
+    await write(join(dir, 'package.json'), json({ dependencies: {} }))
+    await write(join(release.dir, 'package.json'), json({ dependencies: {} }))
+    await write(join(release.dir, 'cms.mjs'), launcher())
+    // An older launcher, naming the site's own install: brought up to the release's.
+    await write(join(dir, 'cms.mjs'), `${MARKER}\n// older\nconst COMMAND = '${COMMAND_PATH}'\n`)
+    await writeBack({ site: dir, manager: 'npm', releasesDir: '' }, release, [])
+    expect(await readFile(join(dir, 'cms.mjs'), 'utf8')).toBe(launcher())
+    // One that names a folder above: the site's own, kept.
+    await write(join(dir, 'cms.mjs'), launcher(ABOVE))
+    await writeBack({ site: dir, manager: 'npm', releasesDir: '' }, release, [])
+    expect(await readFile(join(dir, 'cms.mjs'), 'utf8')).toBe(launcher(ABOVE))
+    // The owner's own file, as every file without the marker: kept.
+    await write(join(dir, 'cms.mjs'), '// mine\n')
+    await writeBack({ site: dir, manager: 'npm', releasesDir: '' }, release, [])
+    expect(await readFile(join(dir, 'cms.mjs'), 'utf8')).toBe('// mine\n')
+    // And a site with none gets the release's.
+    await rm(join(dir, 'cms.mjs'))
+    await writeBack({ site: dir, manager: 'npm', releasesDir: '' }, release, [])
+    expect(await readFile(join(dir, 'cms.mjs'), 'utf8')).toBe(launcher())
   })
 })
 
@@ -285,7 +359,7 @@ describe('migrateRelease', () => {
         releaseEnv: {},
         now,
       }),
-    ).rejects.toThrow('`npx otw-cms serve --no-backup`')
+    ).rejects.toThrow('`node cms.mjs serve --no-backup`')
     await expect(access(join(built.dir, 'migrate-args.json'))).rejects.toThrow()
   })
 })

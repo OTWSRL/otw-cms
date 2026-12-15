@@ -168,7 +168,7 @@ export function githubUpdates(
     } catch (error) {
       if (error instanceof ActionError && /\(422/.test(error.message)) {
         throw new ActionError(
-          `The site's ${workflow} is from before plugins could be added from the admin. Replace it with the one a new site has (it takes add_plugin and remove_plugin), or run \`npx otw-cms plugin add\` or \`npx otw-cms plugin remove\` yourself.`,
+          `The site's ${workflow} is from before plugins could be added from the admin. Replace it with the one a new site has (it takes add_plugin and remove_plugin), or run \`node cms.mjs plugin add\` or \`node cms.mjs plugin remove\` yourself.`,
         )
       }
       throw error

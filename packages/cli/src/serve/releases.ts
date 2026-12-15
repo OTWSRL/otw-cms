@@ -2,9 +2,10 @@ import { spawn } from 'node:child_process'
 import { copyFile, cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { Env, PackageChange } from '@otwdesign/core'
-import { MARKER, removeRoute } from '../generate.ts'
+import { MARKER, removeRoute, replaceFile } from '../generate.ts'
 import { backUp } from '../migrate.ts'
-import { checkSite, CMS_TYPED } from '../site-check.ts'
+import { CMS_WRITTEN, COMMAND_PATH, LAUNCHER_FILE, launcherLines } from '../launcher.ts'
+import { launcherNames, launcherState } from '../site-check.ts'
 import {
   CORE_PACKAGES,
   readSitePackages,
@@ -98,6 +99,17 @@ export function step(
   })
 }
 
+/**
+ * A release is a copy with an install of its own. Its launcher names that one, whatever the
+ * site's names: a path into the folders above would start the site's command, of the version
+ * before, to build the new one.
+ */
+async function nameOwnInstall(dir: string): Promise<void> {
+  const named = await launcherNames(dir)
+  if (named === null || named === COMMAND_PATH) return
+  await writeFile(join(dir, LAUNCHER_FILE), [MARKER, ...launcherLines(), ''].join('\n'))
+}
+
 function installArgs(manager: PackageManager): string[] {
   // The release is a standalone copy, even inside a workspace's tree; and package.json just changed.
   return manager === 'pnpm'
@@ -130,6 +142,7 @@ export async function buildRelease(
       await cp(join(site, entry), join(dir, entry), { recursive: true })
     }
     await anchorLocalSpecs(site, dir)
+    await nameOwnInstall(dir)
     if (changes.length > 0) {
       // In the update's log now, and in what the update says when it is done (`notes`): a
       // line this early is long gone from a screen that shows the log's end.
@@ -137,11 +150,10 @@ export async function buildRelease(
         log(`cms: ${line}`)
         notes.push(`It ${line}`)
       }
-      const { found } = await checkSite(dir)
-      const left = found.filter((start) => !start.repaired).length
-      if (left > 0) {
+      // Said once, by the update that rewrote the scripts: other files are the owner's to read.
+      if (notes.length > 0) {
         notes.push(
-          `${left} ${left === 1 ? 'line of the site’s files still starts' : 'lines of the site’s files still start'} the cms command by its name: on the server, \`${CMS_TYPED} update --check\` lists them.`,
+          `Other files of the site (a Dockerfile, a workflow, a unit file) may still start the command by the name cms: after \`${manager} install\` in the site’s folder on the server, \`${CMS_WRITTEN} update --check\` shows the lines that hold it.`,
         )
       }
     }
@@ -193,7 +205,7 @@ export async function migrateRelease(
       root: site,
       env: siteEnv,
       now,
-      withoutBackup: 'npx otw-cms serve --no-backup',
+      withoutBackup: 'node cms.mjs serve --no-backup',
     })
     if (file) log(`Backed up the database to ${relative(site, file)}`)
   }
@@ -262,7 +274,23 @@ export async function writeBack(
   for (const file of await managedFiles(site)) {
     if (!released.has(file)) await removeRoute(join(site, file))
   }
+  await launcherBack(site, release.dir)
   return skipped
+}
+
+/**
+ * The launcher comes back to the site like a route file, so that a change to it reaches a
+ * site that only ever updates from the admin. Not where the site's own file is the owner's
+ * (no marker, a link), and not where it names another install than its own `node_modules`:
+ * a release's launcher names the release's.
+ */
+async function launcherBack(site: string, dir: string): Promise<void> {
+  const released = await readFile(join(dir, LAUNCHER_FILE), 'utf8').catch(() => null)
+  if (!released?.startsWith(MARKER) || (await launcherState(site)) === 'theirs') return
+  const named = await launcherNames(site)
+  if (named !== null && named !== COMMAND_PATH) return
+  if ((await readFile(join(site, LAUNCHER_FILE), 'utf8').catch(() => null)) === released) return
+  await replaceFile(join(site, LAUNCHER_FILE), released)
 }
 
 export async function removeRelease(release: BuiltRelease): Promise<void> {

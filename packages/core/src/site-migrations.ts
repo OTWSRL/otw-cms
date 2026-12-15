@@ -15,7 +15,7 @@ export class DatabaseUpdateRequiredError extends Error {
 
   constructor(pending: readonly string[]) {
     super(
-      `The database needs updating before the site can start: run \`npx otw-cms migrate\`. Pending: ${pending.join(', ')}.`,
+      `The database needs updating before the site can start: run \`node cms.mjs migrate\`. Pending: ${pending.join(', ')}.`,
     )
     this.name = 'DatabaseUpdateRequiredError'
     this.pending = pending

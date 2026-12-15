@@ -9,10 +9,6 @@ name: Release
 #
 # Each package on npmjs.com names this repository and this workflow file (release.yml) as its
 # trusted publisher.
-#
-# packages/otw-cms is not among them (.changeset/config.json ignores it): it is the name
-# `npx otw-cms` ends at outside a site, published by hand, and the pack job checks it is on
-# npm and ours before anything else goes out (scripts/check-command-name.mjs).
 
 on:
   workflow_run:
@@ -66,12 +62,6 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # Nothing is packed, and so nothing published, until the name every message of the CMS
-      # tells people to type is the project's own on npm: the package in packages/otw-cms,
-      # published by hand first, held by the account that holds the CMS's packages, and
-      # holding this repository's file. The script says what is missing.
-      - run: node scripts/check-command-name.mjs
-        timeout-minutes: 5
       # pnpm packs each package, turning workspace:* into the released versions.
       - id: pack
         uses: changesets/action/pack@v2

@@ -1,4 +1,5 @@
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
+import { readFile } from 'node:fs/promises'
 import { join, relative, resolve } from 'node:path'
 import { parseArgs, promisify } from 'node:util'
 import { consoleLogger, DEFAULT_BRAND, type Brand } from '@otwdesign/core'
@@ -6,26 +7,29 @@ import { migrationModeFromEnv } from '@otwdesign/next/server'
 import { displayPath, generate, readConfig } from './generate.ts'
 import { migrate } from './migrate.ts'
 import { serve } from './serve/index.ts'
-import { CMS_TYPED, commandFile } from './site-check.ts'
-import { applyPlugin, applyUpdate, sayNamedStarts, type UpdateIo } from './update-command.ts'
+import { CMS_WRITTEN, LAUNCHER_FILE } from './launcher.ts'
+import { commandFile, ownLauncherReport, scriptsReport } from './site-check.ts'
+import { applyPlugin, applyUpdate, finishOwedInstall, type UpdateIo } from './update-command.ts'
 import { loadEnv, loadSite } from './site.ts'
 import {
   commitUpdate,
   detectPackageManager,
   install,
+  installOwed,
+  oweInstall,
   planInstall,
   planRemove,
   planSite,
-  rememberSiteFiles,
-  writeChanges,
+  settleInstall,
+  writeConfig,
+  writeManifest,
   type UpdatePlan,
 } from './update.ts'
 
-const USAGE = `Usage: npx otw-cms <command> [options]
-       node cms.mjs <command> [options]   (in a script, a Dockerfile or a unit file)
+const USAGE = `Usage: node cms.mjs <command> [options]   (in the site's folder)
 
-The same command is also called cms. Don't start it as "npx cms": the package of that name on
-npm is someone else's, and npx runs that one wherever this site's own isn't installed.
+Don't start it as "npx cms" or "bunx cms": the package of that name on npm is someone else's,
+and they run that one wherever this site's own isn't installed.
 
 Commands:
   generate   Write the site module and the CMS's route files from cms.config.json
@@ -78,7 +82,9 @@ async function runGenerate(root: string): Promise<void> {
   for (const { path, status } of files) {
     if (status === 'written') console.log(`cms: wrote ${displayPath(root, path)}`)
     if (status === 'removed') console.log(`cms: removed ${displayPath(root, path)}`)
-    if (status === 'kept') {
+    if (status === 'kept' && path === LAUNCHER_FILE) {
+      for (const line of ownLauncherReport('theirs')) console.warn(line)
+    } else if (status === 'kept') {
       console.warn(
         `cms: kept ${displayPath(root, path)}: it has no "@generated" line, so it is yours. Compare it with a new site from create-otw-cms after updating.`,
       )
@@ -89,8 +95,10 @@ async function runGenerate(root: string): Promise<void> {
   }
   // Here, in `generate`, because every update, `dev` and `build` runs it: it is the first
   // moment the fixed program runs in a site made before it, and a note in a changelog reaches
-  // nobody who only updated. On standard output: the update that runs this passes that on.
-  await sayNamedStarts(root, (line) => console.log(line))
+  // nobody who only updated. One file, read by the letter: nothing else is looked at here.
+  const manifest = await readFile(join(root, 'package.json'), 'utf8').catch(() => '')
+  const ours = !files.some(({ path, status }) => path === LAUNCHER_FILE && status === 'kept')
+  for (const line of scriptsReport(manifest, ours)) console.log(line)
 }
 
 async function runMigrate(root: string): Promise<void> {
@@ -151,12 +159,21 @@ function report(plan: UpdatePlan, brand: Brand): void {
   for (const blocker of plan.blockers) console.warn(`cms: ${blocker}`)
 }
 
-/** Runs the newly installed CLI, so its route files and migrations are the new version's. */
+/**
+ * Runs the newly installed CLI, so its route files and migrations are the new version's.
+ * What it says goes straight to the terminal: nothing is collected that could be too much.
+ */
 async function runInstalledCli(root: string, args: string[]): Promise<void> {
-  const { stdout } = await run(process.execPath, [commandFile(root), ...args, '--root', root], {
-    cwd: root,
+  const command = await commandFile(root)
+  await new Promise<void>((done, failed) => {
+    spawn(process.execPath, [command, ...args, '--root', root], { cwd: root, stdio: 'inherit' })
+      .on('error', failed)
+      .on('close', (code, signal) =>
+        code === 0
+          ? done()
+          : failed(new Error(`cms ${args.join(' ')} ended with ${signal ?? `exit code ${code}`}`)),
+      )
   })
-  process.stdout.write(stdout)
 }
 
 async function cleanTree(root: string): Promise<boolean> {
@@ -164,28 +181,16 @@ async function cleanTree(root: string): Promise<boolean> {
   return stdout.trim() === ''
 }
 
-/**
- * What the update and plugin commands touch: the real files, package manager and git. While
- * an install runs, being told to end (Ctrl-C, a process manager, a CI time limit) puts the
- * site's files back before the command goes.
- */
+/** What the update and plugin commands touch: the real files, package manager and git. */
 const io: UpdateIo = {
   log: (line) => console.log(line),
-  writeChanges,
-  remember: rememberSiteFiles,
+  writeManifest,
+  writeConfig,
+  owe: oweInstall,
+  owed: installOwed,
+  settle: settleInstall,
   packageManager: detectPackageManager,
   install,
-  onInterrupt(stopped) {
-    const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const
-    const end = () => {
-      stopped()
-      process.exit(130)
-    }
-    for (const signal of signals) process.once(signal, end)
-    return () => {
-      for (const signal of signals) process.removeListener(signal, end)
-    }
-  },
   generateInstalled: (site) => runInstalledCli(site, ['generate']),
   cleanTree,
   commit: commitUpdate,
@@ -194,6 +199,8 @@ const io: UpdateIo = {
 }
 
 async function runUpdate(root: string, names: readonly string[]): Promise<void> {
+  // First: a plan is made from what is installed.
+  await finishOwedInstall(root, io, values.check)
   const plan = await planSite(root, {
     major: values.major,
     pluginsOnly: values['plugins-only'],
@@ -209,10 +216,18 @@ async function runUpdate(root: string, names: readonly string[]): Promise<void> 
 async function runPlugin(root: string, action: string | undefined, name: string | undefined) {
   if ((action !== 'add' && action !== 'remove') || !name) {
     throw new Error(
-      `Use \`${CMS_TYPED} plugin add <package>\` or \`${CMS_TYPED} plugin remove <package>\`.`,
+      `Use \`${CMS_WRITTEN} plugin add <package>\` or \`${CMS_WRITTEN} plugin remove <package>\`.`,
     )
   }
+  const finished = await finishOwedInstall(root, io)
   const plan = action === 'add' ? await planInstall(root, name) : await planRemove(root, name)
+  // The run that was stopped had taken it off the list already; its install is now done.
+  if (finished && action === 'remove' && plan.changes.length === 0) {
+    console.log(
+      `cms: the unfinished install is done, and ${name} is not among this site’s plugins.`,
+    )
+    return
+  }
   await applyPlugin(root, action, plan, { commit: values.commit }, io)
 }
 

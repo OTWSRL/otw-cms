@@ -21,7 +21,7 @@
     "check": "pnpm lint && pnpm format:check && pnpm typecheck && pnpm test",
     "changeset": "changeset",
     "version-packages": "changeset version && node scripts/sync-core-version.mjs",
-    "release": "node scripts/check-command-name.mjs && changeset publish"
+    "release": "changeset publish"
   },
   "devDependencies": {
     "@changesets/cli": "^3.0.3",

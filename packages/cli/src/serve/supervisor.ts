@@ -63,6 +63,8 @@ export interface SupervisorDeps {
   writeBack(release: BuiltRelease, changes: readonly PackageChange[]): Promise<void>
   remove(release: BuiltRelease): Promise<void>
   save(state: ServeState): Promise<void>
+  /** A line in `cms serve`'s own log, which outlives a job and the screen that shows it. */
+  output(line: string): void
   now(): Date
 }
 
@@ -400,7 +402,7 @@ export class Supervisor {
       await this.#deps.save(this.#state)
       return run.finish(
         'failed',
-        `${message(error)} ${restored ? 'The site is back on the release it was running.' : 'The previous release did not start again: see the log, and start `npx otw-cms serve` again.'}`,
+        `${message(error)} ${restored ? 'The site is back on the release it was running.' : 'The previous release did not start again: see the log, and start `node cms.mjs serve` again.'}`,
         now(),
       )
     }
@@ -419,7 +421,11 @@ export class Supervisor {
     // Said last, and in what the Updates screen keeps: the log's early lines scroll away.
     const notes = [...built, ...(stale ? [stale] : [])]
     for (const note of notes) run.log(`cms: ${note}`)
-    run.finish('succeeded', [wording.done(plan.changes), ...notes].join(' '), now())
+    const summary = [wording.done(plan.changes), ...notes].join(' ')
+    run.finish('succeeded', summary, now())
+    // The Updates screen keeps a job's last word only until the next job, a scheduled check
+    // included, and an automatic update has nobody watching: what it put right is said here too.
+    if (notes.length > 0) this.#deps.output(`cms: ${summary}`)
   }
 
   /** After a failed update: the old release serves again, on its own database. */
@@ -485,7 +491,7 @@ export class Supervisor {
       const restored = await this.#recover(embedded, null, current, run)
       return run.finish(
         'failed',
-        `${message(error)} ${restored ? 'The site stayed on its current release.' : 'Start `npx otw-cms serve` again.'}`,
+        `${message(error)} ${restored ? 'The site stayed on its current release.' : 'Start `node cms.mjs serve` again.'}`,
         now(),
       )
     }

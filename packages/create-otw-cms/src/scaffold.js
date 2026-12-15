@@ -111,20 +111,13 @@ export function detectPackageManagerVersion(userAgent = process.env.npm_config_u
 }
 
 /**
- * The command, as every file the scaffolder writes starts it: through the site's own launcher,
- * `cms.mjs`, which finds the site's install wherever its package manager put it (in the site,
- * or in the workspace the site is a member of). Never by a name. The name `cms` on npm is
- * someone else's package, and whatever looks a command up by name finds that one where the
- * site's own isn't: npx and bunx download it or run it from their cache, and a script runs
- * whichever package last put the name into `node_modules/.bin`.
+ * The command, as the site's files start it and as a person types it: through the site's own
+ * launcher, `cms.mjs`, which names the command's place in the site's `node_modules` and looks
+ * nowhere else. Never by a name. The name `cms` on npm is someone else's package, and whatever
+ * looks a command up by name finds that one where the site's own isn't: npx and bunx download
+ * it or run it from their cache, and npx goes up the folders above a site to find one.
  */
 export const CMS = 'node cms.mjs'
-
-/**
- * How a person types the command: by the name whose package on npm is the project's own, so a
- * folder without the site's install ends at that package, which only says so.
- */
-export const TYPED = 'npx otw-cms'
 
 /** Each package manager's commands. */
 const COMMANDS = {
@@ -136,9 +129,11 @@ const COMMANDS = {
     run: 'npm run',
     ciInstall: 'npm ci',
   },
+  // Yarn 1, which a Node image has and which most sites made with `yarn create` use. Its
+  // flag for "the lockfile as it is, or fail"; `--immutable` it ignores, and installs anyway.
   yarn: {
     run: 'yarn',
-    ciInstall: 'corepack enable && yarn install --immutable',
+    ciInstall: 'yarn install --frozen-lockfile',
   },
   bun: {
     run: 'bun run',
@@ -291,7 +286,18 @@ export async function scaffold({
   // npm drops .gitignore from published packages, so the template ships it under another name.
   await rename(join(target, 'gitignore'), join(target, '.gitignore'))
 
-  const commands = COMMANDS[packageManager]
+  // The version that made the site, where it said one that is only a version.
+  const madeWith =
+    packageManagerVersion && /^\d+\.\d+\.\d+$/.test(packageManagerVersion)
+      ? packageManagerVersion
+      : undefined
+  // Yarn from 2 on is another program: it comes through corepack, by the version package.json
+  // names, and its flag for "the lockfile as it is, or fail" is its own.
+  const modernYarn =
+    packageManager === 'yarn' && madeWith !== undefined && !madeWith.startsWith('1.')
+  const commands = modernYarn
+    ? { run: 'yarn', ciInstall: 'corepack enable && yarn install --immutable' }
+    : COMMANDS[packageManager]
   for (const file of PLACEHOLDER_FILES) {
     const path = join(target, file)
     await writeFile(
@@ -300,7 +306,6 @@ export async function scaffold({
         .replaceAll('{{name}}', name)
         .replaceAll('{{run}}', commands.run)
         .replaceAll('{{cms}}', CMS)
-        .replaceAll('{{typed}}', packageManager === 'bun' ? 'bunx otw-cms' : TYPED)
         .replaceAll('{{ci_install}}', commands.ciInstall)
         .replaceAll('{{docker_migrate}}', execForm([...CMS.split(' '), 'migrate'])),
     )
@@ -314,11 +319,10 @@ export async function scaffold({
     pluginVersions,
     link: linked,
     target: resolve(target),
+    // For the managers an image gets through corepack, which reads this to pick the version.
     pinned:
-      packageManager === 'pnpm' &&
-      packageManagerVersion &&
-      /^\d+\.\d+\.\d+$/.test(packageManagerVersion)
-        ? `pnpm@${packageManagerVersion}`
+      madeWith && (packageManager === 'pnpm' || modernYarn)
+        ? `${packageManager}@${madeWith}`
         : undefined,
   })
   await writeFile(join(target, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`)

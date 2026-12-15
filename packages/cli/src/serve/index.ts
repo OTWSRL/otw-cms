@@ -183,6 +183,7 @@ export async function serve(options: ServeOptions): Promise<void> {
       },
       remove: removeRelease,
       save: (state) => saveState(stateFile, state),
+      output,
       now: () => new Date(),
     },
     supervisorOptions(database),

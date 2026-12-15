@@ -73,18 +73,18 @@ export function ManualUpdates({ kernel }: { kernel: Kernel }) {
     <>
       <p>
         You have {kernel.brand.name} {kernel.coreVersion}. This site can’t update itself from the
-        admin. To update from here, either start it with <code>npx otw-cms serve</code> on your own
+        admin. To update from here, either start it with <code>node cms.mjs serve</code> on your own
         server, or, if it builds from git, set <code>CMS_GITHUB_REPO</code> and{' '}
         <code>CMS_GITHUB_TOKEN</code>.
       </p>
       <p>Until then, on the server, in the site’s folder:</p>
       <pre className="code-block">
-        npx otw-cms update --check{'\n'}npx otw-cms update{'\n'}npx otw-cms migrate{'\n'}npm run
+        node cms.mjs update --check{'\n'}node cms.mjs update{'\n'}node cms.mjs migrate{'\n'}npm run
         build
       </pre>
       <p>
-        The command is <code>otw-cms</code>, never <code>npx cms</code>: the package named{' '}
-        <code>cms</code> on npm is someone else’s.
+        Start the command through the site’s own file, <code>node cms.mjs</code>, never as{' '}
+        <code>npx cms</code>: the package named <code>cms</code> on npm is someone else’s.
       </p>
     </>
   )

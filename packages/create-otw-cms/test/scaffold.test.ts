@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -13,7 +13,6 @@ import {
   scaffold,
   siteName,
   TEMPLATE,
-  TYPED,
 } from '../src/scaffold.js'
 
 /** Plugins' newest versions on the registry, as `npm view` would give them, for the tests. */
@@ -72,9 +71,28 @@ describe('scaffold', () => {
       ['odd', { packageManager: 'pnpm', packageManagerVersion: '10.5.2 && curl example.com' }],
       ['npm', { packageManager: 'npm', packageManagerVersion: '11.20.0' }],
       ['bun', { packageManager: 'bun', packageManagerVersion: '1.4.5' }],
+      ['yarn1', { packageManager: 'yarn', packageManagerVersion: '1.22.22' }],
+      ['yarn-unknown', { packageManager: 'yarn' }],
+      ['yarn-odd', { packageManager: 'yarn', packageManagerVersion: '4.9.1; curl example.com' }],
     ] as const) {
       expect((await manifestOf(name, options)).packageManager, name).toBeUndefined()
     }
+    // Yarn 1 is asked for the lockfile as it is by its own flag: `--immutable` it ignores,
+    // and then writes a new lockfile in the image.
+    for (const name of ['yarn1', 'yarn-unknown', 'yarn-odd']) {
+      const dockerfile = await read(join(parent, name), 'Dockerfile')
+      expect(dockerfile, name).toContain('RUN yarn install --frozen-lockfile && yarn build')
+      expect(dockerfile, name).not.toContain('--immutable')
+    }
+    // Yarn from 2 on comes through corepack, by the version the site was made with.
+    const modern = await manifestOf('yarn4', {
+      packageManager: 'yarn',
+      packageManagerVersion: '4.9.1',
+    })
+    expect(modern.packageManager).toBe('yarn@4.9.1')
+    expect(await read(join(parent, 'yarn4'), 'Dockerfile')).toContain(
+      'RUN corepack enable && yarn install --immutable && yarn build',
+    )
   })
 
   it('writes a site that depends on this release of the CMS, and plugins on their own', async () => {
@@ -129,7 +147,7 @@ describe('scaffold', () => {
 
     const readme = await read(target, 'README.md')
     expect(readme).toMatch(/^# my-shop$/m)
-    expect(readme).toContain(`${TYPED} update --check`)
+    expect(readme).toContain(`${CMS} update --check`)
     expect(readme).not.toContain('{{')
 
     // The update workflow for git-based hosts, with this package manager's commands.
@@ -147,7 +165,7 @@ describe('scaffold', () => {
     const target = join(parent, 'site')
     await scaffold({ target, version: '0.1.0', packageManager: 'npm' })
     const readme = await read(target, 'README.md')
-    expect(readme).toContain(`${TYPED} update --check`)
+    expect(readme).toContain(`${CMS} update --check`)
     expect(readme).toContain('npm run build')
     const workflow = await read(target, '.github/workflows/cms-update.yml')
     expect(workflow).toContain("run: 'npm ci'")
@@ -228,44 +246,45 @@ describe('scaffold', () => {
       // Nothing else of that name, and no runner that fetches by name, was started.
       expect(existsSync(strangerLog)).toBe(false)
 
-      // No file that runs by itself looks a command up by a name: not `cms`, and not the
-      // project's own either, since whatever is in node_modules/.bin under a name belongs to
-      // the last package that put it there.
+      // No file that runs by itself looks a command up by a name: whatever is in
+      // node_modules/.bin under a name belongs to the last package that put it there.
       const runsByItself = [dockerfile, workflow, JSON.stringify(scripts)].join('\n')
       expect(runsByItself).not.toMatch(/\b(npx|bunx|pnpx|dlx|npm exec|pnpm exec|yarn exec)\b/)
       expect(runsByItself).not.toMatch(
         /(^|[\s"'&|;(])(cms|otw-cms)\s+(generate|migrate|update|serve|plugin)\b/m,
       )
 
-      // What a person types is the name the project owns on npm, and never the bare `cms`:
-      // every command line of the README's code blocks.
+      // What a person types is the same file, and never a name: every command line of the
+      // README's code blocks that starts the command at all.
       const readme = await read(target, 'README.md')
-      const typed = packageManager === 'bun' ? 'bunx otw-cms' : TYPED
       const commandLines = [...readme.matchAll(/```sh\n([\s\S]*?)```/g)]
         .flatMap((block) => block[1]!.split('\n'))
         .map((line) => line.trim())
-        .filter((line) => / (cms|otw-cms)\b|^(cms|otw-cms)\b/.test(line.replace(/\s+#.*$/, '')))
+        .filter((line) => /\bcms\b/.test(line.replace(/\s+#.*$/, '')))
       expect(commandLines.length).toBeGreaterThanOrEqual(4)
-      for (const line of commandLines) expect(line.startsWith(`${typed} `), line).toBe(true)
-      // The warning itself, whole: what the other name is, whose it is, and what it would run with.
+      for (const line of commandLines) expect(line.startsWith(`${CMS} `), line).toBe(true)
+      // The warning itself, whole: whose the name is, and what it would run with.
       const flowed = readme.replace(/\s+/g, ' ')
       expect(flowed).toContain(
-        "**Never start it as `npx cms` or `bunx cms`.** The same command is also called `cms`, and the package of that name on npm is someone else's: where this site's own isn't installed, both run that package, with the site's database address and secret.",
+        "**Never start it as `npx cms` or `bunx cms`.** The package named `cms` on npm is someone else's: where this site's own command isn't installed, both run that package, with the site's database address and secret.",
       )
-      // Outside the sentence that warns of them, the README names no `npx cms` or `bunx cms`.
+      // Outside the sentence that warns of them, the README names no runner with a name
+      // after it, and no name of the project's to type.
       const unwarned = readme.replace(/\*\*Never start it as `npx cms` or `bunx cms`\.\*\*/, '')
-      expect(unwarned).not.toMatch(/\b(npx|bunx|pnpm|yarn)\s+(--?[\w-]+\s+)*cms\b(?!-)/)
-      // And it says how a file that runs by itself starts the command.
-      expect(readme).toContain(`\`${CMS} …\``)
+      expect(unwarned).not.toMatch(/\b(npx|bunx|pnpm|yarn)\s+(--?[\w-]+\s+)*(otw-)?cms\b(?!-)/)
+      expect(unwarned).not.toMatch(/(?<!create[- ])otw-cms\b/)
+      // And it says where that file looks: one place.
+      expect(flowed).toContain('`cms.mjs` names one path')
       // The file those lines start comes with the site: a script can run before any generate.
       expect(await read(target, 'cms.mjs')).toContain('@generated by `cms generate`')
     },
   )
 
-  it('writes the same lines for a site inside a workspace: its launcher finds the install', async () => {
+  it('writes the same lines for a site inside a workspace, whose launcher takes nothing from above', async () => {
     // Where the package lands depends on the package manager and on its neighbours' versions,
-    // which nobody knows when the site is made. So the lines never name a path into
-    // node_modules: the launcher that comes with the site looks when it runs.
+    // which nobody knows when the site is made. The site's file names its own node_modules,
+    // and a workspace that installs in its root is named by one run of the command by its
+    // path (the README says how): the file never looks up the folders for itself.
     const root = join(parent, 'mono')
     await mkdir(join(root, 'apps'), { recursive: true })
     await writeFile(join(root, 'package.json'), JSON.stringify({ workspaces: ['apps/*'] }))
@@ -284,21 +303,34 @@ describe('scaffold', () => {
       `import { appendFileSync } from 'node:fs'\nappendFileSync(${JSON.stringify(log)}, process.argv.slice(2).join(' ') + '\\n')\n`,
     )
     await writeFile(join(root, 'node_modules/@otwdesign/cli/package.json'), '{"type":"module"}')
-    execFileSync('/bin/sh', ['-c', 'node cms.mjs migrate --no-backup'], {
+    const env = { PATH: [dirname(process.execPath), '/usr/bin', '/bin'].join(':') }
+    const ran = spawnSync('/bin/sh', ['-c', 'node cms.mjs migrate --no-backup'], {
       cwd: target,
-      env: { PATH: [dirname(process.execPath), '/usr/bin', '/bin'].join(':') },
-      stdio: 'pipe',
+      env,
+      encoding: 'utf8',
     })
-    // The folder as the system names it: a temporary folder is often reached through a link.
-    expect((await readFile(log, 'utf8')).trim()).toBe(
-      `--root ${await realpath(target)} migrate --no-backup`,
+    // It says where it looked, the one place, and started nothing.
+    expect(ran.status).toBe(1)
+    expect(ran.stderr).toContain(
+      `there is no ${join(await realpath(target), 'node_modules/@otwdesign/cli/bin/cms.js')}`,
+    )
+    expect(existsSync(log)).toBe(false)
+    // By its path, as the README says, the root's command runs.
+    execFileSync(
+      '/bin/sh',
+      ['-c', 'node ../../node_modules/@otwdesign/cli/bin/cms.js migrate --no-backup'],
+      { cwd: target, env, stdio: 'pipe' },
+    )
+    expect((await readFile(log, 'utf8')).trim()).toBe('migrate --no-backup')
+    expect(await read(target, 'README.md')).toContain(
+      'node ../../node_modules/@otwdesign/cli/bin/cms.js generate',
     )
   })
 
   it.each([
     ['pnpm', 'RUN corepack enable && pnpm install --frozen-lockfile && pnpm build'],
     ['npm', 'RUN npm ci && npm run build'],
-    ['yarn', 'RUN corepack enable && yarn install --immutable && yarn build'],
+    ['yarn', 'RUN yarn install --frozen-lockfile && yarn build'],
     ['bun', 'RUN npm install --global bun && bun install --frozen-lockfile && bun run build'],
   ] as const)(
     'writes a Dockerfile that builds with %s, into an image of the standalone server',

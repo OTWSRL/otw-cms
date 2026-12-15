@@ -34,6 +34,8 @@ function harness(
 ) {
   const events: string[] = []
   const saved: ServeState[] = []
+  /** What went to `cms serve`'s own log. */
+  const said: string[] = []
   const plans = [...(options.plans ?? [UPDATE])]
   let clock = Date.parse('2026-11-01T10:00:00Z')
   let nextPort = 4000
@@ -101,9 +103,10 @@ function harness(
     async save(state) {
       saved.push(structuredClone(state))
     },
+    output: (line) => void said.push(line),
     now: () => new Date((clock += 60_000)),
   }
-  return { deps, events, saved }
+  return { deps, events, saved, said }
 }
 
 const live = (id: string, version = '1.0.0'): ServeState['releases'][number] => ({
@@ -184,7 +187,7 @@ describe('Supervisor', () => {
       ...(await build(...args)),
       notes: [
         'It moved @otwdesign/cli from devDependencies to dependencies in package.json.',
-        '7 lines of the site’s files still start the cms command by its name: on the server, `npx otw-cms update --check` lists them.',
+        'Other files of the site may still start the command by the name cms: `node cms.mjs update --check` shows the lines that hold it.',
       ],
     })
     const supervisor = new Supervisor(state(), h.deps, { database: 'postgres' })
@@ -193,10 +196,15 @@ describe('Supervisor', () => {
     await supervisor.idle()
     const { job, releases } = supervisor.overview()
     expect(job!.summary).toBe(
-      `Updated: ${FORUM} 1.0.0 → 1.1.0. It moved @otwdesign/cli from devDependencies to dependencies in package.json. 7 lines of the site’s files still start the cms command by its name: on the server, \`npx otw-cms update --check\` lists them.`,
+      `Updated: ${FORUM} 1.0.0 → 1.1.0. It moved @otwdesign/cli from devDependencies to dependencies in package.json. Other files of the site may still start the command by the name cms: \`node cms.mjs update --check\` shows the lines that hold it.`,
     )
     // In the log too, as its last lines.
-    expect(job!.log.slice(-2).join('\n')).toContain('still start the cms command by its name')
+    expect(job!.log.slice(-2).join('\n')).toContain('may still start the command by the name cms')
+    // And in cms serve's own log, which a later check does not replace as it does the screen's.
+    expect(h.said).toEqual([`cms: ${job!.summary}`])
+    await supervisor.check()
+    expect(supervisor.overview().job!.summary).not.toContain('moved @otwdesign/cli')
+    expect(h.said).toHaveLength(1)
     // The notes are the update's to say, not the release's to keep.
     expect(releases.some((release) => 'notes' in release)).toBe(false)
     expect(h.saved.at(-1)!.releases.some((release) => 'notes' in release)).toBe(false)

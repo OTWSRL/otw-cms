@@ -25,10 +25,10 @@ describe('the Updates screen of a site that can’t update itself', () => {
 
   it('names every command by the name that is the project’s on npm', () => {
     for (const typed of [
-      'npx otw-cms serve',
-      'npx otw-cms update --check',
-      'npx otw-cms update',
-      'npx otw-cms migrate',
+      'node cms.mjs serve',
+      'node cms.mjs update --check',
+      'node cms.mjs update',
+      'node cms.mjs migrate',
     ]) {
       expect(said, typed).toContain(typed)
     }
@@ -36,10 +36,10 @@ describe('the Updates screen of a site that can’t update itself', () => {
 
   it('says never to type the other name, and whose it is', () => {
     expect(said).toContain(
-      'The command is otw-cms , never npx cms : the package named cms on npm is someone else’s.',
+      'Start the command through the site’s own file, node cms.mjs , never as npx cms : the package named cms on npm is someone else’s.',
     )
     // Outside that sentence, no line names the bare `cms` after a runner.
-    const rest = said.replace('never npx cms', '')
+    const rest = said.replace('never as npx cms', '')
     expect(rest).not.toMatch(/\b(npx|bunx|pnpm|yarn)\s+cms\b(?!-)/)
     expect(rest).not.toMatch(/(^|\s)cms (update|migrate|generate|plugin)\b/)
   })
@@ -89,7 +89,7 @@ describe('every admin screen of a site under cms serve', () => {
 describe('the Add Plugins screen of a site that can’t add one from the admin', () => {
   it('names the command by the name that is the project’s on npm', () => {
     const said = text(renderToStaticMarkup(<CannotInstall />))
-    expect(said).toContain('runs npx otw-cms plugin add with the plugin’s package name')
+    expect(said).toContain('runs node cms.mjs plugin add with the plugin’s package name')
     expect(said).not.toMatch(/\b(npx|bunx)\s+cms\b(?!-)/)
   })
 })

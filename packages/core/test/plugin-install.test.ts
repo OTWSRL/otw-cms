@@ -83,7 +83,7 @@ describe('installing a plugin from the admin', () => {
       expect(redirectOf(kernel, response).flash).toMatchObject({
         kind: 'error',
         message: expect.stringContaining(
-          'Run `npx otw-cms plugin add` or `npx otw-cms plugin remove`',
+          'Run `node cms.mjs plugin add` or `node cms.mjs plugin remove`',
         ),
       })
     }

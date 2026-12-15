@@ -24,6 +24,6 @@ export async function loadSite(root: string): Promise<Site> {
   )
   const file = join(root, ...siteModulePath({ srcDir }).split('/'))
   const module = (await import(pathToFileURL(file).href)) as { site?: Site }
-  if (!module.site) throw new Error(`${file} does not export a site; run \`npx otw-cms generate\``)
+  if (!module.site) throw new Error(`${file} does not export a site; run \`node cms.mjs generate\``)
   return module.site
 }

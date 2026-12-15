@@ -679,7 +679,7 @@ export function coreActions(deps: CoreActionDependencies): InternalAction[] {
 }
 
 const NO_INSTALL =
-  'Adding and removing plugins from the admin needs the site to run under `cms serve`, or a GitHub repository. Run `npx otw-cms plugin add` or `npx otw-cms plugin remove` where the site is built instead.'
+  'Adding and removing plugins from the admin needs the site to run under `cms serve`, or a GitHub repository. Run `node cms.mjs plugin add` or `node cms.mjs plugin remove` where the site is built instead.'
 
 /** The package a form names: an npm package's name and nothing else. */
 function packageField(form: FormData): string {
@@ -693,7 +693,7 @@ function packageField(form: FormData): string {
 }
 
 const NO_UPDATES =
-  'Updates from the admin need the site to run under `cms serve`, or a GitHub repository. Run `npx otw-cms update` on the server instead.'
+  'Updates from the admin need the site to run under `cms serve`, or a GitHub repository. Run `node cms.mjs update` on the server instead.'
 
 /** Dashboard › Updates: each hands the request to the site's update service. */
 function updateActions(updates: UpdateService | null): InternalAction[] {

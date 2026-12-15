@@ -1,7 +1,17 @@
-import { access, lstat, mkdir, readFile, rmdir, unlink, writeFile } from 'node:fs/promises'
+import {
+  access,
+  lstat,
+  mkdir,
+  readFile,
+  rename,
+  rm,
+  rmdir,
+  unlink,
+  writeFile,
+} from 'node:fs/promises'
 import { dirname, join, posix, relative, resolve, sep } from 'node:path'
 import type { Brand } from '@otwdesign/core'
-import { LAUNCHER_FILE, LAUNCHER_LINES } from './launcher.ts'
+import { COMMAND_PATH, LAUNCHER_FILE, launcherLines, namedBy, pathToRunning } from './launcher.ts'
 
 export interface CmsConfig {
   /** npm package names of installed plugins. Installing a plugin adds it here and rebuilds. */
@@ -200,6 +210,8 @@ export function managedFiles(
   templates = false,
   /** The plugins whose packages have a proxy entry (`./proxy`). */
   proxy: readonly string[] = [],
+  /** The command's path the launcher names, from the site's folder (`launcherPath()`). */
+  command: string = COMMAND_PATH,
 ): ManagedFile[] {
   const at = (path: string) => (srcDir ? `${srcDir}/${path}` : path)
   const site = siteModulePath({ srcDir })
@@ -296,8 +308,8 @@ export function managedFiles(
     // catch-all would claim / as well, and Next.js allows only one.
     route('app/(site)/page.tsx', storefront, true),
     route('app/(site)/[...slug]/page.tsx', storefront),
-    // In the site's root whatever its layout: what its scripts start the command through.
-    file(LAUNCHER_FILE, LAUNCHER_LINES),
+    // In the site's root whatever its layout: what starts the command, for scripts and people.
+    file(LAUNCHER_FILE, launcherLines(command)),
     // Only for a site with a plugin that has one: without, the site has no proxy, and no request
     // pays for one. A site with a proxy of its own keeps it, and calls createProxy() from there.
     ...(proxy.length > 0
@@ -351,11 +363,37 @@ async function exists(path: string): Promise<boolean> {
   )
 }
 
-async function isLink(path: string): Promise<boolean> {
+/** Whether something other than a file of its own stands there: a link, a folder, a pipe. */
+async function notAFile(path: string): Promise<boolean> {
   return lstat(path).then(
-    (entry) => entry.isSymbolicLink(),
+    (entry) => !entry.isFile(),
     () => false,
   )
+}
+
+/**
+ * Puts `content` at `target` as a new file moved into its place, never written into the one
+ * that is there: a second name that file has elsewhere (a hard link) keeps what it held.
+ */
+export async function replaceFile(target: string, content: string): Promise<void> {
+  const fresh = `${target}.${process.pid}.new`
+  await rm(fresh, { force: true })
+  await writeFile(fresh, content, { flag: 'wx' })
+  await rename(fresh, target)
+}
+
+/**
+ * The command's path the site's launcher names: that of the command running now, where it is
+ * installed for this site. Started from anywhere else (a checkout, a test), the line the
+ * site's launcher has stays, and a new launcher names the site's own install.
+ */
+async function launcherPath(root: string): Promise<string> {
+  const running = pathToRunning(root)
+  if (running) return running
+  const target = join(root, LAUNCHER_FILE)
+  if (await notAFile(target)) return COMMAND_PATH
+  const lines = ((await readIfExists(target)) ?? '').split('\n')
+  return (lines[0] === MARKER ? namedBy(lines.slice(1, -1)) : null) ?? COMMAND_PATH
 }
 
 async function anyExists(root: string, paths: readonly string[]): Promise<boolean> {
@@ -411,12 +449,13 @@ export async function generate({
       files.push({ path, status: 'removed' })
     }
   }
-  for (const managed of managedFiles(config, layout, admin, templates, proxy)) {
+  const command = await launcherPath(root)
+  for (const managed of managedFiles(config, layout, admin, templates, proxy, command)) {
     if (clashing.has(managed.path)) continue
     const target = join(root, ...managed.path.split('/'))
     // A link in a managed file's place is the site's own, wherever it leads: written
-    // through, the file would land outside the site.
-    if (await isLink(target)) {
+    // through, the file would land outside the site. So is a folder, or anything but a file.
+    if (await notAFile(target)) {
       files.push({ path: managed.path, status: managed.replaceable ? 'own' : 'kept' })
       continue
     }
@@ -437,7 +476,7 @@ export async function generate({
       files.push({ path: managed.path, status: 'unchanged' })
     } else {
       await mkdir(dirname(target), { recursive: true })
-      await writeFile(target, managed.content)
+      await replaceFile(target, managed.content)
       files.push({ path: managed.path, status: 'written' })
     }
   }

@@ -1,0 +1,138 @@
+import { execFileSync, spawnSync } from 'node:child_process'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { describe, expect, it } from 'vitest'
+
+// The command has one way to be started, `node cms.mjs`, and no name to be typed. These hold
+// that nothing the project ships says otherwise, and run the real program for what it says
+// to whoever starts it.
+
+const here = (path: string) => new URL(path, import.meta.url)
+// The checkout's own path may hold a space: a URL's pathname would spell it `%20`.
+const BIN = fileURLToPath(here('../bin/cms.js'))
+const REPOSITORY = fileURLToPath(here('../../..'))
+
+describe('the command’s package', () => {
+  it('puts one name into a site’s node_modules/.bin, the one it always had', async () => {
+    const manifest = JSON.parse(await readFile(here('../package.json'), 'utf8'))
+    expect(manifest.bin).toEqual({ cms: './bin/cms.js' })
+    // The launcher's source goes out with the package: `cms generate` reads it there.
+    expect(manifest.files).toContain('launcher')
+  })
+
+  it('releases with the others and waits for nothing published by hand', async () => {
+    const changesets = JSON.parse(await readFile(here('../../../.changeset/config.json'), 'utf8'))
+    expect(changesets.ignore).toEqual([])
+    const root = JSON.parse(await readFile(here('../../../package.json'), 'utf8'))
+    expect(root.scripts.release).toBe('changeset publish')
+  })
+})
+
+describe('what the project ships', () => {
+  const tracked = execFileSync(
+    'git',
+    ['ls-files', '--cached', '--others', '--exclude-standard', '-z'],
+    { cwd: REPOSITORY, encoding: 'utf8' },
+  )
+    .split('\0')
+    .filter(
+      (file) =>
+        /^(packages|apps|plugins|scripts|\.github)\//.test(file) || /^[^/]+\.(md|json)$/.test(file),
+    )
+    .filter((file) => /\.(ts|tsx|js|mjs|json|md|ya?ml|example)$|Dockerfile/.test(file))
+    .filter((file) => !/CHANGELOG\.md$/.test(file))
+
+  it('names no command of the project’s to type by a name', async () => {
+    expect(tracked.length).toBeGreaterThan(300)
+    const named: string[] = []
+    for (const file of tracked) {
+      const text = await readFile(join(REPOSITORY, file), 'utf8').catch(() => '')
+      // `npx otw-cms`, `bunx otw-cms`, `yarn otw-cms`, and the name as a command with a part.
+      // (`create-otw-cms`, the scaffolder, is fetched by its name once, to make a site.)
+      if (
+        /\b(npx|bunx|dlx|exec|yarn)\s+(--?[\w-]+\s+)*otw-cms\b/.test(text) ||
+        /(?<![\w-])otw-cms\s+(generate|migrate|update|serve|plugin)\b/.test(text)
+      ) {
+        named.push(file)
+      }
+    }
+    // This file says the spellings it looks for.
+    expect(named).toEqual(['packages/cli/test/command.test.ts'])
+  })
+})
+
+describe('the program itself', () => {
+  const run = (args: string[], cwd: string) =>
+    spawnSync(process.execPath, [BIN, ...args], {
+      cwd,
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '' },
+    })
+
+  it('says how it is started, and warns of the name that is someone else’s', () => {
+    const ran = run(['--help'], tmpdir())
+    expect(ran.status).toBe(0)
+    expect(ran.stdout).toContain('Usage: node cms.mjs <command> [options]')
+    expect(ran.stdout).toContain(
+      'Don\'t start it as "npx cms" or "bunx cms": the package of that name on npm is someone else\'s',
+    )
+    // No line of the usage tells anyone to type a name with a part.
+    expect(ran.stdout).not.toMatch(/^\s*(otw-)?cms (generate|migrate|update|serve|plugin)\b/m)
+    expect(ran.stdout).not.toContain('otw-cms')
+  })
+
+  it('names its own spelling where it refuses what was typed', () => {
+    const ran = run(['plugin'], tmpdir())
+    expect(ran.status).toBe(1)
+    expect(ran.stderr).toContain(
+      'Use `node cms.mjs plugin add <package>` or `node cms.mjs plugin remove <package>`.',
+    )
+  })
+
+  it('says one thing at `generate` of a site made before 1.26.0, from package.json alone', async () => {
+    const site = await mkdtemp(join(tmpdir(), 'cms-program-'))
+    try {
+      await writeFile(join(site, 'cms.config.json'), '{"plugins":[]}')
+      await writeFile(
+        join(site, 'package.json'),
+        JSON.stringify({
+          name: 'site',
+          scripts: { build: 'cms generate && next build', deploy: 'npx cms migrate' },
+          devDependencies: { '@otwdesign/cli': '^1.25.0' },
+        }),
+      )
+      // Other files are read only when an owner asks: not here, at every dev and build.
+      await writeFile(join(site, 'Dockerfile'), 'ENTRYPOINT ["npx", "cms", "migrate"]\n')
+
+      const ran = run(['generate'], site)
+      expect(ran.status).toBe(0)
+      // On standard output: the update that runs this passes that on.
+      expect(ran.stdout).toContain('cms: wrote cms.mjs')
+      const said = ran.stdout.split('\n').filter((line) => !line.startsWith('cms: wrote '))
+      expect(said).toEqual([
+        'cms: the script build of package.json still starts the command by the name cms, which on npm is another package’s. Run `node cms.mjs update`: it rewrites it to start this site’s own file.',
+        '',
+      ])
+      // And the launcher it wrote is the one a script can start at once.
+      expect(await readFile(join(site, 'cms.mjs'), 'utf8')).toContain(
+        "const COMMAND = 'node_modules/@otwdesign/cli/bin/cms.js'",
+      )
+
+      // A site with nothing to say is told nothing more than that it is up to date.
+      await writeFile(join(site, 'package.json'), JSON.stringify({ name: 'site' }))
+      expect(run(['generate'], site).stdout.trim()).toBe('cms: up to date')
+
+      // A cms.mjs of the owner's own is said once, by what it means, and nothing fails.
+      await writeFile(join(site, 'cms.mjs'), '// mine\n')
+      const own = run(['generate'], site)
+      expect(own.status).toBe(0)
+      expect(own.stderr.trim().split('\n')).toEqual([
+        expect.stringContaining('this folder has a cms.mjs that is not the launcher'),
+      ])
+    } finally {
+      await rm(site, { recursive: true, force: true })
+    }
+  })
+})
