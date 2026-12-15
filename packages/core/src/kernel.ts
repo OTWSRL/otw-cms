@@ -72,13 +72,17 @@ import {
   type LimitCheck,
 } from './api'
 import {
+  addressForList,
   clientAddress,
   clientKey,
   fromUntoldProxy,
   isNear,
+  proxyWords,
   readAddress,
   watchClientAddresses,
   type AddressRead,
+  type AddressRefusal,
+  type Front,
 } from './client-address'
 import { addressHeaderName, addressNotices, NAME_THE_HEADER } from './tracing'
 import { imageAddress, imageFile, imageResponse, type ImageFile } from './image-files'
@@ -146,7 +150,13 @@ import { consoleLogger, withContext } from './logger'
 import { pendingMigrations, runMigrations } from './migrations'
 import { isBareOrigin, isLoopback, mailOrigin, publicOrigin, type OriginPolicy } from './origins'
 import { apiKeyActions } from './api-key-actions'
-import { createApiKeyService, NEAR_ADDRESS_HELP, ScopeStore, type ApiKeyService } from './api-keys'
+import {
+  createApiKeyService,
+  NEAR_ADDRESS_HELP,
+  NEAR_BEHIND_PROXY_HELP,
+  ScopeStore,
+  type ApiKeyService,
+} from './api-keys'
 import { connectRoutes } from './connect-routes'
 import { createConnectionService, type ConnectionService } from './connections'
 import { createPrivacyService, PrivacyStore, type PrivacyService } from './privacy'
@@ -240,12 +250,24 @@ export interface KernelOptions {
    */
   addressNoticesSaid?: boolean
   /**
+   * The proxy that says the address is the hosting platform itself (Vercel), which writes the
+   * header on every request and is the only way in: see `readAddress()`.
+   */
+  addressFromPlatform?: boolean
+  /**
    * The operator's word that nothing stands in front of the site (`CMS_DIRECT`): a request's
-   * connection is then the caller's own, from this machine and from a private network too.
-   * Without it, and without a trusted proxy, such a connection may be a proxy's that nobody
-   * told the site of, and nothing is allowed by its address.
+   * connection is then the caller's own, from this machine and from a private network too,
+   * as long as it carries nothing of a proxy's. Without it, and without a trusted proxy, such
+   * a connection may be a proxy's that nobody told the site of, and nothing is allowed by its
+   * address. Not read behind a proxy (`addressFromProxy`).
    */
   directConnections?: boolean
+  /**
+   * The proxy in front is the CMS's own (`cms serve`), told that nothing stands in front of
+   * it: an address of this machine or a private network in its header is a caller's own.
+   * From any other proxy's header such an address is never taken.
+   */
+  nearFromProxy?: boolean
   logger?: Logger
   /** Throw when a plugin fails to boot instead of booting without it. Use in tests and CI. */
   strict?: boolean
@@ -676,7 +698,7 @@ async function boot(
 
   // Routes and form actions with a rate limit count each visitor by the address their request
   // comes from. A site's instrumentation starts the noting of connections when the server
-  // starts; a site without it starts here, once some route declares a limit.
+  // starts; a site without it starts when this kernel has booted.
   const rateLimits = createRateLimiter(() => db.root)
   const addressFromProxy = options.addressFromProxy ?? options.trustProxy ?? false
   const addressHeader = addressHeaderName(options.addressHeader)
@@ -687,36 +709,65 @@ async function boot(
       logger.error(notice)
     }
   }
-  let limitsDeclared = false
   let saidUnknown = 0
   let saidUnnamed = false
   let saidNoAddress = 0
   let saidKeyRefused = 0
+  const platform = addressFromProxy && options.addressFromPlatform === true
   /** Why the address known for a request is the proxy's and not the visitor's. */
-  const notTheVisitors = () =>
-    addressHeader
-      ? `the header CMS_ADDRESS_HEADER names (${addressHeader}) held no address`
-      : 'CMS_ADDRESS_HEADER names no header'
-  // Told what stands in front of it: a proxy it trusts, or, by the operator's word, nothing.
-  const knowsItsFront = addressFromProxy || options.directConnections === true
+  const notTheVisitors = (read?: AddressRead) => {
+    if (!addressHeader) return 'CMS_ADDRESS_HEADER names no header'
+    if (addressHeader === 'x-forwarded-for' && read?.forwardedFor === null) {
+      // Next.js fills X-Forwarded-For in itself: unnoted, its fill can't be told from a proxy's word.
+      return 'nothing noted whether the request arrived with an X-Forwarded-For, which the framework otherwise fills in itself (this runtime doesn’t say when a request starts, or the site’s own instrumentation doesn’t call the CMS’s register()). Name a header your proxy sets that the framework doesn’t, such as x-real-ip'
+    }
+    return platform
+      ? 'Vercel’s X-Forwarded-For held no address'
+      : `the header CMS_ADDRESS_HEADER names (${addressHeader}) held no address`
+  }
+  // What stands in front of the site, as it was told.
+  const front: Front = {
+    proxied: addressFromProxy,
+    vouched: addressFromProxy && options.nearFromProxy === true,
+    direct: !addressFromProxy && options.directConnections === true,
+  }
+  const addressOf = (request: Request) =>
+    readAddress(request.headers, addressFromProxy, addressHeader, platform)
+  /** The proxy's headers a request carries: looked for only where that would mean something. */
+  const wordsOf = (request: Request, read: AddressRead) =>
+    !read.said && read.address !== null && isNear(read.address)
+      ? proxyWords(request.headers, read.forwardedFor, addressHeader)
+      : []
   let saidUntold = 0
+  let saidOffPlatform = false
   /**
    * Said where an address decides something and the request looks as if a proxy nobody told
    * the site of had passed it on: every visitor is then that proxy, for a limit and for a
-   * key's list alike, and only the operator can say whether one is there.
+   * key's list alike, and only the operator can say whether one is there. The operator's
+   * word that nothing is in front (`CMS_DIRECT`) doesn't silence it: it is what such a
+   * request contradicts.
    */
-  const sayUntoldProxy = (read: AddressRead) => {
-    if (knowsItsFront) return
-    if (!fromUntoldProxy(read, addressFromProxy) || Date.now() - saidUntold < 600_000) return
+  const sayUntoldProxy = (read: AddressRead, words: readonly string[]) => {
+    if (read.offPlatform && !saidOffPlatform) {
+      saidOffPlatform = true
+      logger.error(
+        `VERCEL=1 says this site runs on Vercel, and a request arrived straight from ${read.address}: on Vercel none does. Its X-Forwarded-For is not read, and it is counted by its own connection. If this is a server of your own, take VERCEL out of its environment; behind a proxy of yours, set CMS_TRUST_PROXY=1 and name its header with CMS_ADDRESS_HEADER.`,
+      )
+    }
+    if (addressFromProxy || !fromUntoldProxy(read, words)) return
+    if (Date.now() - saidUntold < 600_000) return
     saidUntold = Date.now()
+    const carried = words.join(', ')
     logger.error(
-      `A request arrived with an X-Forwarded-For from ${read.address}, and the site trusts no proxy. If a proxy of yours is in front (nginx, Caddy, a load balancer), every visitor is counted as that proxy and they share each rate limit: set CMS_TRUST_PROXY=1 and name the header it writes with CMS_ADDRESS_HEADER (see Hosting › Reverse proxy). If nothing of yours is in front, say so with CMS_DIRECT=1.`,
+      front.direct
+        ? `CMS_DIRECT=1 says nothing stands in front of this site, and a request arrived from ${read.address}, this machine or a private network, carrying a proxy’s headers (${carried}). If a proxy, a load balancer or a tunnel of yours is in front, take CMS_DIRECT out, set CMS_TRUST_PROXY=1 and name the header it writes with CMS_ADDRESS_HEADER (see Hosting › Reverse proxy): until then every visitor is counted as that proxy, and no API key’s list of addresses lets such a request in.`
+        : `A request arrived from ${read.address}, this machine or a private network, carrying a proxy’s headers (${carried}), and the site trusts no proxy. If a proxy of yours is in front (nginx, Caddy, a load balancer), every visitor is counted as that proxy and they share each rate limit: set CMS_TRUST_PROXY=1 and name the header it writes with CMS_ADDRESS_HEADER (see Hosting › Reverse proxy). If nothing of yours is in front, say so with CMS_DIRECT=1.`,
     )
   }
   const limited: LimitCheck = async (request, what, limit, how) => {
-    const read = readAddress(request.headers, addressFromProxy, addressHeader)
+    const read = addressOf(request)
     const { address, visitor } = read
-    sayUntoldProxy(read)
+    sayUntoldProxy(read, wordsOf(request, read))
     if (how === 'give-back') {
       await rateLimits.giveBack(what, clientKey(address), limit)
       return null
@@ -734,7 +785,7 @@ async function boot(
       // The operator named a header and this request came without it: a proxy that doesn't
       // write that one, or a request that didn't come by the proxy. Counted with the proxy.
       logger.error(
-        `A rate limit counted a request as the proxy: ${notTheVisitors()}. If your proxy doesn’t set that header on every request, every visitor shares one count, and one who writes it is believed. Under cms serve, the header to name is the one the proxy in front of cms serve sets, in the environment of cms serve. ${NAME_THE_HEADER}`,
+        `A rate limit counted a request as the proxy: ${notTheVisitors(read)}. If your proxy doesn’t set that header on every request, every visitor shares one count, and one who writes it is believed. Under cms serve, the header to name is the one the proxy in front of cms serve sets, in the environment of cms serve. ${NAME_THE_HEADER}`,
         { route: what },
       )
     }
@@ -744,7 +795,7 @@ async function boot(
       // flood, and one visitor can use up everyone's. Loud, so it's put right.
       logger.error(
         addressFromProxy
-          ? `A rate limit could not tell where a request came from: ${notTheVisitors()}, and the connection’s own isn’t known here. Such requests share one count (see Hosting › Reverse proxy).`
+          ? `A rate limit could not tell where a request came from: ${notTheVisitors(read)}, and the connection’s own isn’t known here. Such requests share one count (see Hosting › Reverse proxy).`
           : 'A rate limit could not tell where a request came from, so all visitors share one count. Behind a proxy or on a hosting platform, set CMS_TRUST_PROXY=1 and name the header it writes with CMS_ADDRESS_HEADER (see Hosting › Reverse proxy).',
         { route: what },
       )
@@ -753,30 +804,34 @@ async function boot(
     return answer.allowed ? null : answer.retryAfterSeconds
   }
   /**
-   * The address a key's list of allowed addresses is asked about: the visitor's own, or `null`
-   * (which no list allows) where only the proxy's is known. Counting a visitor as the proxy
-   * costs them a shared limit; allowing them as the proxy would open a key that is good "only
-   * from the server" to everyone who comes through it.
+   * The address a key's list of allowed addresses is asked about, or `null`, which no list
+   * allows: `addressForList()` says when. Counting a visitor as the proxy costs them a shared
+   * limit; allowing them as the proxy, or by an address they wrote into a header, would open
+   * a key that is good "only from the server" to everyone.
    */
   const addressToAllow = (request: Request): string | null => {
-    const read = readAddress(request.headers, addressFromProxy, addressHeader)
-    sayUntoldProxy(read)
-    if (!read.visitor || read.address === null) return null
-    // From this machine or a private network, at a site that was told nothing of what stands
-    // in front of it: that is where a proxy nobody declared connects from, with every caller
-    // behind it. Nobody is let in by such an address until the operator says which it is.
-    return !knowsItsFront && isNear(read.address) ? null : read.address
+    const read = addressOf(request)
+    const words = wordsOf(request, read)
+    sayUntoldProxy(read, words)
+    const answer = addressForList(read, front, words)
+    return 'address' in answer ? answer.address : null
   }
+  /** Why a key with a list was refused, for the operator: at most once a minute. */
   const keyRefusedByAddress = (request: Request) => {
-    const read = readAddress(request.headers, addressFromProxy, addressHeader)
-    const untold = read.visitor && read.address !== null && !knowsItsFront && isNear(read.address)
-    if ((read.visitor && !untold) || Date.now() - saidKeyRefused < 60_000) return
+    const read = addressOf(request)
+    const words = wordsOf(request, read)
+    const answer = addressForList(read, front, words)
+    // An address that was read and isn't on the key's list is the key's own business.
+    if ('address' in answer || Date.now() - saidKeyRefused < 60_000) return
     saidKeyRefused = Date.now()
-    logger.error(
-      untold
-        ? `An API key that is only good from some addresses was refused: the request came from ${read.address}, this server or a private network, and the site was not told what stands in front of it. ${NEAR_ADDRESS_HELP}`
-        : `An API key that is only good from some addresses was refused: behind the proxy the visitor’s address isn’t known, because ${notTheVisitors()}. ${NAME_THE_HEADER}`,
-    )
+    const refused = 'An API key that is only good from some addresses was refused'
+    const why: Record<AddressRefusal, string> = {
+      unknown: `${refused}: behind the proxy the visitor’s address isn’t known, because ${notTheVisitors(read)}. ${NAME_THE_HEADER}`,
+      header: `${refused}: the proxy’s header (${addressHeader}) named ${read.address}, this server or a private network. ${NEAR_BEHIND_PROXY_HELP}`,
+      untold: `${refused}: the request came from ${read.address}, this server or a private network. ${NEAR_ADDRESS_HELP}`,
+      contradicted: `${refused}: CMS_DIRECT=1 says nothing stands in front of the site, and the request came from ${read.address} carrying a proxy’s headers (${words.join(', ')}). A caller that reaches the site directly sends none; if a proxy of yours is in front, take CMS_DIRECT out and set CMS_TRUST_PROXY=1 with CMS_ADDRESS_HEADER.`,
+    }
+    logger.error(why[answer.refused])
   }
 
   let sealed = false
@@ -1092,7 +1147,6 @@ async function boot(
       route.rateLimit === undefined
         ? undefined
         : checkedRateLimit(route.rateLimit, `API route ${route.method} ${route.path}`)
-    if (rateLimit) limitsDeclared = true
     const cors =
       route.cors === undefined
         ? undefined
@@ -1165,7 +1219,6 @@ async function boot(
     if (typeof action.handler !== 'function') {
       throw new TypeError(`Admin action "${action.name}" needs a handler`)
     }
-    if (action.rateLimit) limitsDeclared = true
     const path = `/actions/${action.name}`
     stores.apis.add(
       `${pluginId} POST ${path}`,
@@ -1509,7 +1562,7 @@ async function boot(
     scopes: scopeStore,
     can: (user, capability) => stores.capabilities.can(user, capability as CapabilityName),
     getUser: (id) => users.get(id),
-    knowsItsFront,
+    near: front.direct || front.vouched ? 'yes' : addressFromProxy ? 'proxied' : 'untold',
   })
   for (const action of apiKeyActions({
     apiKeys,
@@ -1525,7 +1578,7 @@ async function boot(
       keyId === null
         ? await rateLimits.take(
             'api key refused',
-            clientKey(clientAddress(request.headers, addressFromProxy, addressHeader)),
+            clientKey(clientAddress(request.headers, addressFromProxy, addressHeader, platform)),
             WRONG_KEY_LIMIT,
           )
         : await rateLimits.take('api key', `key ${keyId}`, API_KEY_LIMIT)
@@ -2096,10 +2149,12 @@ async function boot(
     headers: [...traceHeaders],
     proxied: addressFromProxy,
     addressHeader,
+    platform,
   })
   await options.traces?.setEnabled(tracingRequested)
-  // Behind a proxy too, whatever is declared: a key's list and the request log read the note.
-  if (limitsDeclared || addressFromProxy) watchClientAddresses()
+  // Every site counts by address (its own sign-in does), and a key's list and the request log
+  // read the same note: taken from here on, where the site's instrumentation didn't start it.
+  watchClientAddresses()
   sealed = true
   stores.capabilities.seal()
   const label = (pluginId: string) => displayName(installed.get(pluginId), pluginId)

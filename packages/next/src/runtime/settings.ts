@@ -58,6 +58,12 @@ export interface ProxySettings {
   trustProxy: boolean
   /** Whether a visitor's address is what a proxy says: behind that proxy, or on Vercel. */
   addressFromProxy: boolean
+  /**
+   * That proxy is Vercel itself, and the header its own: believed where nobody noted how a
+   * request arrived, and not at all from a request that arrived straight from the internet,
+   * which on Vercel none does.
+   */
+  addressFromPlatform: boolean
   /** The header that proxy writes the address in, as typed; Vercel's own on Vercel. */
   addressHeader: string | undefined
   /**
@@ -65,13 +71,22 @@ export interface ProxySettings {
    * connection from this machine or a private network is the caller's own. Never with a proxy.
    */
   direct: boolean
-  /** What whoever starts the site must be told; empty when the settings are in order. */
+  /**
+   * The proxy in front is `cms serve`, which was told that nothing stands in front of it
+   * (`CMS_DIRECT` in its environment, handed on to each release): its word for a caller on
+   * this machine or a private network is good.
+   */
+  nearFromProxy: boolean
+  /** What whoever starts the site must be told; empty when there is nothing to say. */
   notices: string[]
 }
 
+const YES = ['1', 'true']
+const NO = ['0', 'false']
+
 export function proxySettings(env: Env): ProxySettings {
   const typed = env.CMS_TRUST_PROXY?.trim() ?? ''
-  const trustProxy = ['1', 'true'].includes(typed)
+  const trustProxy = YES.includes(typed)
   // Vercel is a proxy in front of every request, and writes the visitor's address itself, in
   // X-Forwarded-For, whatever the visitor sent. An environment file pulled from Vercel says
   // VERCEL=1 too, with VERCEL_ENV=development: on a machine that isn't Vercel that header is
@@ -80,31 +95,52 @@ export function proxySettings(env: Env): ProxySettings {
   const onVercel = env.VERCEL === '1' && !pulled
   const addressFromProxy = trustProxy || onVercel
   const addressHeader = env.CMS_ADDRESS_HEADER || (onVercel ? 'x-forwarded-for' : undefined)
+  // The header is Vercel's word only while nobody said otherwise.
+  const addressFromPlatform = onVercel && !trustProxy && !env.CMS_ADDRESS_HEADER
   const notices = addressNotices(addressFromProxy, addressHeader)
   // A value that means yes to its writer and nothing to the site is the site running without
   // what it was told: said, not guessed at.
-  if (typed !== '' && !trustProxy && !['0', 'false'].includes(typed)) {
+  if (typed !== '' && !trustProxy && !NO.includes(typed)) {
     notices.unshift(
       `CMS_TRUST_PROXY holds “${typed.slice(0, 20)}”, which is not read as yes: the site trusts no proxy. Behind a proxy you run, write CMS_TRUST_PROXY=1.`,
     )
   }
-  const saidDirect = ['1', 'true'].includes(env.CMS_DIRECT?.trim() ?? '')
-  if (saidDirect && addressFromProxy) {
+  const typedDirect = env.CMS_DIRECT?.trim() ?? ''
+  const saidDirect = YES.includes(typedDirect)
+  if (typedDirect !== '' && !saidDirect && !NO.includes(typedDirect)) {
+    notices.unshift(
+      `CMS_DIRECT holds “${typedDirect.slice(0, 20)}”, which is not read as yes: the site was not told that nothing stands in front of it. Where that is so, write CMS_DIRECT=1.`,
+    )
+  }
+  // `cms serve` starts each release with CMS_TRUST_PROXY=1 for its own proxy, and with
+  // CMS_DIRECT=1 where it was itself told that nothing stands in front of it.
+  const underServe = Boolean(env.CMS_SUPERVISOR_URL && env.CMS_SUPERVISOR_TOKEN)
+  const nearFromProxy = saidDirect && trustProxy && underServe
+  if (saidDirect && addressFromProxy && !nearFromProxy) {
     // Two answers to one question. The proxy is the one a wrong guess costs less with.
     notices.push(
-      `CMS_DIRECT says nothing stands in front of the site, and ${onVercel ? 'Vercel does' : 'CMS_TRUST_PROXY says a proxy of yours does'}: the proxy is believed. Take CMS_DIRECT out.`,
+      `CMS_DIRECT says nothing stands in front of the site, and ${trustProxy ? 'CMS_TRUST_PROXY says a proxy of yours does' : 'Vercel does'}: the proxy is believed. Take CMS_DIRECT out.`,
+    )
+  }
+  const direct = saidDirect && !addressFromProxy
+  if (direct) {
+    // The operator's word against what requests may show: said back at every start.
+    notices.push(
+      'CMS_DIRECT=1: the site takes it that nothing stands in front of it, so a request from this machine or a private network is its caller’s own, for an API key’s list of addresses too. That holds only with no proxy, load balancer, tunnel or container’s published port passing requests on. Behind any of those, take CMS_DIRECT out; behind a proxy of yours, set CMS_TRUST_PROXY=1 and CMS_ADDRESS_HEADER.',
     )
   }
   if (pulled) {
     notices.unshift(
-      'VERCEL=1 with VERCEL_ENV=development is an environment brought from Vercel, not Vercel: the site doesn’t read Vercel’s X-Forwarded-For here. (On a server of your own, take VERCEL out of the environment: with VERCEL_ENV=production it would be believed, and every visitor could write the address they are counted by.)',
+      'VERCEL=1 with VERCEL_ENV=development is an environment brought from Vercel, not Vercel: the site doesn’t read Vercel’s X-Forwarded-For here. (On a server of your own, take VERCEL out of the environment: with VERCEL_ENV=production it would be read from every request that doesn’t arrive straight from the internet, such as one a proxy of yours passes on.)',
     )
   }
   return {
     trustProxy,
     addressFromProxy,
+    addressFromPlatform,
     addressHeader,
-    direct: saidDirect && !addressFromProxy,
+    direct,
+    nearFromProxy,
     notices,
   }
 }

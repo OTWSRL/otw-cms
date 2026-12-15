@@ -2,7 +2,8 @@ import type { Kernel, UpdateOverview } from '@otwdesign/core'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { CannotInstall } from '../src/admin/screens/plugin-install'
-import { ManualUpdates, ServeUpdates } from '../src/admin/screens/updates'
+import { StaleServe } from '../src/admin/screen'
+import { ManualUpdates } from '../src/admin/screens/updates'
 
 // The screens' modules reach the site's kernel, which only a server may load.
 vi.mock('server-only', () => ({}))
@@ -11,11 +12,7 @@ vi.mock('server-only', () => ({}))
 // someone else's: a screen that said `npx cms update` would send every owner who read it to
 // that package, with the site's database address and secret in the environment.
 
-const kernel = {
-  brand: { name: 'OTW CMS' },
-  coreVersion: '1.26.0',
-  actionUrl: (plugin: string, action: string) => `/api/p/${plugin}/actions/${action}`,
-} as unknown as Kernel
+const kernel = { brand: { name: 'OTW CMS' }, coreVersion: '1.26.0' } as unknown as Kernel
 /** A screen's words, as a person reads them. */
 const text = (html: string) =>
   html
@@ -48,7 +45,7 @@ describe('the Updates screen of a site that can’t update itself', () => {
   })
 })
 
-describe('the Updates screen of a site under cms serve', () => {
+describe('every admin screen of a site under cms serve', () => {
   const overview = (serveVersion?: string): Extract<UpdateOverview, { channel: 'serve' }> => ({
     channel: 'serve',
     ...(serveVersion ? { serveVersion } : {}),
@@ -59,26 +56,33 @@ describe('the Updates screen of a site under cms serve', () => {
     lastCheck: null,
     job: null,
   })
-  const screen = (serveVersion?: string) =>
-    text(renderToStaticMarkup(<ServeUpdates kernel={kernel} overview={overview(serveVersion)} />))
+  const notice = (given: UpdateOverview | null) =>
+    text(renderToStaticMarkup(<StaleServe overview={given} siteVersion="1.26.0" />))
 
   it('says when cms serve itself is older than the site it serves, and what to do', () => {
-    // After an update from the admin the proxy in front of the site is still the old one.
+    // After an update from the admin the proxy in front of the site is still the old one,
+    // and whoever makes an API key in that window is not on the Updates screen.
     for (const older of [undefined, '1.25.0']) {
-      const said = screen(older)
+      const said = notice(overview(older))
       expect(said, String(older)).toContain('cms serve itself is older than this site')
       expect(said).toContain('install in the site’s folder')
       expect(said).toContain('start cms serve again')
       expect(said).toContain('Until then the proxy in front of the site is the older one.')
     }
-    expect(screen()).toContain('cms serve itself is from before 1.26.0, and this site is 1.26.0')
-    expect(screen('1.25.0')).toContain('cms serve itself is version 1.25.0')
+    expect(notice(overview())).toContain(
+      'cms serve itself is from before 1.26.0, and this site is 1.26.0',
+    )
+    expect(notice(overview('1.25.0'))).toContain('cms serve itself is version 1.25.0')
   })
 
-  it('says nothing of it where the two are the same version, or cms serve is the newer', () => {
-    for (const same of ['1.26.0', '1.27.1']) {
-      expect(screen(same), same).not.toContain('cms serve itself')
-    }
+  it('says nothing where the two are the same version, cms serve is the newer, or there is none', () => {
+    for (const same of ['1.26.0', '1.27.1']) expect(notice(overview(same)), same).toBe('')
+    // Not under cms serve, and for someone who may not run updates (no answer is asked for them).
+    expect(notice({ channel: 'none' })).toBe('')
+    expect(notice({ channel: 'github', repository: 'a/b', runsUrl: 'https://example.test' })).toBe(
+      '',
+    )
+    expect(notice(null)).toBe('')
   })
 })
 

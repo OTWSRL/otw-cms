@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { githubUpdates, supervisorUpdates, updateServiceFromEnv } from '../src/runtime/updates'
+import type { UpdateOverview, UpdateService } from '@otwdesign/core'
+import {
+  githubUpdates,
+  sayStaleServe,
+  supervisorUpdates,
+  updateServiceFromEnv,
+} from '../src/runtime/updates'
 
 type Call = { url: string; init: RequestInit }
 
@@ -209,5 +215,75 @@ describe('updateServiceFromEnv', () => {
     expect(
       updateServiceFromEnv({ CMS_SUPERVISOR_URL: 'http://127.0.0.1:1', CMS_SUPERVISOR_TOKEN: 't' }),
     ).toBeDefined()
+  })
+})
+
+describe('what a release says of the cms serve in front of it, when it starts', () => {
+  const serve = { CMS_SUPERVISOR_URL: 'http://127.0.0.1:5000', CMS_SUPERVISOR_TOKEN: 'secret' }
+  const answering = (overview: UpdateOverview | Error) =>
+    ({
+      overview: () =>
+        overview instanceof Error ? Promise.reject(overview) : Promise.resolve(overview),
+    }) as unknown as UpdateService
+  const status = (serveVersion?: string): UpdateOverview => ({
+    channel: 'serve',
+    ...(serveVersion ? { serveVersion } : {}),
+    database: 'postgres',
+    current: null,
+    releases: [],
+    autoUpdate: 'off',
+    lastCheck: null,
+    job: null,
+  })
+  const said = async (overview: UpdateOverview | Error, env: Record<string, string> = serve) => {
+    const lines: string[] = []
+    await sayStaleServe(env, '1.26.0', (line) => lines.push(line), answering(overview))
+    return lines
+  }
+
+  it('says that cms serve is the older of the two, in the start’s own log', async () => {
+    // An update from the admin replaced the site and not cms serve: its proxy is the old one.
+    expect(await said(status('1.25.0'))).toEqual([
+      expect.stringMatching(
+        /^\[cms\] cms serve itself is version 1\.25\.0, and this site is 1\.26\.0\./,
+      ),
+    ])
+    // One from before it said its version at all.
+    expect(await said(status())).toEqual([
+      expect.stringContaining('cms serve itself is from before 1.26.0'),
+    ])
+  })
+
+  it('says nothing where cms serve is as new, doesn’t answer, or isn’t there', async () => {
+    expect(await said(status('1.26.0'))).toEqual([])
+    expect(await said(status('1.27.0'))).toEqual([])
+    expect(await said({ channel: 'unavailable', reason: 'restarting' })).toEqual([])
+    expect(await said(new Error('ECONNREFUSED'))).toEqual([])
+    // Not under cms serve: nothing is asked of anybody.
+    const lines: string[] = []
+    await sayStaleServe({}, '1.26.0', (line) => lines.push(line))
+    await sayStaleServe({ CMS_GITHUB_REPO: 'a/b', CMS_GITHUB_TOKEN: 't' }, '1.26.0', (line) =>
+      lines.push(line),
+    )
+    expect(lines).toEqual([])
+  })
+
+  it('asks the cms serve that started it, by the address and token it was given', async () => {
+    const calls: string[] = []
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      calls.push(`${init.method} ${url} ${new Headers(init.headers).get('authorization')}`)
+      return Response.json(status('1.25.0'))
+    }) as unknown as typeof fetch
+    const lines: string[] = []
+    await sayStaleServe(
+      serve,
+      '1.26.0',
+      (line) => lines.push(line),
+      supervisorUpdates(serve.CMS_SUPERVISOR_URL, serve.CMS_SUPERVISOR_TOKEN, fetchImpl, {
+        statuses: new Map(),
+      }),
+    )
+    expect(calls).toEqual(['GET http://127.0.0.1:5000/status Bearer secret'])
+    expect(lines).toHaveLength(1)
   })
 })

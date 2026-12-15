@@ -425,11 +425,15 @@ describe('who a request comes from', () => {
     // The first address is whatever the visitor sent; the last is the one the proxy saw.
     await from({ 'x-real-ip': '9.9.9.9', 'x-forwarded-for': '6.6.6.6, 198.51.100.4' }, '10.0.0.1')
     await from({ 'x-forwarded-for': 'not an address' }, '10.0.0.1')
-    await from({ 'x-forwarded-for': '198.51.100.9:4711' }, undefined)
+    await from({ 'x-forwarded-for': '198.51.100.9:4711' }, '10.0.0.1')
+    // Nobody noted how this one arrived: its header may be the framework's own fill, or
+    // anyone's, and is not read.
+    await from({ 'x-forwarded-for': '198.51.100.77' }, undefined)
     expect(forwarded.map((summary) => summary.ip)).toEqual([
       '198.51.100.4',
       '10.0.0.1',
       '198.51.100.9',
+      null,
     ])
   })
 
@@ -443,9 +447,17 @@ describe('who a request comes from', () => {
     await context.with(propagation.extract(context.active(), arrived), () =>
       request('/who', async () => {}, false),
     )
+    // Whatever was written into the headers after the request arrived: what the note says of
+    // its arrival decides, not what the header holds by now.
+    const later: Record<string, string> = {}
+    noteConnection(later, '10.0.0.1')
+    later['x-forwarded-for'] = '203.0.113.66'
+    await context.with(propagation.extract(context.active(), later), () =>
+      request('/who', async () => {}, false),
+    )
     // One that arrived with the header: the proxy's word, at its end.
     await from({ 'x-forwarded-for': '6.6.6.6, 203.0.113.8' }, '10.0.0.1')
-    expect(heard.map((summary) => summary.ip)).toEqual(['10.0.0.1', '203.0.113.8'])
+    expect(heard.map((summary) => summary.ip)).toEqual(['10.0.0.1', '10.0.0.1', '203.0.113.8'])
   })
 
   it('reads the proxy’s address from the end of X-Forwarded-For, however long a visitor made it', async () => {
@@ -465,10 +477,27 @@ describe('who a request comes from', () => {
     const heard = await listening({
       trustProxy: false,
       addressFromProxy: true,
+      addressFromPlatform: true,
       addressHeader: 'x-forwarded-for',
     })
+    // A platform hands requests over without a server of Node's, so nothing notes how one
+    // arrived, or from its own machinery beside the site. It writes the header on every one.
     await from({ 'x-forwarded-for': '203.0.113.7' }, undefined)
-    expect(heard[0]!.ip).toBe('203.0.113.7')
+    await from({ 'x-forwarded-for': '6.6.6.6, 203.0.113.8' }, '127.0.0.1')
+    expect(heard.map((summary) => summary.ip)).toEqual(['203.0.113.7', '203.0.113.8'])
+  })
+
+  it('is the connection’s own where a request reaches a "platform" site straight from the internet', async () => {
+    // VERCEL=1 brought to a server of one's own. On Vercel no request arrives straight from a
+    // visitor; here every one does, and the header is the visitor's to write.
+    const heard = await listening({
+      addressFromProxy: true,
+      addressFromPlatform: true,
+      addressHeader: 'x-forwarded-for',
+    })
+    await from({ 'x-forwarded-for': '203.0.113.9' }, '198.51.100.20')
+    await from({ 'x-forwarded-for': '127.0.0.1' }, '2001:db8::20')
+    expect(heard.map((summary) => summary.ip)).toEqual(['198.51.100.20', '2001:db8::20'])
   })
 
   it('isn’t told when nothing can tell it', async () => {

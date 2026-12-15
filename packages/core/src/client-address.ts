@@ -1,7 +1,10 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { subscribe } from 'node:diagnostics_channel'
-import { BlockList, isIP } from 'node:net'
-import { addressSaid, connectionNote, readConnectionNote } from './tracing'
+import { isIP } from 'node:net'
+import { isNear } from './near'
+import { addressSaid, connectionNote, PROXY_HEADERS, readConnectionNote } from './tracing'
+
+export { isNear, rangeIsNear } from './near'
 
 /*
  * Who a request comes from, for what limits how often one visitor may do something.
@@ -70,30 +73,48 @@ export interface AddressRead {
    * list that names the server or its network would let every visitor in.
    */
   visitor: boolean
+  /** Whether the address is a header's word (the proxy's), and not the connection's own. */
+  said: boolean
   /**
    * Whether the request arrived with an `X-Forwarded-For` (before the framework fills one
-   * in); `null` where nobody noted. On a site that trusts no proxy it is the one sign of a
-   * proxy nobody told the site of.
+   * in); `null` where nobody noted. On a site that trusts no proxy it is one sign of a proxy
+   * nobody told the site of.
    */
   forwardedFor: boolean | null
+  /**
+   * The site was told it runs on a platform that stands in front of every request, and this
+   * one arrived straight from an address of the internet's: it isn't on that platform.
+   */
+  offPlatform?: true
 }
 
 /**
  * Where a request comes from: with `proxied`, what the proxy says in `header`, the one the
  * operator named; the connection's own otherwise, and when no header is named or the named
  * one holds no address.
+ *
+ * `platform` is a proxy that is the hosting platform itself (Vercel): it writes the header
+ * on every request, and no request reaches the site but through it. So its header is
+ * believed where nobody noted how a request arrived, and a request noted as arriving
+ * straight from an address of the internet's shows the site isn't on that platform at all
+ * (`VERCEL=1` brought to a server of one's own): its header is then the visitor's to write,
+ * and the connection's address is the visitor's.
  */
 export function readAddress(
   headers: Headers,
   proxied: boolean,
   header: string | null = null,
+  platform = false,
 ): AddressRead {
   const { address: own, forwardedFor } = readConnectionNote(connection.getStore())
-  if (!proxied) return { address: own, visitor: own !== null, forwardedFor }
-  const said = addressSaid((name) => headers.get(name) ?? undefined, header, forwardedFor)
+  if (!proxied) return { address: own, visitor: own !== null, said: false, forwardedFor }
+  if (platform && own !== null && !isNear(own)) {
+    return { address: own, visitor: true, said: false, forwardedFor, offPlatform: true }
+  }
+  const said = addressSaid((name) => headers.get(name) ?? undefined, header, forwardedFor, platform)
   return said === undefined
-    ? { address: own, visitor: false, forwardedFor }
-    : { address: said, visitor: true, forwardedFor }
+    ? { address: own, visitor: false, said: false, forwardedFor }
+    : { address: said, visitor: true, said: true, forwardedFor }
 }
 
 /** The address a request is counted by, or `null` when nothing says: see `readAddress()`. */
@@ -101,8 +122,9 @@ export function clientAddress(
   headers: Headers,
   proxied: boolean,
   header: string | null = null,
+  platform = false,
 ): string | null {
-  return readAddress(headers, proxied, header).address
+  return readAddress(headers, proxied, header, platform).address
 }
 
 /**
@@ -126,56 +148,81 @@ export function clientKey(address: string | null): string {
     .join(':')}::/64`
 }
 
-// Where a proxy of the site's own would connect from: this machine, a private network, the
-// addresses a carrier or an overlay network hands out. No visitor from the internet has one.
-const NEAR_RANGES: readonly (readonly [string, number, 'ipv4' | 'ipv6'])[] = [
-  ['127.0.0.0', 8, 'ipv4'],
-  ['10.0.0.0', 8, 'ipv4'],
-  ['172.16.0.0', 12, 'ipv4'],
-  ['192.168.0.0', 16, 'ipv4'],
-  ['169.254.0.0', 16, 'ipv4'],
-  ['100.64.0.0', 10, 'ipv4'],
-  ['::1', 128, 'ipv6'],
-  ['fc00::', 7, 'ipv6'],
-  ['fe80::', 10, 'ipv6'],
-]
-const NEAR = new BlockList()
-for (const [address, prefix, family] of NEAR_RANGES) NEAR.addSubnet(address, prefix, family)
+/**
+ * The headers of a proxy that a request carries, by name: what a proxy writes to say who is
+ * asking (`PROXY_HEADERS`), the one the operator named, and `X-Forwarded-For` where the
+ * request arrived with one. The framework fills that one in itself, so only the note taken
+ * as the request arrived says whether it came with it; where nobody noted, it can't be told
+ * and is taken for carried.
+ */
+export function proxyWords(
+  headers: Headers,
+  forwardedFor: boolean | null,
+  named: string | null = null,
+): string[] {
+  const names = PROXY_HEADERS.filter((name) => headers.has(name))
+  if (named && named !== 'x-forwarded-for' && !names.includes(named) && headers.has(named)) {
+    names.push(named)
+  }
+  if (forwardedFor !== false && headers.has('x-forwarded-for')) names.unshift('x-forwarded-for')
+  return names
+}
 
-/** An IPv4 address written inside IPv6 (`::ffff:10.0.0.1`), as the IPv4 address it is. */
-const plain = (address: string) =>
-  /^::ffff:\d{1,3}(\.\d{1,3}){3}$/i.test(address) ? address.slice(7) : address
+/** What stands in front of a site, as the site was told. */
+export interface Front {
+  /** A proxy the site trusts says who is asking, in the header the operator named. */
+  proxied: boolean
+  /**
+   * That proxy is the CMS's own (`cms serve`), told that nothing stands in front of it. It
+   * writes the header on every request, from the connection it accepted: an address of this
+   * machine or a private network in it is a caller's own, and no visitor's word.
+   */
+  vouched: boolean
+  /** No proxy, and the operator's word that nothing stands in front (`CMS_DIRECT`). */
+  direct: boolean
+}
 
-/** Whether an address is this machine's or a private network's: where a proxy connects from. */
-export function isNear(address: string): boolean {
-  const text = plain(address)
-  const version = isIP(text)
-  return version !== 0 && NEAR.check(text, version === 4 ? 'ipv4' : 'ipv6')
+/** Why a request is let into nothing by its address. */
+export type AddressRefusal =
+  /** Only the proxy's address is known, not the visitor's. */
+  | 'unknown'
+  /** A header named this machine or a private network: a visitor can write that. */
+  | 'header'
+  /** It came from such an address, and the site was told nothing of what stands in front. */
+  | 'untold'
+  /** It came from such an address carrying a proxy's headers, at a site told nothing is in front. */
+  | 'contradicted'
+
+/**
+ * The address a list of allowed addresses is asked about, or why none is.
+ *
+ * An address of the internet's is asked about as it was read. One of this machine or a
+ * private network is where a proxy connects from, with every caller behind it, and what a
+ * visitor writes into a header to seem to be the server. So it is taken only:
+ * - from the connection itself, at a site told that nothing stands in front of it, when the
+ *   request carries nothing of a proxy's (`words`, from `proxyWords()`);
+ * - from the header of the CMS's own proxy, which was told the same (`vouched`).
+ * Never from another proxy's header: nothing tells a header the proxy set from one it passed on.
+ */
+export function addressForList(
+  read: AddressRead,
+  front: Front,
+  words: readonly string[],
+): { address: string } | { refused: AddressRefusal } {
+  if (!read.visitor || read.address === null) return { refused: 'unknown' }
+  if (!isNear(read.address)) return { address: read.address }
+  if (read.said) return front.vouched ? { address: read.address } : { refused: 'header' }
+  if (!front.direct) return { refused: 'untold' }
+  return words.length > 0 ? { refused: 'contradicted' } : { address: read.address }
 }
 
 /**
- * Whether a range of addresses (`10.0.0.0/8`, or one address) holds any that is near: it
- * starts inside a near range, or a near range starts inside it.
+ * Whether a request looks as one that a proxy nobody told the site of passed on: it carries
+ * a proxy's headers (`words`), on a connection from this machine or a private network, at a
+ * site that trusts no proxy. The site can't know (a caller on the same network can write the
+ * headers too), so it is something to say to the operator; only a list of addresses acts on
+ * it, by letting such a request in nowhere.
  */
-export function rangeIsNear(address: string, prefix: number): boolean {
-  const mapped = plain(address) !== address
-  const text = plain(address)
-  const version = isIP(text)
-  if (version === 0) return false
-  if (isNear(text)) return true
-  const family = version === 4 ? 'ipv4' : 'ipv6'
-  const range = new BlockList()
-  range.addSubnet(text, mapped ? Math.max(0, prefix - 96) : prefix, family)
-  return NEAR_RANGES.some(([start, , its]) => its === family && range.check(start, family))
-}
-
-/**
- * Whether a request looks as one that a proxy nobody told the site of passed on: it arrived
- * with an `X-Forwarded-For`, on a connection from this machine or a private network, at a
- * site that trusts no proxy. The site can't know (a visitor on the same network can write the
- * header too), so it is something to say to the operator, never something to act on.
- */
-export function fromUntoldProxy(read: AddressRead, proxied: boolean): boolean {
-  if (proxied || read.forwardedFor !== true || read.address === null) return false
-  return isNear(read.address)
+export function fromUntoldProxy(read: AddressRead, words: readonly string[]): boolean {
+  return !read.said && read.address !== null && words.length > 0 && isNear(read.address)
 }

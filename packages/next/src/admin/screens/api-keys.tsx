@@ -117,7 +117,7 @@ export async function ApiKeysScreen({ kernel, user: me, searchParams }: ScreenCo
             <FormField
               label="Only from"
               htmlFor="key-addresses"
-              description="Addresses or ranges it may be used from, such as 203.0.113.7 or 203.0.113.0/24, one to a line. Empty: from anywhere. Behind a reverse proxy this is the caller’s address as your proxy reports it (CMS_TRUST_PROXY with CMS_ADDRESS_HEADER). This server’s own address (127.0.0.1) or a private network’s can be listed only once the site knows what stands in front of it: those two settings behind a proxy, or CMS_DIRECT=1 where there is none."
+              description="Addresses or ranges it may be used from, such as 203.0.113.7 or 203.0.113.0/24, one to a line. Empty: from anywhere. Behind a reverse proxy this is the caller’s address as your proxy reports it (CMS_TRUST_PROXY with CMS_ADDRESS_HEADER), and is only as good as that proxy setting the header on every request. This server’s own address (127.0.0.1) or a private network’s can be listed only where callers reach the site directly and it was told so: CMS_DIRECT=1, which under cms serve goes in the environment of cms serve. Behind any other proxy such an address is never taken: a key can’t be limited to the server or its network there."
             >
               <textarea id="key-addresses" name="addresses" rows={3} className="regular-text" />
             </FormField>

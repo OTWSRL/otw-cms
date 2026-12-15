@@ -1,23 +1,51 @@
 import { FormButton, Notice } from '@otwdesign/admin-ui'
-import type { Flash, Kernel } from '@otwdesign/core'
+import { staleServeNotice, type Flash, type Kernel, type UpdateOverview } from '@otwdesign/core'
 import type { AdminTitleAction } from '@otwdesign/sdk'
 import type { ReactNode } from 'react'
 import { getKernel } from '../runtime/kernel'
 import { getCurrentUser } from '../runtime/session'
 import { Slot } from '../site/slot'
+import { updateOverview } from './update-overview'
 
 /** `Plugins · Admin · My Site`; without a page, the template for one. */
 export function adminTitle(site: string, page = '%s'): string {
   return `${page} · Admin · ${site}`
 }
 
+/**
+ * Shown on every admin screen, to those who run updates, while the `cms serve` in front of
+ * the site is older than the site: an update from the admin replaced the site and not it, so
+ * the proxy in front is still the older one. Not on the Updates screen alone: whoever makes
+ * an API key or adds a plugin in that window is on another screen.
+ */
+export function StaleServe({
+  overview,
+  siteVersion,
+}: {
+  overview: UpdateOverview | null
+  siteVersion: string
+}) {
+  const stale =
+    overview?.channel === 'serve' ? staleServeNotice(overview.serveVersion, siteVersion) : null
+  if (!stale) return null
+  return (
+    <Notice type="warning" title="cms serve itself is older than this site">
+      <p>{stale}</p>
+    </Notice>
+  )
+}
+
 /** What plugins want every admin user to see, like WordPress's `admin_notices`. */
-async function AdminNotices() {
+export async function AdminNotices() {
   const [kernel, user] = await Promise.all([getKernel(), getCurrentUser()])
   if (!user) return null
   const waiting = kernel.databaseUpdates
+  // The answer the menu's counts came from, asked once for the request; `null` for anyone
+  // who may not run updates.
+  const overview = await updateOverview(kernel, user)
   return (
     <>
+      <StaleServe overview={overview} siteVersion={kernel.coreVersion} />
       {waiting.length > 0 && kernel.can(user, 'core.manage_plugins') && (
         // WooCommerce's notice after an update, for sites that migrate at deploy.
         <Notice type="warning" title="Database update required">

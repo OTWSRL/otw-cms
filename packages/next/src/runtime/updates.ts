@@ -1,4 +1,9 @@
-import type { Env, UpdateOverview, UpdateService } from '@otwdesign/core'
+import {
+  staleServeNotice,
+  type Env,
+  type UpdateOverview,
+  type UpdateService,
+} from '@otwdesign/core'
 import { ActionError } from '@otwdesign/sdk'
 
 type Fetch = typeof fetch
@@ -205,6 +210,29 @@ export function githubUpdates(
  * How this site applies updates: `cms serve`'s supervisor when it started this release, a GitHub
  * workflow when the repository is configured, otherwise none (the admin shows the commands).
  */
+/**
+ * Says, in the start's own log, when the `cms serve` in front of this release is older than
+ * the release. An update from the admin replaces the site and not `cms serve`: until someone
+ * installs on the server and starts it again, the proxy in front is the older one, with the
+ * older one's reading of who is asking. Only the newer of the two can say so, and only an
+ * administrator who opens the admin would read it on a screen.
+ */
+export async function sayStaleServe(
+  env: Env,
+  siteVersion: string,
+  say: (line: string) => void = console.error,
+  service: UpdateService | undefined = env.CMS_SUPERVISOR_URL
+    ? updateServiceFromEnv(env)
+    : undefined,
+): Promise<void> {
+  if (!service) return
+  // A cms serve that doesn't answer has other things said of it, where they are asked for.
+  const overview = await service.overview().catch(() => null)
+  if (overview?.channel !== 'serve') return
+  const stale = staleServeNotice(overview.serveVersion, siteVersion)
+  if (stale) say(`[cms] ${stale}`)
+}
+
 export function updateServiceFromEnv(env: Env): UpdateService | undefined {
   if (env.CMS_SUPERVISOR_URL && env.CMS_SUPERVISOR_TOKEN) {
     return supervisorUpdates(env.CMS_SUPERVISOR_URL, env.CMS_SUPERVISOR_TOKEN)

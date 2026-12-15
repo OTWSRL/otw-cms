@@ -61,8 +61,10 @@ describe('proxySettings', () => {
     expect(proxySettings({})).toEqual({
       trustProxy: false,
       addressFromProxy: false,
+      addressFromPlatform: false,
       addressHeader: undefined,
       direct: false,
+      nearFromProxy: false,
       notices: [],
     })
   })
@@ -72,8 +74,10 @@ describe('proxySettings', () => {
       expect(proxySettings({ CMS_TRUST_PROXY: yes, CMS_ADDRESS_HEADER: 'x-real-ip' })).toEqual({
         trustProxy: true,
         addressFromProxy: true,
+        addressFromPlatform: false,
         addressHeader: 'x-real-ip',
         direct: false,
+        nearFromProxy: false,
         notices: [],
       })
     }
@@ -83,14 +87,23 @@ describe('proxySettings', () => {
     expect(proxySettings({ VERCEL: '1' })).toEqual({
       trustProxy: false,
       addressFromProxy: true,
+      // Vercel's own word: believed where nothing notes how a request arrived, and not from a
+      // request that arrives straight from the internet, which on Vercel none does.
+      addressFromPlatform: true,
       addressHeader: 'x-forwarded-for',
       direct: false,
+      nearFromProxy: false,
       notices: [],
     })
-    // The operator's own name wins there too.
-    expect(proxySettings({ VERCEL: '1', CMS_ADDRESS_HEADER: 'x-real-ip' }).addressHeader).toBe(
-      'x-real-ip',
-    )
+    // The operator's own name wins there too, and is then their word, not the platform's.
+    expect(proxySettings({ VERCEL: '1', CMS_ADDRESS_HEADER: 'x-real-ip' })).toMatchObject({
+      addressHeader: 'x-real-ip',
+      addressFromPlatform: false,
+    })
+    expect(
+      proxySettings({ VERCEL: '1', CMS_TRUST_PROXY: '1', CMS_ADDRESS_HEADER: 'x-forwarded-for' })
+        .addressFromPlatform,
+    ).toBe(false)
     // Only Vercel's own value is Vercel.
     expect(proxySettings({ VERCEL: 'true' }).addressFromProxy).toBe(false)
     expect(proxySettings({ VERCEL: '1', VERCEL_ENV: 'production' }).addressFromProxy).toBe(true)
@@ -102,8 +115,10 @@ describe('proxySettings', () => {
     expect(proxySettings({ VERCEL: '1', VERCEL_ENV: 'development' })).toEqual({
       trustProxy: false,
       addressFromProxy: false,
+      addressFromPlatform: false,
       addressHeader: undefined,
       direct: false,
+      nearFromProxy: false,
       notices: [expect.stringContaining('an environment brought from Vercel, not Vercel')],
     })
   })
@@ -145,12 +160,31 @@ describe('proxySettings', () => {
 })
 
 describe('CMS_DIRECT', () => {
-  it('is the operator’s word that nothing stands in front of the site', () => {
+  const SAID_BACK = 'CMS_DIRECT=1: the site takes it that nothing stands in front of it'
+
+  it('is the operator’s word that nothing stands in front of the site, said back at every start', () => {
+    // A word nothing checks, against what requests may show: whoever starts the site reads it
+    // again each time, with what it holds only for.
     for (const yes of ['1', 'true', ' 1 ']) {
-      expect(proxySettings({ CMS_DIRECT: yes })).toMatchObject({ direct: true, notices: [] })
+      const read = proxySettings({ CMS_DIRECT: yes })
+      expect(read).toMatchObject({ direct: true, nearFromProxy: false })
+      expect(read.notices, yes).toEqual([expect.stringContaining(SAID_BACK)])
+      expect(read.notices[0]).toContain(
+        'only with no proxy, load balancer, tunnel or container’s published port passing requests on',
+      )
     }
-    for (const no of ['', '0', 'false', 'yes']) {
-      expect(proxySettings({ CMS_DIRECT: no }).direct, no).toBe(false)
+    for (const no of ['', '0', 'false']) {
+      expect(proxySettings({ CMS_DIRECT: no }), no).toMatchObject({ direct: false, notices: [] })
+    }
+  })
+
+  it('says so where it holds a yes the site doesn’t read as one', () => {
+    for (const typed of ['yes', 'TRUE', 'on', '2']) {
+      const read = proxySettings({ CMS_DIRECT: typed })
+      expect(read.direct, typed).toBe(false)
+      expect(read.notices, typed).toEqual([
+        expect.stringContaining(`CMS_DIRECT holds “${typed}”, which is not read as yes`),
+      ])
     }
   })
 
@@ -160,15 +194,52 @@ describe('CMS_DIRECT', () => {
       CMS_TRUST_PROXY: '1',
       CMS_ADDRESS_HEADER: 'x-real-ip',
     })
-    expect(beside.direct).toBe(false)
+    expect(beside).toMatchObject({ direct: false, nearFromProxy: false })
     expect(beside.notices).toEqual([
       expect.stringContaining('CMS_TRUST_PROXY says a proxy of yours does: the proxy is believed'),
     ])
     const onVercel = proxySettings({ CMS_DIRECT: '1', VERCEL: '1' })
-    expect(onVercel.direct).toBe(false)
+    expect(onVercel).toMatchObject({ direct: false, nearFromProxy: false })
     expect(onVercel.notices).toEqual([
       expect.stringContaining('Vercel does: the proxy is believed'),
     ])
+  })
+
+  it('beside the proxy of cms serve is cms serve’s own word, handed to its release', () => {
+    // `cms serve` starts each release with CMS_TRUST_PROXY=1 for its own proxy, and with
+    // CMS_DIRECT=1 where it was itself told nothing stands in front of it: its header then
+    // names a caller on this machine or a private network as that caller.
+    const release = {
+      CMS_SUPERVISOR_URL: 'http://127.0.0.1:5000',
+      CMS_SUPERVISOR_TOKEN: 'token',
+      CMS_TRUST_PROXY: '1',
+      CMS_ADDRESS_HEADER: 'x-real-ip',
+    }
+    expect(proxySettings({ ...release, CMS_DIRECT: '1' })).toEqual({
+      trustProxy: true,
+      addressFromProxy: true,
+      addressFromPlatform: false,
+      addressHeader: 'x-real-ip',
+      direct: false,
+      nearFromProxy: true,
+      // `cms serve` said it at its own start: the release says nothing more.
+      notices: [],
+    })
+    // Told nothing, cms serve hands on an empty value.
+    expect(proxySettings({ ...release, CMS_DIRECT: '' })).toMatchObject({
+      nearFromProxy: false,
+      notices: [],
+    })
+    // Without both halves of what cms serve gives a release, it isn't cms serve.
+    for (const missing of [
+      'CMS_SUPERVISOR_URL',
+      'CMS_SUPERVISOR_TOKEN',
+      'CMS_TRUST_PROXY',
+    ] as const) {
+      const env: Record<string, string> = { ...release, CMS_DIRECT: '1' }
+      delete env[missing]
+      expect(proxySettings(env).nearFromProxy, missing).toBe(false)
+    }
   })
 })
 

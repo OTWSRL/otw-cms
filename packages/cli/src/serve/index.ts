@@ -9,7 +9,7 @@ import { loadEnv } from '../site.ts'
 import { detectPackageManager, packageName, planInstall, planRemove, planSite } from '../update.ts'
 import { ControlError, createControlServer } from './control.ts'
 import { startRelease } from './processes.ts'
-import { createProxy, proxyOptionsFromEnv, RELEASE_ADDRESS_ENV } from './proxy.ts'
+import { createProxy, proxyOptionsFromEnv, releaseAddressEnv } from './proxy.ts'
 import { buildRelease, migrateRelease, removeRelease, writeBack } from './releases.ts'
 import { backupDatabase, loadState, restoreDatabase, saveState } from './state.ts'
 import { Supervisor, type Log } from './supervisor.ts'
@@ -76,24 +76,27 @@ export const OWN_VERSION = (
 /**
  * What every release is started with beside the site's own environment: where `cms serve`
  * listens for it, and that the proxy in front is `cms serve`'s own, which says who is asking
- * in `X-Real-IP` whatever a proxy further out writes.
+ * in `X-Real-IP` whatever a proxy further out writes. `direct` is whether `cms serve` itself
+ * was told that nothing stands in front of it (`proxyOptionsFromEnv()`).
  */
 export function releaseEnvironment({
   controlUrl,
   token,
   dataDir,
   uploadsDir,
+  direct,
 }: {
   controlUrl: string
   token: string
   /** The embedded database's folder; `null` with Postgres. */
   dataDir: string | null
   uploadsDir: string
+  direct: boolean
 }): Record<string, string> {
   return {
     CMS_SUPERVISOR_URL: controlUrl,
     CMS_SUPERVISOR_TOKEN: token,
-    ...RELEASE_ADDRESS_ENV,
+    ...releaseAddressEnv(direct),
     // Every release uses the site's database and uploads, wherever its own copy of the code is.
     ...(dataDir === null ? {} : { CMS_DATA_DIR: dataDir }),
     CMS_UPLOADS_DIR: uploadsDir,
@@ -111,9 +114,9 @@ export function publicProxy(
   target: () => number | null,
   output: (line: string) => void,
 ) {
-  const { outerProxy, addressHeader, notices } = proxyOptionsFromEnv(env)
+  const { outerProxy, direct, addressHeader, notices } = proxyOptionsFromEnv(env)
   for (const notice of notices) output(notice)
-  return createProxy(target, { outerProxy, addressHeader, warn: output })
+  return createProxy(target, { outerProxy, direct, addressHeader, warn: output })
 }
 
 /** What the supervisor is told of where it runs: the database's kind, and its own version. */
@@ -148,6 +151,8 @@ export async function serve(options: ServeOptions): Promise<void> {
     token,
     dataDir: database === 'embedded' ? dataDir : null,
     uploadsDir: resolve(root, env.CMS_UPLOADS_DIR || '.data/uploads'),
+    // The same reading the public proxy goes by: both are told by the one environment.
+    direct: proxyOptionsFromEnv(env).direct,
   })
 
   const supervisor = new Supervisor(

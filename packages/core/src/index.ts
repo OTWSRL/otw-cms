@@ -89,13 +89,19 @@ export {
   addressHeaderName,
   addressNotices,
   addressSaid,
+  PROXY_HEADERS,
   UNKNOWN_VISITOR,
 } from './tracing'
 export {
+  addressForList,
   fromConnection,
+  isNear,
+  proxyWords,
   readAddress,
   watchClientAddresses,
   type AddressRead,
+  type AddressRefusal,
+  type Front,
 } from './client-address'
 export {
   DatabaseUpdateRequiredError,

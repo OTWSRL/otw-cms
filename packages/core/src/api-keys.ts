@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { BlockList, isIP } from 'node:net'
 import type { ApiKey, ApiScope, ScopeDefinition, User } from '@otwdesign/sdk'
 import { sql } from 'drizzle-orm'
-import { rangeIsNear } from './client-address'
+import { rangeIsNear } from './near'
 import type { DatabaseContext } from './database'
 
 /*
@@ -159,16 +159,26 @@ export interface ApiKeyServiceOptions {
   getUser(id: string): Promise<User | null>
   now?: () => Date
   /**
-   * Whether the site was told what stands in front of it: a proxy it trusts, or nothing.
-   * Where it wasn't, a connection from this machine or a private network may be a proxy's,
-   * with every caller behind it: a list of allowed addresses can't name such an address.
+   * Whether a list of allowed addresses can name this machine or a private network, and why
+   * not where it can't:
+   * - `'yes'`: the site was told nothing stands in front of it (`CMS_DIRECT`), itself or by
+   *   `cms serve`, so such an address is a caller's own;
+   * - `'untold'`: it was told nothing at all: a connection from such an address may be a
+   *   proxy's, with every caller behind it;
+   * - `'proxied'`: a proxy says who is asking, in a header, and a header that names such an
+   *   address is never believed.
+   * Defaults to `'untold'`.
    */
-  knowsItsFront?: boolean
+  near?: 'yes' | 'untold' | 'proxied'
 }
 
-/** What an owner is told when a list names such an address and the site can't take it. */
+/** What an owner is told when a list names such an address and the site was told nothing. */
 export const NEAR_ADDRESS_HELP =
-  'The site doesn’t know what stands in front of it, and behind a proxy every caller would come from such an address. Tell it first: CMS_TRUST_PROXY=1 with CMS_ADDRESS_HEADER behind a proxy of yours, or CMS_DIRECT=1 where callers reach the site directly.'
+  'The site wasn’t told what stands in front of it, and behind a proxy every caller would come from such an address. Where callers reach the site directly, with no proxy, load balancer, tunnel or container’s published port in between, say so with CMS_DIRECT=1 (under cms serve, in its environment). Behind a proxy such an address is never taken.'
+
+/** And where a proxy says who is asking. */
+export const NEAR_BEHIND_PROXY_HELP =
+  'Behind a proxy the site takes no such address from the proxy’s header: a visitor can write it where the proxy passes the header on. List the callers’ public addresses. (Under cms serve with nothing else in front of it, CMS_DIRECT=1 in its environment makes cms serve’s own word for a direct caller good.)'
 
 export function createApiKeyService(options: ApiKeyServiceOptions) {
   const { db, scopes } = options
@@ -222,9 +232,9 @@ export function createApiKeyService(options: ApiKeyServiceOptions) {
         const parsed = parseAddress(each)
         if (!parsed) {
           invalid(`“${each.slice(0, 60)}” isn’t an address or a range such as 203.0.113.0/24.`)
-        } else if (!options.knowsItsFront && rangeIsNear(parsed.address, parsed.prefix)) {
+        } else if (options.near !== 'yes' && rangeIsNear(parsed.address, parsed.prefix)) {
           invalid(
-            `“${each.slice(0, 60)}” is this server or a private network. ${NEAR_ADDRESS_HELP}`,
+            `“${each.slice(0, 60)}” is, or takes in, this server or a private network. ${options.near === 'proxied' ? NEAR_BEHIND_PROXY_HELP : NEAR_ADDRESS_HELP}`,
           )
         }
       }

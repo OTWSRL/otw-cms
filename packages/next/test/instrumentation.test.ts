@@ -17,11 +17,32 @@ vi.mock('@otwdesign/core', async (original) => ({
   },
 }))
 
+// What it asks of the `cms serve` in front of it is watched, and asks nobody.
+const stale = vi.hoisted(() => ({ calls: [] as [unknown, unknown][] }))
+vi.mock('../src/runtime/updates', () => ({
+  sayStaleServe: async (env: unknown, version: unknown) => {
+    stale.calls.push([env, version])
+  },
+}))
+
 afterEach(() => {
   vi.unstubAllEnvs()
   vi.resetModules()
   loaded.tracing = false
   watched.calls = 0
+  stale.calls.length = 0
+})
+
+it('asks, as the server starts, whether the cms serve in front of it is older than the site', async () => {
+  vi.stubEnv('NEXT_RUNTIME', 'nodejs')
+  const { register } = await import('../src/instrumentation')
+  await register()
+  const { CORE_VERSION } = await import('@otwdesign/core')
+  // With the site's own environment, where cms serve put its address, and the site's version.
+  expect(stale.calls).toEqual([[process.env, CORE_VERSION]])
+  vi.stubEnv('NEXT_RUNTIME', 'edge')
+  await register()
+  expect(stale.calls).toHaveLength(1)
 })
 
 it('loads nothing Node-only on the Edge runtime', async () => {

@@ -1,8 +1,13 @@
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { readFileSync } from 'node:fs'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { addressHeaderName, fromConnection, readAddress } from '@otwdesign/core'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import {
   OWN_VERSION,
   publicProxy,
@@ -35,27 +40,36 @@ const release = () =>
 
 describe('what a release is started with', () => {
   it('tells it that cms serve says who is asking, and in which header', () => {
-    const env = releaseEnvironment({
+    const told = {
       controlUrl: 'http://127.0.0.1:4999',
       token: 'a-token',
       dataDir: '/site/.data/pglite',
       uploadsDir: '/site/.data/uploads',
-    })
+    }
+    const env = releaseEnvironment({ ...told, direct: false })
     expect(env).toEqual({
       CMS_SUPERVISOR_URL: 'http://127.0.0.1:4999',
       CMS_SUPERVISOR_TOKEN: 'a-token',
       // Without these two a release counts every visitor of the site as one.
       CMS_TRUST_PROXY: '1',
       CMS_ADDRESS_HEADER: 'x-real-ip',
-      // And never "nothing is in front", whatever the site's own .env says: cms serve is.
+      // And never "nothing is in front" by the site's own .env: cms serve is. Only where
+      // cms serve itself was told that nothing stands in front of it.
       CMS_DIRECT: '',
       CMS_DATA_DIR: '/site/.data/pglite',
       CMS_UPLOADS_DIR: '/site/.data/uploads',
     })
+    expect(releaseEnvironment({ ...told, direct: true }).CMS_DIRECT).toBe('1')
     // With Postgres the release has no folder of the embedded database's to be told of.
     expect(
       'CMS_DATA_DIR' in
-        releaseEnvironment({ controlUrl: 'u', token: 't', dataDir: null, uploadsDir: '/u' }),
+        releaseEnvironment({
+          controlUrl: 'u',
+          token: 't',
+          dataDir: null,
+          uploadsDir: '/u',
+          direct: false,
+        }),
     ).toBe(false)
     // A release started with them reads a visitor from what cms serve writes.
     const read = fromConnection('127.0.0.1', () =>
@@ -139,3 +153,179 @@ describe('what the supervisor is told of itself', () => {
     expect(supervisorOptions('embedded')).toEqual({ database: 'embedded', ownVersion: version })
   })
 })
+
+// The whole program, started as an operator starts it, in front of a site whose `next` is a
+// stand-in that answers with what it was started with and what reached it. `serve()` itself
+// joins the parts above: a line left out there fails no part's own test.
+describe('cms serve, running', () => {
+  const BIN = fileURLToPath(new URL('../bin/cms.js', import.meta.url))
+  const { version } = JSON.parse(
+    readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
+  ) as { version: string }
+  let top: string
+  const running: ChildProcess[] = []
+
+  const STAND_IN = `const http = require('node:http')
+const port = Number(process.argv[process.argv.indexOf('--port') + 1])
+const said = async () => {
+  const answer = await fetch(process.env.CMS_SUPERVISOR_URL + '/status', {
+    headers: { authorization: 'Bearer ' + process.env.CMS_SUPERVISOR_TOKEN },
+  })
+  return answer.json()
+}
+http
+  .createServer(async (request, response) => {
+    const status = request.url === '/who' ? await said().catch((error) => ({ error: String(error) })) : {}
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(
+      JSON.stringify({
+        realIp: request.headers['x-real-ip'] ?? null,
+        forwardedFor: request.headers['x-forwarded-for'] ?? null,
+        trustProxy: process.env.CMS_TRUST_PROXY ?? null,
+        addressHeader: process.env.CMS_ADDRESS_HEADER ?? null,
+        direct: process.env.CMS_DIRECT ?? null,
+        serveVersion: status.serveVersion ?? null,
+        database: status.database ?? null,
+      }),
+    )
+  })
+  .listen(port, '127.0.0.1')
+`
+
+  beforeAll(async () => {
+    top = await mkdtemp(join(tmpdir(), 'cms-serve-running-'))
+    const write = async (file: string, text: string) => {
+      await mkdir(dirname(join(top, file)), { recursive: true })
+      await writeFile(join(top, file), text)
+    }
+    await write('fake-next/package.json', '{"name":"next","version":"16.4.6"}')
+    await write('fake-next/dist/bin/next', STAND_IN)
+    await write(
+      'site/package.json',
+      JSON.stringify({
+        name: 'site',
+        private: true,
+        scripts: { build: 'node -e ""' },
+        dependencies: { next: 'file:../fake-next' },
+      }),
+    )
+    await write('site/cms.config.json', '{"plugins":[]}')
+    execFileSync('npm', ['install'], { cwd: join(top, 'site'), env: quietNpm(top), stdio: 'pipe' })
+  }, 120_000)
+
+  afterEach(async () => {
+    await Promise.all(running.splice(0).map(stopped))
+  })
+  afterAll(() => rm(top, { recursive: true, force: true }))
+
+  /** `cms serve` for the site, with `env` beside what npm needs; resolves once it serves. */
+  async function serving(env: Record<string, string>) {
+    const port = await freePort()
+    const child = spawn(
+      process.execPath,
+      [
+        BIN,
+        'serve',
+        '--root',
+        join(top, 'site'),
+        '--port',
+        String(port),
+        '--hostname',
+        '127.0.0.1',
+      ],
+      { env: { ...quietNpm(top), ...env }, stdio: ['ignore', 'pipe', 'pipe'] },
+    )
+    running.push(child)
+    let output = ''
+    for (const stream of [child.stdout, child.stderr]) {
+      stream.setEncoding('utf8').on('data', (chunk: string) => (output += chunk))
+    }
+    const deadline = Date.now() + 90_000
+    while (!output.includes(`cms: serving on http://127.0.0.1:${port}`)) {
+      if (child.exitCode !== null)
+        throw new Error(`cms serve ended (${child.exitCode}):\n${output}`)
+      if (Date.now() > deadline) throw new Error(`cms serve never served:\n${output}`)
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+    const ask = (path: string, headers: Record<string, string> = {}) =>
+      fetch(`http://127.0.0.1:${port}${path}`, { headers }).then(
+        (response) => response.json() as Promise<Record<string, string | null>>,
+      )
+    return { ask, output: () => output }
+  }
+
+  it(
+    'starts its release behind its own proxy, told who is asking, and is the version it says',
+    { timeout: 150_000 },
+    async () => {
+      const { ask, output } = await serving({})
+      const who = await ask('/who')
+      // What every release is started with: this proxy says who is asking, in X-Real-IP.
+      expect(who).toMatchObject({ trustProxy: '1', addressHeader: 'x-real-ip', direct: '' })
+      // What the supervisor says of itself to the site it serves.
+      expect(who).toMatchObject({ serveVersion: version, database: 'embedded' })
+      // A connection from this machine with nothing told is nobody's, whatever it carries,
+      // and a proxy's word in it is reported through cms serve's own output.
+      expect(who.realIp).toBe('100::1')
+      expect((await ask('/', { 'x-real-ip': '203.0.113.7' })).realIp).toBe('100::1')
+      expect(output()).toContain('CMS_ADDRESS_HEADER names no header')
+    },
+  )
+
+  it(
+    'reads what stands in front of it from its environment, and hands the release the same',
+    { timeout: 150_000 },
+    async () => {
+      // Told nothing stands in front: said back at the start, a local caller is itself, the
+      // release is told so, and a proxy's headers from this machine contradict it.
+      const direct = await serving({ CMS_DIRECT: '1' })
+      expect(direct.output()).toContain(
+        'cms: CMS_DIRECT=1: cms serve takes it that nothing stands in front of it',
+      )
+      expect(await direct.ask('/')).toMatchObject({ realIp: '127.0.0.1', direct: '1' })
+      expect((await direct.ask('/', { 'x-forwarded-for': '203.0.113.7' })).realIp).toBe('100::1')
+      expect(direct.output()).toContain('CMS_DIRECT=1 says nothing stands in front of cms serve')
+      await Promise.all(running.splice(0).map(stopped))
+
+      // Told a proxy of the operator's is in front, and which header it writes.
+      const proxied = await serving({ CMS_TRUST_PROXY: '1', CMS_ADDRESS_HEADER: 'x-forwarded-for' })
+      expect(await proxied.ask('/', { 'x-forwarded-for': '6.6.6.6, 203.0.113.7' })).toMatchObject({
+        realIp: '203.0.113.7',
+        forwardedFor: '203.0.113.7',
+        direct: '',
+      })
+    },
+  )
+})
+
+/** An environment in which npm reaches nothing and says nothing of itself. */
+function quietNpm(home: string): Record<string, string> {
+  return {
+    PATH: process.env.PATH ?? '',
+    HOME: home,
+    npm_config_cache: join(home, 'npm-cache'),
+    npm_config_registry: 'http://127.0.0.1:9/',
+    npm_config_offline: 'true',
+    npm_config_update_notifier: 'false',
+    npm_config_fund: 'false',
+    npm_config_audit: 'false',
+  }
+}
+
+async function freePort(): Promise<number> {
+  const probe = createServer()
+  await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve))
+  const { port } = probe.address() as AddressInfo
+  await new Promise((resolve) => probe.close(resolve))
+  return port
+}
+
+/** Tells a `cms serve` to stop, as a process manager does, and waits until it has. */
+async function stopped(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return
+  const gone = new Promise<void>((resolve) => child.once('exit', () => resolve()))
+  child.kill('SIGTERM')
+  const late = setTimeout(() => child.kill('SIGKILL'), 20_000)
+  await gone
+  clearTimeout(late)
+}
