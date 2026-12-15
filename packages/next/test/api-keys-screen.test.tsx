@@ -1,0 +1,52 @@
+import type { ApiKey } from '@otwdesign/sdk'
+import { describe, expect, it, vi } from 'vitest'
+
+// The screen is a server component; here only what it says of a key is read.
+vi.mock('server-only', () => ({}))
+import { from, works } from '../src/admin/screens/api-keys'
+
+// A key made before 1.26.0 may be limited to this server or a private network. No caller is
+// taken to come from there any more, so the screen says what such a key still does.
+
+const key = (allowedAddresses: string[], expiresAt: Date | null = null): ApiKey =>
+  ({
+    id: 'k1',
+    userId: 'u1',
+    name: 'Job',
+    prefix: 'otw_abcd',
+    scopes: ['shop.orders:read'],
+    allowedAddresses,
+    expiresAt,
+    lastUsedAt: null,
+    createdAt: new Date('2026-12-01T00:00:00Z'),
+  }) as ApiKey
+
+describe('a key on Users › API Keys', () => {
+  it('works from nowhere where its list names only private addresses, and says what to do', () => {
+    for (const list of [['127.0.0.1'], ['::1', '10.0.0.0/8'], ['192.168.1.0/24', 'fd00::/8']]) {
+      expect(works(key(list)), list.join(' ')).toBe(
+        'From nowhere: its list names only private addresses, which are no longer taken. Make a key without a list for a caller on the server.',
+      )
+    }
+    // A public address beside them: it still works from there.
+    expect(works(key(['127.0.0.1', '203.0.113.9']))).toBe('Until revoked')
+    expect(works(key([]))).toBe('Until revoked')
+    // An expired key is expired first.
+    expect(works(key(['127.0.0.1'], new Date('2026-01-01')), Date.parse('2026-12-15'))).toBe(
+      'Expired',
+    )
+    expect(works(key(['203.0.113.9'], new Date('2027-01-01')), Date.parse('2026-12-15'))).toBe(
+      'Until 2027-01-01',
+    )
+  })
+
+  it('marks each entry of its list that no caller matches any more', () => {
+    expect(from(key([]))).toBe('Anywhere')
+    expect(from(key(['203.0.113.0/24', '2001:db8::1']))).toBe('203.0.113.0/24, 2001:db8::1')
+    expect(from(key(['127.0.0.1', '203.0.113.9', '10.0.0.0/8']))).toBe(
+      '127.0.0.1 (private: no longer taken), 203.0.113.9, 10.0.0.0/8 (private: no longer taken)',
+    )
+    // A range that takes such addresses in is one of them.
+    expect(from(key(['0.0.0.0/0']))).toBe('0.0.0.0/0 (private: no longer taken)')
+  })
+})
