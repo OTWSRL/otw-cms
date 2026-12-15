@@ -10,6 +10,20 @@ const PATH = '/admin/plugins/new'
 /** How long a search's results are reused: npm's index doesn't change by the minute. */
 const SEARCH_TTL_SECONDS = 600
 
+/** What a site that can’t add a plugin from the admin is told to type instead. */
+export function CannotInstall() {
+  return (
+    <Notice type="info" title="Plugins can’t be added from here on this site.">
+      <p>
+        Adding a plugin rebuilds the site, which the admin can do when the site runs under{' '}
+        <code>cms serve</code> or builds from a GitHub repository. Here, whoever deploys the site
+        runs <code>npx otw-cms plugin add</code> with the plugin’s package name in the site’s
+        folder, then rebuilds.
+      </p>
+    </Notice>
+  )
+}
+
 /**
  * plugin-install.php: plugins on npm, which is the directory, found by the keyword they're
  * tagged with, and any plugin by its package name. Installing rebuilds the site, so it's offered
@@ -33,16 +47,7 @@ export async function PluginInstallScreen({ kernel, searchParams: params }: Scre
 
   return (
     <AdminScreen title="Add Plugins" flash={kernel.readFlash(params.flash)}>
-      {!canInstall && (
-        <Notice type="info" title="Plugins can’t be added from here on this site.">
-          <p>
-            Adding a plugin rebuilds the site, which the admin can do when the site runs under{' '}
-            <code>cms serve</code> or builds from a GitHub repository. Here, whoever deploys the
-            site runs <code>npx otw-cms plugin add</code> with the plugin’s package name in the
-            site’s folder, then rebuilds.
-          </p>
-        </Notice>
-      )}
+      {!canInstall && <CannotInstall />}
       <p>
         Plugins are npm packages. The ones listed here are tagged <code>otw-cms-plugin</code> on
         npm; any other is added by its package name, below. A plugin is code that runs on your

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { LAYOUTS } from '../../cli/test/workspace-layouts.ts'
 
 // What `npx otw-cms` ends at where a site's own otw-cms isn't installed. It is the one package
 // on npm under that name, so it must be safe to end at: with a site's secrets in the
@@ -78,33 +79,45 @@ describe('the otw-cms package', () => {
     expect(run(['migrate', '--fail']).status).toBe(7)
   })
 
-  it('looks in the folder it was run in, and in no folder above it', async () => {
-    // A command installed in a folder above is another site's, or nobody's.
+  it.each(LAYOUTS)('above the folder, $name: found $found', async ({ files, site, found }) => {
+    // The same table a site's own launcher is asked: a workspace whose own list names the
+    // folder installs for it (npm keeps a member's packages in the workspace's root), and
+    // nothing else above is the folder's: another site's command, or nobody's.
     await olderSite()
-    const inside = join(folder, 'elsewhere', 'deeper')
-    await mkdir(inside, { recursive: true })
-    const ran = run(['update'], inside)
-    expect(ran.status).toBe(1)
-    expect(ran.stderr).toContain('no OTW CMS site is installed in this folder')
-    expect((await readdir(folder)).sort()).toEqual(['elsewhere', 'node_modules'])
-  })
-
-  it('finds the command of a workspace the folder is a member of', async () => {
-    // npm keeps a member's packages in the workspace's root: a site made before 1.26.0 that
-    // lives in one has nothing in its own node_modules, and is a site all the same.
-    await olderSite()
-    await writeFile(join(folder, 'package.json'), '{"workspaces":["apps/*"]}')
-    const member = join(folder, 'apps', 'site')
+    for (const [file, text] of Object.entries(files)) {
+      await mkdir(dirname(join(folder, file)), { recursive: true })
+      await writeFile(join(folder, file), text)
+    }
+    const member = join(folder, ...site.split('/'))
     await mkdir(member, { recursive: true })
     const ran = run(['update', '--check'], member)
-    expect(ran.status).toBe(0)
-    const got = JSON.parse(await readFile(join(member, 'ran.json'), 'utf8'))
-    expect(got.args).toEqual(['update', '--check'])
-    // pnpm says a workspace in a file of its own.
-    await writeFile(join(folder, 'package.json'), '{"name":"root"}')
-    expect(run(['update'], member).status).toBe(1)
-    await writeFile(join(folder, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n')
-    expect(run(['update'], member).status).toBe(0)
+    if (found) {
+      expect(ran.status).toBe(0)
+      const got = JSON.parse(await readFile(join(member, 'ran.json'), 'utf8'))
+      expect(got.args).toEqual(['update', '--check'])
+    } else {
+      expect(ran.status).toBe(1)
+      expect(ran.stderr).toContain('no OTW CMS site is installed in this folder')
+      expect(await readdir(member)).toEqual([])
+    }
+  })
+
+  it('ends as its command ended when a signal ended it, never as if all was well', async () => {
+    await mkdir(join(folder, 'node_modules', '@otwdesign', 'cli', 'bin'), { recursive: true })
+    await writeFile(
+      join(folder, 'node_modules', '@otwdesign', 'cli', 'package.json'),
+      '{"type":"module"}',
+    )
+    for (const signal of ['SIGTERM', 'SIGINT', 'SIGKILL'] as const) {
+      await writeFile(
+        join(folder, 'node_modules', '@otwdesign', 'cli', 'bin', 'cms.js'),
+        `process.kill(process.pid, '${signal}')\nsetInterval(() => {}, 1000)\n`,
+      )
+      const ran = run(['migrate'])
+      // A migration that was killed half way is not one that ran.
+      expect(ran.status, signal).not.toBe(0)
+      expect(ran.signal, signal).toBe(signal)
+    }
   })
 
   it('passes a stop on to the command it started, and ends as the command ended', async () => {

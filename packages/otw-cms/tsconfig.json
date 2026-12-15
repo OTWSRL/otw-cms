@@ -2,7 +2,9 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "allowJs": true,
-    "checkJs": true
+    "checkJs": true,
+    // Its tests share a table with the CLI's, which names files by their .ts ending.
+    "allowImportingTsExtensions": true
   },
   "include": ["bin", "test"]
 }

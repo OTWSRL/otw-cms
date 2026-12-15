@@ -1,4 +1,4 @@
-import { access, mkdir, readFile, rmdir, unlink, writeFile } from 'node:fs/promises'
+import { access, lstat, mkdir, readFile, rmdir, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join, posix, relative, resolve, sep } from 'node:path'
 import type { Brand } from '@otwdesign/core'
 import { LAUNCHER_FILE, LAUNCHER_LINES } from './launcher.ts'
@@ -351,6 +351,13 @@ async function exists(path: string): Promise<boolean> {
   )
 }
 
+async function isLink(path: string): Promise<boolean> {
+  return lstat(path).then(
+    (entry) => entry.isSymbolicLink(),
+    () => false,
+  )
+}
+
 async function anyExists(root: string, paths: readonly string[]): Promise<boolean> {
   for (const path of paths) if (await exists(join(root, ...path.split('/')))) return true
   return false
@@ -407,6 +414,12 @@ export async function generate({
   for (const managed of managedFiles(config, layout, admin, templates, proxy)) {
     if (clashing.has(managed.path)) continue
     const target = join(root, ...managed.path.split('/'))
+    // A link in a managed file's place is the site's own, wherever it leads: written
+    // through, the file would land outside the site.
+    if (await isLink(target)) {
+      files.push({ path: managed.path, status: managed.replaceable ? 'own' : 'kept' })
+      continue
+    }
     const existing = await readIfExists(target)
     if (await anyExists(root, managed.unless ?? [])) {
       // The site answers there itself. One this wrote before the site's own came goes.

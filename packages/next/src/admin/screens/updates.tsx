@@ -68,7 +68,8 @@ export async function UpdatesScreen({ kernel, user, searchParams }: ScreenContex
   )
 }
 
-function ManualUpdates({ kernel }: { kernel: Kernel }) {
+/** What a site that can’t update itself from the admin is told to type, and never to type. */
+export function ManualUpdates({ kernel }: { kernel: Kernel }) {
   return (
     <>
       <p>
@@ -90,7 +91,8 @@ function ManualUpdates({ kernel }: { kernel: Kernel }) {
   )
 }
 
-function ServeUpdates({ kernel, overview }: { kernel: Kernel; overview: Serve }) {
+/** The Updates screen of a site under `cms serve`. */
+export function ServeUpdates({ kernel, overview }: { kernel: Kernel; overview: Serve }) {
   const { lastCheck, job, current } = overview
   const action = (name: string) => kernel.actionUrl('core', name)
   // The site is the newer of the two after an update, so it is the one to say this.

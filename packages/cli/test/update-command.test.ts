@@ -1,13 +1,14 @@
+import { readFileSync } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { rememberSiteFiles, writeChanges, type UpdatePlan } from '../src/update.ts'
-import { applyUpdate, sayNamedStarts, type UpdateIo } from '../src/update-command.ts'
+import { applyPlugin, applyUpdate, sayNamedStarts, type UpdateIo } from '../src/update-command.ts'
 
-// What `cms update` does once it knows what is newer. Run here on real files, with the
-// install, the new version's `generate` and git standing in: each line an owner is told, and
-// each step that keeps a site whole, is held by a test.
+// What `cms update` and `cms plugin add` do once they know what changes. Run here on real
+// files, with the install, the new version's `generate` and git standing in: each line an
+// owner is told, and each step that keeps a site whole, is held by a test.
 
 const BRAND = { name: 'OTW CMS' }
 let root: string
@@ -71,6 +72,7 @@ function io(over: Partial<UpdateIo> = {}) {
     remember: rememberSiteFiles,
     packageManager: async () => 'npm',
     install: async () => void did.push('install'),
+    onInterrupt: () => () => void did.push('unwatched'),
     generateInstalled: async () => void did.push('generate'),
     cleanTree: async () => true,
     commit: async (_root, branch, message) => void did.push(`commit ${branch}: ${message}`),
@@ -92,7 +94,7 @@ describe('cms update', () => {
     await olderSite()
     const { io: on, did, said } = io()
     await applyUpdate(root, plan(CORE), BRAND, flags(), on)
-    expect(did).toEqual(['install', 'generate'])
+    expect(did).toEqual(['install', 'unwatched', 'generate'])
     expect((await read()).dependencies).toEqual({
       '@otwdesign/cli': '^1.26.0',
       '@otwdesign/next': '^1.26.0',
@@ -123,7 +125,7 @@ describe('cms update', () => {
     const { io: on, did, said } = io()
     await applyUpdate(root, plan(), BRAND, flags(), on)
     // No new version's generate to run: this is it.
-    expect(did).toEqual(['install'])
+    expect(did).toEqual(['install', 'unwatched'])
     expect((await read()).scripts.build).toBe('node cms.mjs generate && next build')
     expect((await read()).devDependencies).toBeUndefined()
     expect(said[0]).toContain('moved @otwdesign/cli')
@@ -160,17 +162,18 @@ describe('cms update', () => {
       },
     })
     await expect(applyUpdate(root, plan(CORE), BRAND, flags(), on)).rejects.toThrow(
-      /ERR_PNPM_FETCH_404[\s\S]*the install failed, so package\.json was put back as it was/,
+      /ERR_PNPM_FETCH_404[\s\S]*the install failed, so the site’s files were put back as they were\. Run the same command again once npm install works\./,
     )
     // Left as written, the next run would find nothing to do, and a server would refuse a
     // lockfile that no longer matches package.json.
     expect(await readFile(join(root, 'package.json'), 'utf8')).toBe(before)
-    expect(did).toEqual([])
+    expect(did).toEqual(['unwatched'])
 
     fail = false
     said.length = 0
+    did.length = 0
     await applyUpdate(root, plan(CORE), BRAND, flags(), on)
-    expect(did).toEqual(['install', 'generate'])
+    expect(did).toEqual(['install', 'unwatched', 'generate'])
     expect((await read()).dependencies['@otwdesign/cli']).toBe('^1.26.0')
   })
 
@@ -182,7 +185,9 @@ describe('cms update', () => {
     expect(did).toEqual([])
     expect(await readFile(join(root, 'package.json'), 'utf8')).toBe(before)
     expect(said[0]).toContain('still starts the cms command by its name in 2 places')
-    expect(said.at(-1)).toContain('cms: looked in package.json, for the spellings it knows')
+    expect(said.at(-1)).toContain(
+      'cms: looked in 1 file of this folder (package.json) for three spellings',
+    )
 
     // In a site with nothing to find it says so, and what "nothing" covers.
     await newerSite()
@@ -190,7 +195,9 @@ describe('cms update', () => {
     await applyUpdate(root, plan(), BRAND, flags({ check: true }), on)
     expect(said).toEqual([
       'cms: found no line that starts the cms command by its name.',
-      expect.stringContaining('cms: looked in package.json, for the spellings it knows'),
+      expect.stringContaining(
+        'cms: looked in 1 file of this folder (package.json) for three spellings',
+      ),
     ])
   })
 
@@ -202,7 +209,7 @@ describe('cms update', () => {
     await expect(applyUpdate(root, blocked, BRAND, flags(), on)).rejects.toThrow('Not updating')
     expect(await readFile(join(root, 'package.json'), 'utf8')).toBe(before)
     await applyUpdate(root, blocked, BRAND, flags({ force: true }), on)
-    expect(did).toEqual(['install', 'generate'])
+    expect(did).toEqual(['install', 'unwatched', 'generate'])
   })
 
   it('commits an update, or a repair alone, on a branch of its own, from a clean tree only', async () => {
@@ -217,6 +224,7 @@ describe('cms update', () => {
     await applyUpdate(root, plan(CORE), BRAND, flags({ commit: true }), on)
     expect(did).toEqual([
       'install',
+      'unwatched',
       'generate',
       'commit cms-update-1.26.0-loyw3v28: Update OTW CMS to 1.26.0',
     ])
@@ -227,11 +235,188 @@ describe('cms update', () => {
     await applyUpdate(root, plan(), BRAND, flags({ commit: true }), repair.io)
     expect(repair.did).toEqual([
       'install',
+      'unwatched',
       'commit cms-update-command-loyw3v28: Start the cms command through the site’s own file',
     ])
     expect(repair.said.at(-1)).toBe(
       'cms: committed on cms-update-command-loyw3v28. Push it and open a pull request.',
     )
+  })
+
+  it('puts the files back at once when told to end while it installs', async () => {
+    // Ctrl-C, a process manager's stop, a CI job's time limit: each ends the command in the
+    // middle of the install, with package.json already rewritten.
+    await olderSite()
+    await writeFile(join(root, 'package-lock.json'), '{"lockfileVersion":3}\n')
+    const before = await readFile(join(root, 'package.json'), 'utf8')
+    let interrupt = () => {}
+    let stopped: AbortSignal | undefined
+    const {
+      io: on,
+      did,
+      said,
+    } = io({
+      onInterrupt: (stop) => {
+        interrupt = stop
+        return () => void did.push('unwatched')
+      },
+      install: (_root, _manager, signal) =>
+        new Promise((_resolve, reject) => {
+          stopped = signal
+          // The package manager had begun to write its lockfile.
+          void writeFile(join(root, 'package-lock.json'), '{"lockfileVersion":3,"half":true}\n')
+            .then(() => new Promise((wait) => setTimeout(wait, 20)))
+            .then(() => {
+              interrupt()
+              // Not a moment later: the next thing the process does is end.
+              expect(readFileSync(join(root, 'package.json'), 'utf8')).toBe(before)
+              reject(new Error('The operation was aborted'))
+            })
+        }),
+    })
+    await expect(applyUpdate(root, plan(CORE), BRAND, flags(), on)).rejects.toThrow('aborted')
+    // The install was told to stop before the files went back, so it writes nothing after.
+    expect(stopped?.aborted).toBe(true)
+    expect(await readFile(join(root, 'package.json'), 'utf8')).toBe(before)
+    expect(await readFile(join(root, 'package-lock.json'), 'utf8')).toBe('{"lockfileVersion":3}\n')
+    expect(said).toContain(
+      'cms: stopped while installing, so the site’s files were put back as they were.',
+    )
+    expect(did).toEqual(['unwatched'])
+    // The same command again finds everything still to do.
+    const again = io()
+    await applyUpdate(root, plan(CORE), BRAND, flags(), again.io)
+    expect(again.did).toEqual(['install', 'unwatched', 'generate'])
+  })
+
+  it('says where the site still starts cms by its name when nothing was to update, and after a repair alone', async () => {
+    // Neither path runs a new version's `generate`, which would have said it.
+    await newerSite()
+    await writeFile(join(root, 'Dockerfile'), 'ENTRYPOINT ["npx", "cms", "migrate"]\n')
+    const nothing = io()
+    await applyUpdate(root, plan(), BRAND, flags(), nothing.io)
+    expect(nothing.said[0]).toBe('cms: nothing to update')
+    expect(nothing.said[1]).toContain('still starts the cms command by its name in 1 place')
+    expect(nothing.said).toContain('  Dockerfile:1: ENTRYPOINT ["npx", "cms", "migrate"]')
+
+    await olderSite()
+    const repair = io()
+    await applyUpdate(root, plan(), BRAND, flags(), repair.io)
+    expect(repair.did).toEqual(['install', 'unwatched'])
+    const text = repair.said.join('\n')
+    expect(text).toContain('rewrote the script build')
+    // The scripts are put right; the Dockerfile's line is the owner's, and is said.
+    expect(text).toContain('still starts the cms command by its name in 1 place')
+    expect(text).toContain('  Dockerfile:1: ENTRYPOINT ["npx", "cms", "migrate"]')
+    expect(text).not.toContain('scripts.build')
+  })
+
+  it('leaves the scripts alone, and says why, where the site has a cms.mjs of its own', async () => {
+    await olderSite()
+    await writeFile(join(root, 'cms.mjs'), 'console.log("my own tool")\n')
+    const { io: on, said } = io()
+    await applyUpdate(root, plan(), BRAND, flags(), on)
+    expect((await read()).scripts.build).toBe('cms generate && next build')
+    expect(await readFile(join(root, 'cms.mjs'), 'utf8')).toBe('console.log("my own tool")\n')
+    const text = said.join('\n')
+    expect(text).toContain(
+      'left the scripts in package.json as they are: this site has a cms.mjs of its own',
+    )
+    expect(text).toContain('this folder has a cms.mjs that is not the launcher this program keeps')
+    expect(text).not.toContain('rewrote the script')
+  })
+})
+
+describe('cms plugin add and remove', () => {
+  const FORUM: UpdatePlan['changes'] = [{ name: '@acme/forum', from: '', to: '1.2.0' }]
+  const GONE: UpdatePlan['changes'] = [{ name: '@acme/forum', from: '1.2.0', to: '' }]
+  const site = async (plugins: string[] = []) => {
+    await newerSite()
+    await writeFile(join(root, 'cms.config.json'), `${JSON.stringify({ plugins }, null, 2)}\n`)
+  }
+  const config = async () => JSON.parse(await readFile(join(root, 'cms.config.json'), 'utf8'))
+
+  it('adds: writes both files, installs, and has the new install generate', async () => {
+    await site()
+    const { io: on, did, said } = io()
+    await applyPlugin(
+      root,
+      'add',
+      plan(FORUM, { warnings: ['forum is new'] }),
+      { commit: false },
+      on,
+    )
+    // The new install's own generate: it writes the plugin's route files, and says which
+    // names in node_modules/.bin the package just added has taken.
+    expect(did).toEqual(['install', 'unwatched', 'generate'])
+    expect((await read()).dependencies['@acme/forum']).toBe('^1.2.0')
+    expect((await config()).plugins).toEqual(['@acme/forum'])
+    expect(said).toEqual([
+      'cms: forum is new',
+      'cms: installing with npm',
+      'cms: added @acme/forum 1.2.0. Run `npm run build` and restart, then activate it on the Plugins screen.',
+    ])
+  })
+
+  it('puts both files back when the install fails, and generates nothing', async () => {
+    await site()
+    const [before, configBefore] = [
+      await readFile(join(root, 'package.json'), 'utf8'),
+      await readFile(join(root, 'cms.config.json'), 'utf8'),
+    ]
+    const { io: on, did } = io({
+      install: async () => {
+        throw new Error('E404 @acme/forum')
+      },
+    })
+    await expect(applyPlugin(root, 'add', plan(FORUM), { commit: false }, on)).rejects.toThrow(
+      /E404 @acme\/forum[\s\S]*the install failed, so the site’s files were put back/,
+    )
+    expect(await readFile(join(root, 'package.json'), 'utf8')).toBe(before)
+    expect(await readFile(join(root, 'cms.config.json'), 'utf8')).toBe(configBefore)
+    expect(did).toEqual(['unwatched'])
+  })
+
+  it('removes, and commits either on a branch of its own from a clean tree', async () => {
+    await site(['@acme/forum'])
+    await writeFile(
+      join(root, 'package.json'),
+      JSON.stringify({ name: 'site', dependencies: { '@acme/forum': '^1.2.0' } }),
+    )
+    const { io: on, did, said } = io()
+    await applyPlugin(root, 'remove', plan(GONE), { commit: false }, on)
+    expect(did).toEqual(['install', 'unwatched', 'generate'])
+    expect((await read()).dependencies?.['@acme/forum']).toBeUndefined()
+    expect((await config()).plugins).toEqual([])
+    expect(said.at(-1)).toBe('cms: removed @acme/forum. Run `npm run build` and restart.')
+
+    const dirty = io({ cleanTree: async () => false })
+    await expect(applyPlugin(root, 'add', plan(FORUM), { commit: true }, dirty.io)).rejects.toThrow(
+      'Commit or stash your changes first',
+    )
+    expect(dirty.did).toEqual([])
+    const clean = io()
+    await applyPlugin(root, 'add', plan(FORUM), { commit: true }, clean.io)
+    expect(clean.did.at(-1)).toBe(
+      'commit cms-plugin-add-acme-forum-loyw3v28: Add @acme/forum 1.2.0',
+    )
+    expect(clean.said.at(-1)).toBe(
+      'cms: committed on cms-plugin-add-acme-forum-loyw3v28. Push it and open a pull request; your host builds it.',
+    )
+  })
+
+  it('stops before anything is written for a plugin that can’t be added, or for nothing', async () => {
+    await site()
+    const before = await readFile(join(root, 'package.json'), 'utf8')
+    const { io: on, did } = io()
+    await expect(
+      applyPlugin(root, 'add', plan(FORUM, { blockers: ['needs core 2'] }), { commit: false }, on),
+    ).rejects.toThrow('needs core 2')
+    await expect(applyPlugin(root, 'add', plan(), { commit: false }, on)).rejects.toThrow(
+      'Nothing to add.',
+    )
+    expect(did).toEqual([])
+    expect(await readFile(join(root, 'package.json'), 'utf8')).toBe(before)
   })
 })
 

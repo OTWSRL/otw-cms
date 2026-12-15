@@ -9,56 +9,96 @@
 // release and a name that isn't ours.
 //
 // It passes when the registry has `otw-cms`, held by nobody who doesn't also hold the CMS's own
-// packages, at the version this repository has, with the same file and the same manifest.
+// packages, at the version this repository has, and when what npm would install is what this
+// repository packs: the registry's own record of the version (its commands, what it depends
+// on, what it runs when installed) and every entry of its archive, read with the same tool
+// that unpacks archives.
 //
 //   node scripts/check-command-name.mjs
-import { readFile } from 'node:fs/promises'
-import { gunzipSync } from 'node:zlib'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const NAME = 'otw-cms'
 /** A package of the CMS that is on npm already: whoever holds it holds the project's packages. */
 const OURS = '@otwdesign/cli'
 const REGISTRY = 'https://registry.npmjs.org'
-/** What nothing published under the name may do when it is fetched. */
-const LIFECYCLE = ['preinstall', 'install', 'postinstall', 'prepare', 'prepublish']
+/** How long the registry is waited for: a check that never ends holds nothing. */
+const PATIENCE_MS = 30_000
+/** What nothing published under the name may do when it is fetched or removed. */
+const LIFECYCLE = [
+  'preinstall',
+  'install',
+  'postinstall',
+  'prepare',
+  'prepublish',
+  'preuninstall',
+  'uninstall',
+  'postuninstall',
+]
+/** What a package brings with it, under each name npm reads. */
+const BROUGHT = [
+  'dependencies',
+  'optionalDependencies',
+  'peerDependencies',
+  'bundleDependencies',
+  'bundledDependencies',
+]
 
 /**
- * The regular files of a tar archive, by name.
+ * Every entry of a package's archive, as `tar` itself names and unpacks it: a file's bytes,
+ * or the kind of thing it is when it isn't a file. Read with the tool that unpacks archives,
+ * and never with a reader written for this check: the two would not see the same archive.
  *
- * @param {Uint8Array} tar
- * @returns {Map<string, Buffer>}
+ * @param {Uint8Array} tarball
+ * @returns {Map<string, Buffer | string>}
  */
-export function filesOf(tar) {
-  const bytes = Buffer.from(tar)
-  /** @type {Map<string, Buffer>} */
-  const files = new Map()
-  const text = (/** @type {number} */ from, /** @type {number} */ length) =>
-    bytes
-      .subarray(from, from + length)
-      .toString('utf8')
-      .replace(/\0.*$/s, '')
-  for (let at = 0; at + 512 <= bytes.length;) {
-    const name = text(at, 100)
-    if (name === '') break
-    const size = Number.parseInt(text(at + 124, 12).trim() || '0', 8)
-    const kind = text(at + 156, 1)
-    const prefix = text(at + 345, 155)
-    if (kind === '0' || kind === '') {
-      files.set(prefix ? `${prefix}/${name}` : name, bytes.subarray(at + 512, at + 512 + size))
-    }
-    at += 512 + Math.ceil(size / 512) * 512
+export function entriesOf(tarball) {
+  const folder = mkdtempSync(join(tmpdir(), 'command-name-'))
+  try {
+    const file = join(folder, 'package.tgz')
+    writeFileSync(file, tarball)
+    const tar = (/** @type {string[]} */ ...args) =>
+      execFileSync('tar', args, { maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] })
+    const names = tar('-tzf', file).toString('utf8').split('\n').filter(Boolean)
+    const kinds = tar('-tzvf', file).toString('utf8').split('\n').filter(Boolean)
+    /** @type {Map<string, Buffer | string>} */
+    const entries = new Map()
+    names.forEach((name, i) => {
+      const kind = kinds[i]?.[0] ?? '?'
+      if (kind === 'd') return
+      // An entry named twice is unpacked twice, the second over the first: said, not chosen.
+      if (entries.has(name)) entries.set(name, 'named twice')
+      else entries.set(name, kind === '-' ? tar('-xzOf', file, name) : `not a file (${kind})`)
+    })
+    return entries
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
   }
-  return files
 }
 
-/** @typedef {{ name: string }} Maintainer */
 /**
  * @typedef {{
- *   maintainers?: Maintainer[]
+ *   maintainers?: unknown
  *   'dist-tags'?: { latest?: string }
- *   versions?: Record<string, { dist?: { tarball?: string } }>
+ *   versions?: Record<string, Record<string, any>>
  * }} Packument
  */
+
+/**
+ * The names of who holds a package, or `null` where the registry's list can't be read as names.
+ *
+ * @param {Packument | null} packument
+ * @returns {string[] | null}
+ */
+function holders(packument) {
+  const list = packument?.maintainers
+  if (!Array.isArray(list) || list.length === 0) return null
+  const names = list.map((each) => each?.name)
+  return names.every((name) => typeof name === 'string' && name !== '') ? names : null
+}
 
 /**
  * Why the release can't go out, as lines to print; none when it can.
@@ -66,9 +106,9 @@ export function filesOf(tar) {
  * @param {{
  *   packument: (name: string) => Promise<Packument | null>
  *   tarball: (url: string) => Promise<Uint8Array>
- *   own: { manifest: Record<string, any>, file: Buffer }
+ *   own: Uint8Array
  * }} given `packument` answers `null` for a name the registry doesn't have; `own` is the
- *   repository's copy of the package: its package.json and the one file it ships.
+ *   package as this repository packs it (`npm pack` in packages/otw-cms).
  * @returns {Promise<string[]>}
  */
 export async function problems({ packument, tarball, own }) {
@@ -80,74 +120,130 @@ export async function problems({ packument, tarball, own }) {
     ]
   }
   const found = []
-  const ours = new Set(((await packument(OURS))?.maintainers ?? []).map(({ name }) => name))
-  const theirs = (published.maintainers ?? []).map(({ name }) => name)
-  const strangers = theirs.filter((name) => !ours.has(name))
-  if (ours.size === 0)
-    found.push(`Can't tell who holds ${OURS} on npm, so can't tell whose ${NAME} is.`)
-  if (theirs.length === 0 || strangers.length > 0) {
+  const ours = holders(await packument(OURS))
+  const theirs = holders(published)
+  if (!ours) found.push(`Can't tell who holds ${OURS} on npm, so can't tell whose ${NAME} is.`)
+  if (!theirs) found.push(`Can't tell who holds ${NAME} on npm: the registry names nobody.`)
+  const strangers = (theirs ?? []).filter((name) => !ours?.includes(name))
+  if (ours && strangers.length > 0) {
     found.push(
-      `${NAME} on npm is held by ${theirs.join(', ') || 'nobody the registry names'}, and ${strangers.join(', ') || 'that'} does not hold ${OURS}: the name is not the project's.`,
+      `${NAME} on npm is held by ${theirs?.join(', ')}, and ${strangers.join(', ')} does not hold ${OURS}: the name is not the project's.`,
     )
   }
+
+  const mine = entriesOf(own)
+  const manifest = JSON.parse(String(mine.get('package/package.json') ?? '{}'))
   const latest = published['dist-tags']?.latest
-  if (latest === undefined || latest !== own.manifest.version) {
+  if (latest === undefined || latest !== manifest.version) {
     found.push(
-      `${NAME} on npm is ${latest ?? 'without a latest version'}, and this repository has ${own.manifest.version}: publish packages/${NAME} first.`,
+      `${NAME} on npm is ${latest ?? 'without a latest version'}, and this repository has ${manifest.version}: publish packages/${NAME} first.`,
     )
     return found
   }
-  const url = published.versions?.[latest]?.dist?.tarball
-  if (!url) return [...found, `${NAME}@${latest} on npm names no file to download.`]
-  const files = filesOf(gunzipSync(await tarball(url)))
-  const theirManifest = JSON.parse(files.get('package/package.json')?.toString('utf8') ?? '{}')
-  const theirFile = files.get(`package/${String(own.manifest.bin[NAME]).replace(/^\.\//, '')}`)
-  if (!theirFile || !theirFile.equals(own.file)) {
-    found.push(`${NAME}@${latest} on npm doesn't hold this repository's ${own.manifest.bin[NAME]}.`)
+  // What npm reads when it installs: the registry's own record of the version.
+  const record = published.versions?.[latest] ?? {}
+  if (JSON.stringify(record.bin ?? null) !== JSON.stringify(manifest.bin ?? null)) {
+    found.push(`${NAME}@${latest}: the registry names other commands than this repository's does.`)
   }
-  if (JSON.stringify(theirManifest.bin) !== JSON.stringify(own.manifest.bin)) {
-    found.push(`${NAME}@${latest} on npm declares other commands than this repository's does.`)
-  }
-  for (const kind of ['dependencies', 'optionalDependencies', 'peerDependencies']) {
-    if (Object.keys(theirManifest[kind] ?? {}).length > 0) {
-      found.push(`${NAME}@${latest} on npm has ${kind}: it must bring nothing with it.`)
+  for (const kind of BROUGHT) {
+    const brought = record[kind]
+    if (brought && Object.keys(brought).length > 0) {
+      found.push(
+        `${NAME}@${latest}: the registry says it has ${kind}. It must bring nothing with it.`,
+      )
     }
   }
-  const scripts = LIFECYCLE.filter((script) => script in (theirManifest.scripts ?? {}))
-  if (scripts.length > 0) {
-    found.push(`${NAME}@${latest} on npm runs a script when it is fetched: ${scripts.join(', ')}.`)
+  const runs = [
+    ...LIFECYCLE.filter((script) => script in (record.scripts ?? {})),
+    ...(record.hasInstallScript ? ['hasInstallScript'] : []),
+    ...(record.gypfile ? ['gypfile'] : []),
+  ]
+  if (runs.length > 0) {
+    found.push(
+      `${NAME}@${latest}: the registry says something runs when it is installed (${runs.join(', ')}).`,
+    )
+  }
+  const url = record.dist?.tarball
+  if (typeof url !== 'string')
+    return [...found, `${NAME}@${latest} on npm names no file to download.`]
+  // And what it unpacks: every entry, as this repository packs it, and nothing else.
+  const theirArchive = entriesOf(await tarball(url))
+  const differing = [...new Set([...mine.keys(), ...theirArchive.keys()])].filter((name) => {
+    const [a, b] = [mine.get(name), theirArchive.get(name)]
+    return !(Buffer.isBuffer(a) && Buffer.isBuffer(b) && a.equals(b))
+  })
+  if (differing.length > 0) {
+    found.push(
+      `${NAME}@${latest} on npm is not what this repository packs. Entries that differ, or are in one and not the other: ${differing.slice(0, 8).join(', ')}${differing.length > 8 ? ` and ${differing.length - 8} more` : ''}.`,
+    )
   }
   return found
 }
 
-/** @param {string} url */
-async function get(url) {
-  const response = await fetch(url, { headers: { accept: 'application/json' } })
-  if (response.status === 404) return null
-  if (!response.ok) throw new Error(`${url} answered ${response.status}`)
-  return response
+/**
+ * The check as the release runs it: what it found, said, and the code to end with.
+ *
+ * @param {{
+ *   get: (url: string) => Promise<Response | null>
+ *   pack: () => Uint8Array
+ *   say: (line: string) => void
+ * }} io `get` answers `null` for a 404 and throws for anything else that isn't an answer.
+ * @returns {Promise<number>} 0 when the release may go out, 1 when it is held.
+ */
+export async function check({ get, pack, say }) {
+  let found
+  try {
+    found = await problems({
+      packument: async (name) => {
+        const response = await get(`${REGISTRY}/${name.replace('/', '%2f')}`)
+        return response ? /** @type {Promise<Packument>} */ (response.json()) : null
+      },
+      tarball: async (url) => {
+        const response = await get(url)
+        if (!response) throw new Error(`${url} is not there`)
+        return new Uint8Array(await response.arrayBuffer())
+      },
+      own: pack(),
+    })
+  } catch (error) {
+    // Not knowing is not passing.
+    found = [`Couldn't check: ${error instanceof Error ? error.message : String(error)}`]
+  }
+  if (found.length === 0) {
+    say(`${NAME} on npm is what this repository packs, held by the project.`)
+    return 0
+  }
+  say(`The release is held: the command's name is not safely ours on npm.\n`)
+  for (const line of found) say(`- ${line}`)
+  return 1
 }
 
 // Run as a script, not imported by its test.
-if (process.argv[1]?.endsWith('check-command-name.mjs')) {
-  const folder = new URL(`../packages/${NAME}/`, import.meta.url)
-  const manifest = JSON.parse(await readFile(new URL('package.json', folder), 'utf8'))
-  const found = await problems({
-    packument: async (name) => {
-      const response = await get(`${REGISTRY}/${name.replace('/', '%2f')}`)
-      return response ? /** @type {Promise<Packument>} */ (response.json()) : null
-    },
-    tarball: async (url) => {
-      const response = await get(url)
-      if (!response) throw new Error(`${url} is not there`)
-      return new Uint8Array(await response.arrayBuffer())
-    },
-    own: { manifest, file: await readFile(new URL(manifest.bin[NAME], folder)) },
-  })
-  if (found.length > 0) {
-    console.error(`The release is held: the command's name is not safely ours on npm.\n`)
-    for (const line of found) console.error(`- ${line}`)
-    process.exit(1)
-  }
-  console.log(`${NAME}@${manifest.version} on npm is this repository's, held by the project.`)
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const folder = fileURLToPath(new URL(`../packages/${NAME}/`, import.meta.url))
+  process.exit(
+    await check({
+      get: async (url) => {
+        const response = await fetch(url, {
+          headers: { accept: 'application/json' },
+          signal: AbortSignal.timeout(PATIENCE_MS),
+        })
+        if (response.status === 404) return null
+        if (!response.ok) throw new Error(`${url} answered ${response.status}`)
+        return response
+      },
+      pack: () => {
+        const into = mkdtempSync(join(tmpdir(), 'command-name-pack-'))
+        try {
+          execFileSync('npm', ['pack', '--pack-destination', into], { cwd: folder, stdio: 'pipe' })
+          const [file] = readdirSync(into).filter((name) => name.endsWith('.tgz'))
+          if (!file) throw new Error(`npm pack made no archive of packages/${NAME}`)
+          return readFileSync(join(into, file))
+        } finally {
+          rmSync(into, { recursive: true, force: true })
+        }
+      },
+      say: (line) => console.error(line),
+    }),
+  )
 }

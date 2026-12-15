@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { parseArgs } from 'node:util'
-import { detectPackageManager, scaffold } from '../src/scaffold.js'
+import { detectPackageManager, detectPackageManagerVersion, scaffold } from '../src/scaffold.js'
 
 const USAGE = `Usage: create-otw-cms <directory> [options]
 
@@ -40,6 +40,7 @@ try {
     version,
     plugins,
     packageManager,
+    packageManagerVersion: detectPackageManagerVersion(),
     link: values.link,
   })
   if (!values['no-install']) {

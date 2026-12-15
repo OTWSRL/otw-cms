@@ -1,10 +1,20 @@
 import { spawnSync } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { generate, MARKER } from '../src/generate.ts'
 import { CMS_WRITTEN, LAUNCHER_FILE, LAUNCHER_LINES } from '../src/launcher.ts'
+import { LAYOUTS } from './workspace-layouts.ts'
 
 // `node cms.mjs <command>`: what every file of a site that runs by itself starts the command
 // through. It must find the site's own install in every layout a package manager makes, and
@@ -71,11 +81,8 @@ describe('the site’s launcher', () => {
     expect(run(site, ['migrate', '--fail']).status).toBe(7)
   })
 
-  it('says the site is not installed where it isn’t, and starts nothing from a folder above', async () => {
+  it('says the site is not installed where it isn’t, in one clear line', async () => {
     await write('site/cms.mjs', TEXT)
-    // A node_modules in a folder above that is no workspace of the site's: someone else's.
-    await write(COMMAND, command('a stranger above'))
-    await write('node_modules/@otwdesign/cli/package.json', '{"type":"module"}')
     const ran = run(join(top, 'site'), ['migrate'])
     expect(ran.status).toBe(1)
     expect(ran.said).toBeNull()
@@ -85,20 +92,32 @@ describe('the site’s launcher', () => {
     expect(ran.stderr).not.toContain('ERR_MODULE_NOT_FOUND')
   })
 
-  it.each([
-    ['npm, Yarn and Bun', 'package.json', '{"workspaces":["apps/*"]}'],
-    ['npm, the other way it is written', 'package.json', '{"workspaces":{"packages":["apps/*"]}}'],
-    ['pnpm', 'pnpm-workspace.yaml', 'packages:\n  - apps/*\n'],
-  ])('finds the install of the workspace the site is in: %s', async (_manager, file, text) => {
-    await write(file, text)
+  it.each(LAYOUTS)('above the site, $name: found $found', async ({ files, site, found }) => {
+    // The same table `installFolder()` and the otw-cms package are asked: a workspace whose
+    // own list names the site installs for it, and nothing else above is the site's.
+    await write(COMMAND, command('the one above'))
+    await write('node_modules/@otwdesign/cli/package.json', '{"type":"module"}')
+    for (const [file, text] of Object.entries(files)) await write(file, text)
+    await write(`${site}/cms.mjs`, TEXT)
+    const folder = join(top, ...site.split('/'))
+    const ran = run(folder, ['migrate'])
+    if (found) {
+      expect(ran.said).toMatchObject({ who: 'the one above', args: ['--root', folder, 'migrate'] })
+      expect(ran.status).toBe(0)
+    } else {
+      expect(ran.said).toBeNull()
+      expect(ran.status).toBe(1)
+      expect(ran.stderr).toContain('cms: this site is not installed')
+    }
+  })
+
+  it('takes the member’s own copy before its workspace’s', async () => {
+    await write('package.json', '{"workspaces":["apps/*"]}')
     await write(COMMAND, command('the workspace’s'))
     await write('node_modules/@otwdesign/cli/package.json', '{"type":"module"}')
     await write('apps/site/cms.mjs', TEXT)
     const site = join(top, 'apps', 'site')
-    expect(run(site, ['migrate']).said).toMatchObject({
-      who: 'the workspace’s',
-      args: ['--root', site, 'migrate'],
-    })
+    expect(run(site, ['migrate']).said!.who).toBe('the workspace’s')
     // Where the member has a copy of its own (its version differs from its neighbours'), that
     // one is the site's: the workspace's would migrate its database with another version.
     await write(`apps/site/${COMMAND}`, command('the member’s own'))
@@ -123,6 +142,29 @@ describe('the site’s launcher', () => {
       status: 'kept',
     })
     expect(await readFile(join(top, LAUNCHER_FILE), 'utf8')).toBe('// mine\n')
+  })
+
+  it('is never written through a link, to a file that is there or to one that isn’t', async () => {
+    // Whoever wrote the repository wrote the link: followed, the file would land outside
+    // the site, with whatever the link's target was overwritten.
+    await write('cms.config.json', '{"plugins":[]}')
+    await mkdir(join(top, 'src', 'app'), { recursive: true })
+    const outside = await realpath(await mkdtemp(join(tmpdir(), 'cms-launcher-outside-')))
+    try {
+      for (const target of ['not-there.mjs', 'there.mjs']) {
+        await writeFile(join(outside, 'there.mjs'), '// someone else’s\n')
+        await rm(join(top, LAUNCHER_FILE), { force: true })
+        await symlink(join(outside, target), join(top, LAUNCHER_FILE))
+        expect((await generate({ root: top })).files).toContainEqual({
+          path: LAUNCHER_FILE,
+          status: 'kept',
+        })
+        expect((await readdir(outside)).sort()).toEqual(['there.mjs'])
+        expect(await readFile(join(outside, 'there.mjs'), 'utf8')).toBe('// someone else’s\n')
+      }
+    } finally {
+      await rm(outside, { recursive: true, force: true })
+    }
   })
 
   it('is what a new site and the repository’s own site already have, to the letter', async () => {

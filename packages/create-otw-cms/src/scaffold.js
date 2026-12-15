@@ -103,6 +103,14 @@ export function detectPackageManager(userAgent = process.env.npm_config_user_age
 }
 
 /**
+ * Its version, from the same place: `10.5.2` of `pnpm/10.5.2 npm/? node/…`. `undefined` where
+ * that says none that reads as a version.
+ */
+export function detectPackageManagerVersion(userAgent = process.env.npm_config_user_agent ?? '') {
+  return /^[a-z]+\/(\d+\.\d+\.\d+)(?:\s|$)/.exec(userAgent)?.[1]
+}
+
+/**
  * The command, as every file the scaffolder writes starts it: through the site's own launcher,
  * `cms.mjs`, which finds the site's install wherever its package manager put it (in the site,
  * or in the workspace the site is a member of). Never by a name. The name `cms` on npm is
@@ -201,9 +209,10 @@ export default withCms({ turbopack: { root }, outputFileTracingRoot: root })
  *   pluginVersions: Record<string, string>
  *   link?: Record<string, string>
  *   target: string
- * }} input
+ *   pinned?: string
+ * }} input `pinned` is the package manager to record, as `pnpm@10.5.2`.
  */
-function packageJson({ name, version, plugins, pluginVersions, link, target }) {
+function packageJson({ name, version, plugins, pluginVersions, link, target, pinned }) {
   /**
    * The CMS's packages at this release; plugins at their own newest version.
    *
@@ -234,6 +243,10 @@ function packageJson({ name, version, plugins, pluginVersions, link, target }) {
       ...THIRD_PARTY,
     }),
     devDependencies: sorted(THIRD_PARTY_DEV),
+    // The pnpm that made the site and its lockfile. The Dockerfile enables Corepack, which
+    // reads this: without it, the image installs with whatever pnpm is newest that day, and
+    // a later one has refused the lockfile's packages their build steps.
+    ...(pinned ? { packageManager: pinned } : {}),
   }
 }
 
@@ -245,6 +258,7 @@ function packageJson({ name, version, plugins, pluginVersions, link, target }) {
  *   version: string
  *   plugins?: string[]
  *   packageManager?: PackageManager
+ *   packageManagerVersion?: string
  *   link?: string
  *   resolveVersion?: (pkg: string) => string | Promise<string>
  * }} options `resolveVersion` gives a plugin's newest version: `npm view` unless a test says.
@@ -254,6 +268,7 @@ export async function scaffold({
   version,
   plugins = [],
   packageManager = 'npm',
+  packageManagerVersion,
   link,
   resolveVersion = (pkg) => latestVersion(pkg),
 }) {
@@ -299,6 +314,12 @@ export async function scaffold({
     pluginVersions,
     link: linked,
     target: resolve(target),
+    pinned:
+      packageManager === 'pnpm' &&
+      packageManagerVersion &&
+      /^\d+\.\d+\.\d+$/.test(packageManagerVersion)
+        ? `pnpm@${packageManagerVersion}`
+        : undefined,
   })
   await writeFile(join(target, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`)
   await writeFile(

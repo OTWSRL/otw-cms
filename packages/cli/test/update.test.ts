@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { readFileSync } from 'node:fs'
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -10,6 +11,8 @@ import {
   planInstall,
   planRemove,
   planUpdate,
+  readSitePackages,
+  rememberSiteFiles,
   resolveTargets,
   updateCommitMessage,
   writeChanges,
@@ -458,11 +461,14 @@ describe('writeChanges', () => {
         join(root, 'package.json'),
         `${JSON.stringify({
           name: 'site',
+          scripts: DEPLOY,
           dependencies: { '@otwdesign/next': '^1.25.0', next: '^16.4.6' },
           devDependencies: { '@otwdesign/cli': '^1.25.0', typescript: '~6.0.3' },
           ...extra,
         })}\n`,
       )
+    // A script of the owner's own that goes by the name: not one this rewrites.
+    const DEPLOY = { deploy: 'cms migrate && next build' }
     const read = async () => JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
 
     await manifest({})
@@ -472,6 +478,7 @@ describe('writeChanges', () => {
     ])
     expect(await read()).toEqual({
       name: 'site',
+      scripts: DEPLOY,
       dependencies: { '@otwdesign/cli': '^1.25.1', '@otwdesign/next': '^1.25.1', next: '^16.4.6' },
       devDependencies: { typescript: '~6.0.3' },
     })
@@ -530,9 +537,125 @@ describe('writeChanges', () => {
     await writeChanges(root, [{ name: '@otwdesign/cli', from: '1.25.0', to: '1.25.1' }])
     expect(await read()).toEqual({
       name: 'site',
+      scripts: DEPLOY,
       dependencies: { '@otwdesign/cli': '1.25.1', '@otwdesign/next': '^1.25.0' },
       devDependencies: { typescript: '~6.0.3' },
     })
+    // And where the development range was the newer, that one stands.
+    await manifest({
+      dependencies: { '@otwdesign/cli': '1.20.0', '@otwdesign/next': '^1.25.0' },
+    })
+    await writeChanges(root, [])
+    expect((await read()).dependencies['@otwdesign/cli']).toBe('^1.25.0')
+  })
+
+  it('moves the package while anything of the site goes by the name, and leaves an owner’s choice after', async () => {
+    const manifest = (scripts: object) =>
+      writeFile(
+        join(root, 'package.json'),
+        `${JSON.stringify({ name: 'site', scripts, devDependencies: { '@otwdesign/cli': '^1.26.0' } })}\n`,
+      )
+    const read = async () => JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
+    // Nothing goes by the name: a development dependency is the owner's choice, and stays.
+    // The launcher there stops with "not installed" and starts nothing else.
+    await manifest({ build: 'node cms.mjs generate && next build' })
+    const before = await readFile(join(root, 'package.json'), 'utf8')
+    expect(await writeChanges(root, [])).toEqual({ commandMoved: false, scripts: [] })
+    expect(await readFile(join(root, 'package.json'), 'utf8')).toBe(before)
+    // A line of another file still does: on a server without development dependencies it
+    // would run whatever else has the name.
+    await writeFile(join(root, 'Dockerfile'), 'ENTRYPOINT ["npx", "cms", "migrate"]\n')
+    expect(await writeChanges(root, [])).toEqual({ commandMoved: true, scripts: [] })
+    expect((await read()).dependencies).toEqual({ '@otwdesign/cli': '^1.26.0' })
+    expect((await read()).devDependencies).toBeUndefined()
+  })
+
+  it('writes the launcher beside rewritten scripts only where no cms.mjs is, never over or through one', async () => {
+    const older = () =>
+      writeFile(
+        join(root, 'package.json'),
+        `${JSON.stringify({ name: 'site', scripts: { build: 'cms generate && next build' } })}\n`,
+      )
+    const build = async () =>
+      JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).scripts.build
+    // None there: written, so that the script starts something at once.
+    await older()
+    expect(await writeChanges(root, [])).toEqual({ commandMoved: false, scripts: ['build'] })
+    expect(await readFile(join(root, 'cms.mjs'), 'utf8')).toContain('node:url')
+    expect(await build()).toBe('node cms.mjs generate && next build')
+    // The owner's own file of that name: left as it is, and so is the script, which would
+    // otherwise start that file with the word `generate`.
+    await older()
+    await writeFile(join(root, 'cms.mjs'), 'console.log("mine")\n')
+    expect(await writeChanges(root, [])).toEqual({
+      commandMoved: false,
+      scripts: [],
+      ownLauncher: true,
+    })
+    expect(await readFile(join(root, 'cms.mjs'), 'utf8')).toBe('console.log("mine")\n')
+    expect(await build()).toBe('cms generate && next build')
+    // A link in its place, to a file that isn't there: nothing is written where it leads.
+    const outside = await mkdtemp(join(tmpdir(), 'cms-update-outside-'))
+    try {
+      await rm(join(root, 'cms.mjs'))
+      await symlink(join(outside, 'launcher.mjs'), join(root, 'cms.mjs'))
+      expect((await writeChanges(root, [])).ownLauncher).toBe(true)
+      expect(await readdir(outside)).toEqual([])
+      expect(await build()).toBe('cms generate && next build')
+    } finally {
+      await rm(outside, { recursive: true, force: true })
+    }
+  })
+
+  it('reads installed versions from the site’s own install, or its workspace’s, and no other folder above', async () => {
+    const installed = async (folder: string, version: string) => {
+      const at = join(root, folder, 'node_modules', '@otwdesign', 'next')
+      await mkdir(at, { recursive: true })
+      await writeFile(
+        join(at, 'package.json'),
+        JSON.stringify({ name: '@otwdesign/next', version }),
+      )
+    }
+    const site = join(root, 'apps', 'site')
+    await mkdir(site, { recursive: true })
+    await writeFile(
+      join(site, 'package.json'),
+      JSON.stringify({ name: 'site', dependencies: { '@otwdesign/next': '^1.25.0' } }),
+    )
+    await writeFile(join(site, 'cms.config.json'), '{"plugins":[]}')
+    // A folder above that is no workspace of the site's: what is installed there is not
+    // what the site runs, and is not read as if it were.
+    await installed('.', '9.9.9')
+    expect((await readSitePackages(site)).installed).toEqual({})
+    await writeFile(join(root, 'package.json'), '{"workspaces":["packages/*"]}')
+    expect((await readSitePackages(site)).installed).toEqual({})
+    // The workspace that lists the site installs for it.
+    await writeFile(join(root, 'package.json'), '{"workspaces":["apps/*"]}')
+    expect((await readSitePackages(site)).installed).toEqual({ '@otwdesign/next': '9.9.9' })
+    // The member's own copy, where it has one, is the one it runs.
+    await installed('apps/site', '1.25.0')
+    expect((await readSitePackages(site)).installed).toEqual({ '@otwdesign/next': '1.25.0' })
+  })
+
+  it('remembers the lockfile with the site’s files, and writes back only what changed', async () => {
+    await writeFile(join(root, 'package.json'), '{"name":"site"}\n')
+    await writeFile(join(root, 'cms.config.json'), '{"plugins":[]}\n')
+    await writeFile(join(root, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n')
+    await writeFile(join(root, 'yarn.lock'), '# yarn\n')
+    const putBack = await rememberSiteFiles(root)
+    const untouched = (await stat(join(root, 'yarn.lock'))).mtimeMs
+    await writeFile(join(root, 'package.json'), '{"name":"site","changed":true}\n')
+    await writeFile(join(root, 'pnpm-lock.yaml'), 'lockfileVersion: 9\nhalf: written\n')
+    await rm(join(root, 'cms.config.json'))
+    await new Promise((wait) => setTimeout(wait, 15))
+    // At once: nothing to wait for.
+    expect(putBack()).toBeUndefined()
+    expect(readFileSync(join(root, 'package.json'), 'utf8')).toBe('{"name":"site"}\n')
+    expect(readFileSync(join(root, 'pnpm-lock.yaml'), 'utf8')).toBe('lockfileVersion: 9\n')
+    expect(readFileSync(join(root, 'cms.config.json'), 'utf8')).toBe('{"plugins":[]}\n')
+    // A file that is as it was is not written again, and one that never was isn't made.
+    expect((await stat(join(root, 'yarn.lock'))).mtimeMs).toBe(untouched)
+    expect(await readdir(root)).not.toContain('package-lock.json')
   })
 
   it('rewrites the scripts a site was made with, and no script an owner wrote', async () => {
@@ -603,6 +726,7 @@ describe('writeChanges', () => {
   it('keeps a file’s line ends, byte-order mark and indent, as its owner’s editor wrote them', async () => {
     const body = {
       name: 'site',
+      scripts: { deploy: 'cms migrate && next build' },
       dependencies: { '@otwdesign/next': '^1.25.0' },
       devDependencies: { '@otwdesign/cli': '^1.25.0' },
     }

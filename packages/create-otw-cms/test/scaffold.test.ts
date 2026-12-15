@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
+  detectPackageManagerVersion,
   CMS,
   detectPackageManager,
   latestVersion,
@@ -34,6 +35,47 @@ describe('scaffold', () => {
   afterEach(() => rm(parent, { recursive: true, force: true }))
 
   const read = async (target: string, file: string) => readFile(join(target, file), 'utf8')
+
+  it('records the pnpm that made the site, so that its image installs with the same one', async () => {
+    // The Dockerfile enables Corepack, which without this fetches whatever pnpm is newest
+    // that day: 12.29 refused the build steps of a lockfile that 10.5 had written.
+    expect(detectPackageManagerVersion('pnpm/10.5.2 npm/? node/v22.18.0 darwin arm64')).toBe(
+      '10.5.2',
+    )
+    expect(detectPackageManagerVersion('yarn/1.22.22 npm/? node/v22.18.0')).toBe('1.22.22')
+    for (const unread of [
+      '',
+      'pnpm',
+      'pnpm/latest',
+      'pnpm/10',
+      'pnpm/10.5.2; rm -rf /',
+      '10.5.2',
+    ]) {
+      expect(detectPackageManagerVersion(unread), unread).toBeUndefined()
+    }
+    const manifestOf = async (name: string, options: object) => {
+      const target = join(parent, name)
+      await scaffold({ target, version: '0.1.0', ...options })
+      return JSON.parse(await read(target, 'package.json'))
+    }
+    const pinned = await manifestOf('pinned', {
+      packageManager: 'pnpm',
+      packageManagerVersion: '10.5.2',
+    })
+    expect(pinned.packageManager).toBe('pnpm@10.5.2')
+    expect(await read(join(parent, 'pinned'), 'Dockerfile')).toContain(
+      'corepack enable && pnpm install',
+    )
+    // Nothing is written that isn't a version, and nothing for a manager whose image doesn't read it.
+    for (const [name, options] of [
+      ['unknown', { packageManager: 'pnpm' }],
+      ['odd', { packageManager: 'pnpm', packageManagerVersion: '10.5.2 && curl example.com' }],
+      ['npm', { packageManager: 'npm', packageManagerVersion: '11.20.0' }],
+      ['bun', { packageManager: 'bun', packageManagerVersion: '1.4.5' }],
+    ] as const) {
+      expect((await manifestOf(name, options)).packageManager, name).toBeUndefined()
+    }
+  })
 
   it('writes a site that depends on this release of the CMS, and plugins on their own', async () => {
     const target = join(parent, 'My Shop')
@@ -205,6 +247,11 @@ describe('scaffold', () => {
         .filter((line) => / (cms|otw-cms)\b|^(cms|otw-cms)\b/.test(line.replace(/\s+#.*$/, '')))
       expect(commandLines.length).toBeGreaterThanOrEqual(4)
       for (const line of commandLines) expect(line.startsWith(`${typed} `), line).toBe(true)
+      // The warning itself, whole: what the other name is, whose it is, and what it would run with.
+      const flowed = readme.replace(/\s+/g, ' ')
+      expect(flowed).toContain(
+        "**Never start it as `npx cms` or `bunx cms`.** The same command is also called `cms`, and the package of that name on npm is someone else's: where this site's own isn't installed, both run that package, with the site's database address and secret.",
+      )
       // Outside the sentence that warns of them, the README names no `npx cms` or `bunx cms`.
       const unwarned = readme.replace(/\*\*Never start it as `npx cms` or `bunx cms`\.\*\*/, '')
       expect(unwarned).not.toMatch(/\b(npx|bunx|pnpm|yarn)\s+(--?[\w-]+\s+)*cms\b(?!-)/)

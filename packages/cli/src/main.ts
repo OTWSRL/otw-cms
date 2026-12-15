@@ -7,7 +7,7 @@ import { displayPath, generate, readConfig } from './generate.ts'
 import { migrate } from './migrate.ts'
 import { serve } from './serve/index.ts'
 import { CMS_TYPED, commandFile } from './site-check.ts'
-import { applyUpdate, sayNamedStarts } from './update-command.ts'
+import { applyPlugin, applyUpdate, sayNamedStarts, type UpdateIo } from './update-command.ts'
 import { loadEnv, loadSite } from './site.ts'
 import {
   commitUpdate,
@@ -17,7 +17,6 @@ import {
   planRemove,
   planSite,
   rememberSiteFiles,
-  repairsSaid,
   writeChanges,
   type UpdatePlan,
 } from './update.ts'
@@ -165,6 +164,35 @@ async function cleanTree(root: string): Promise<boolean> {
   return stdout.trim() === ''
 }
 
+/**
+ * What the update and plugin commands touch: the real files, package manager and git. While
+ * an install runs, being told to end (Ctrl-C, a process manager, a CI time limit) puts the
+ * site's files back before the command goes.
+ */
+const io: UpdateIo = {
+  log: (line) => console.log(line),
+  writeChanges,
+  remember: rememberSiteFiles,
+  packageManager: detectPackageManager,
+  install,
+  onInterrupt(stopped) {
+    const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const
+    const end = () => {
+      stopped()
+      process.exit(130)
+    }
+    for (const signal of signals) process.once(signal, end)
+    return () => {
+      for (const signal of signals) process.removeListener(signal, end)
+    }
+  },
+  generateInstalled: (site) => runInstalledCli(site, ['generate']),
+  cleanTree,
+  commit: commitUpdate,
+  migratesAtDeploy: (site) => migrationModeFromEnv(loadEnv(site)) === 'deploy',
+  now: Date.now,
+}
+
 async function runUpdate(root: string, names: readonly string[]): Promise<void> {
   const plan = await planSite(root, {
     major: values.major,
@@ -173,24 +201,8 @@ async function runUpdate(root: string, names: readonly string[]): Promise<void> 
   })
   const brand = (await readConfig(join(root, 'cms.config.json'))).brand ?? DEFAULT_BRAND
   report(plan, brand)
-  await applyUpdate(
-    root,
-    plan,
-    brand,
-    { check: values.check, force: values.force, commit: values.commit },
-    {
-      log: (line) => console.log(line),
-      writeChanges,
-      remember: rememberSiteFiles,
-      packageManager: detectPackageManager,
-      install,
-      generateInstalled: (site) => runInstalledCli(site, ['generate']),
-      cleanTree,
-      commit: commitUpdate,
-      migratesAtDeploy: (site) => migrationModeFromEnv(loadEnv(site)) === 'deploy',
-      now: Date.now,
-    },
-  )
+  const flags = { check: values.check, force: values.force, commit: values.commit }
+  await applyUpdate(root, plan, brand, flags, io)
 }
 
 /** `cms plugin add` and `cms plugin remove`: the site's files, the install, the route files. */
@@ -201,47 +213,7 @@ async function runPlugin(root: string, action: string | undefined, name: string 
     )
   }
   const plan = action === 'add' ? await planInstall(root, name) : await planRemove(root, name)
-  for (const warning of plan.warnings) console.warn(`cms: ${warning}`)
-  if (plan.blockers.length > 0) throw new Error(plan.blockers.join(' '))
-  const [change] = plan.changes
-  if (!change) throw new Error(`Nothing to ${action}.`)
-  if (values.commit && !(await cleanTree(root))) {
-    throw new Error('Commit or stash your changes first, so this is a commit of its own')
-  }
-
-  const putBack = await rememberSiteFiles(root)
-  for (const line of repairsSaid(await writeChanges(root, plan.changes)))
-    console.log(`cms: ${line}`)
-  const manager = await detectPackageManager(root)
-  console.log(`cms: installing with ${manager}`)
-  try {
-    await install(root, manager)
-  } catch (error) {
-    await putBack()
-    throw new Error(
-      `${error instanceof Error ? error.message : String(error)}\ncms: the install failed, so package.json and cms.config.json were put back as they were.`,
-      { cause: error },
-    )
-  }
-  // The new install's own `generate`: it also says which names in node_modules/.bin the
-  // package just added, or one it brought with it, has taken.
-  await runInstalledCli(root, ['generate'])
-
-  const did = action === 'add' ? `Add ${change.name} ${change.to}` : `Remove ${change.name}`
-  if (values.commit) {
-    const slug = change.name.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
-    const branch = `cms-plugin-${action}-${slug}-${Date.now().toString(36)}`
-    await commitUpdate(root, branch, did)
-    console.log(
-      `cms: committed on ${branch}. Push it and open a pull request; your host builds it.`,
-    )
-    return
-  }
-  console.log(
-    action === 'add'
-      ? `cms: added ${change.name} ${change.to}. Run \`${manager} run build\` and restart, then activate it on the Plugins screen.`
-      : `cms: removed ${change.name}. Run \`${manager} run build\` and restart.`,
-  )
+  await applyPlugin(root, action, plan, { commit: values.commit }, io)
 }
 
 async function main(): Promise<void> {

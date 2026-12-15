@@ -79,6 +79,45 @@ describe('buildRelease', () => {
     },
   )
 
+  it(
+    'puts an older site right in the release it builds, and notes it for the update’s last word',
+    { timeout: 60_000 },
+    async () => {
+      // An update from the admin of a site made before 1.26.0: the screen shows the end of a
+      // long log, so what was put right and what is left must be in the update's own message.
+      const dir = await site()
+      const manifest = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8'))
+      manifest.scripts.typecheck = 'cms generate && next typegen && tsc --noEmit'
+      await writeFile(join(dir, 'package.json'), json(manifest))
+      await write(join(dir, 'Dockerfile'), 'ENTRYPOINT ["npx", "cms", "migrate"]\n')
+      const lines: string[] = []
+      const builder = {
+        site: dir,
+        manager: 'npm' as const,
+        releasesDir: join(dir, '.cms', 'releases'),
+      }
+      const release = await buildRelease(
+        builder,
+        'r1',
+        [{ name: 'not-listed', from: '1.0.0', to: '1.0.1' }],
+        (line) => lines.push(line),
+      )
+      const built = JSON.parse(await readFile(join(release.dir, 'package.json'), 'utf8'))
+      expect(built.scripts.typecheck).toBe('node cms.mjs generate && next typegen && tsc --noEmit')
+      // In the log as it happens, and in the notes that outlive it.
+      expect(lines).toContainEqual(expect.stringMatching(/^cms: rewrote the script typecheck/))
+      expect(release.notes).toEqual([
+        expect.stringMatching(/^It rewrote the script typecheck in package\.json/),
+        '1 line of the site’s files still starts the cms command by its name: on the server, `npx otw-cms update --check` lists them.',
+      ])
+      // A rebuild with nothing to update writes nothing into the site's files, and notes nothing.
+      const plain = await buildRelease(builder, 'r2', [], () => {})
+      expect(plain.notes).toBeUndefined()
+      const untouched = JSON.parse(await readFile(join(plain.dir, 'package.json'), 'utf8'))
+      expect(untouched.scripts.typecheck).toBe('cms generate && next typegen && tsc --noEmit')
+    },
+  )
+
   it('removes a release that fails to build', { timeout: 60_000 }, async () => {
     const dir = await site()
     const manifest = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8'))

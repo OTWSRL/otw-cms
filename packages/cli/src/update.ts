@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { access, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -6,7 +7,13 @@ import { isPackageName, type Brand } from '@otwdesign/core'
 import semver from 'semver'
 import { MARKER } from './generate.ts'
 import { LAUNCHER_FILE, LAUNCHER_LINES } from './launcher.ts'
-import { repairManifest, type Repairs } from './site-check.ts'
+import {
+  checkSite,
+  installFolders,
+  launcherState,
+  repairManifest,
+  type Repairs,
+} from './site-check.ts'
 
 const run = promisify(execFile)
 
@@ -368,16 +375,17 @@ interface PackageJson {
 }
 
 /**
- * A package's own package.json as the site has it installed: in its `node_modules`, or in a
- * folder above, where a workspace installs for its members. As Node finds packages.
+ * A package's own package.json as the site has it installed: in its `node_modules`, or in
+ * that of the workspace that lists the site, which installs for its members. No other folder
+ * above: what stands there is not this site's, and is not what its command would start.
  */
 async function installedManifest(root: string, name: string): Promise<string | null> {
-  for (let dir = root; ; dir = join(dir, '..')) {
-    const file = join(dir, 'node_modules', ...name.split('/'), 'package.json')
+  for (const folder of installFolders(root)) {
+    const file = join(folder, 'node_modules', ...name.split('/'), 'package.json')
     const found = await readFile(file, 'utf8').catch(() => null)
     if (found !== null) return found
-    if (join(dir, '..') === dir) return null
   }
+  return null
 }
 
 /** What `planUpdate` needs from the site: specs, installed versions and the plugin list. */
@@ -572,19 +580,6 @@ async function rewriteJson<T>(file: string, change: (json: T) => void): Promise<
   return true
 }
 
-/**
- * The site's launcher, where it has none yet: scripts rewritten to start `node cms.mjs` need
- * the file there before the next `cms generate` would write it.
- */
-async function ensureLauncher(root: string): Promise<void> {
-  const file = join(root, LAUNCHER_FILE)
-  const there = await access(file).then(
-    () => true,
-    () => false,
-  )
-  if (!there) await writeFile(file, [MARKER, ...LAUNCHER_LINES, ''].join('\n'))
-}
-
 // As npm orders dependencies when it writes them.
 const byName = (a: string, b: string) => a.localeCompare(b, 'en')
 const inOrder = (names: readonly string[]) =>
@@ -606,6 +601,11 @@ export async function writeChanges(
   const added = changes.filter((change) => change.from === '' && change.to !== '')
   const removed = changes.filter((change) => change.to === '')
   let repairs: Repairs = { commandMoved: false, scripts: [] }
+  const launcher = await launcherState(root)
+  // A line of another file that starts the command by its name: a reason to move its package.
+  const elsewhere = (await checkSite(root)).found.some(
+    (start) => !start.where.startsWith('package.json'),
+  )
   await rewriteJson<PackageJson>(join(root, 'package.json'), (manifest) => {
     // An owner's own order is theirs: only a list that was in order is put back in order.
     const wasInOrder = inOrder(Object.keys(manifest.dependencies ?? {}))
@@ -624,7 +624,7 @@ export async function writeChanges(
         }
       }
     }
-    repairs = repairManifest(manifest)
+    repairs = repairManifest(manifest, launcher !== 'theirs', elsewhere)
     // npm keeps dependencies in order; one added by hand goes where npm would have put it.
     if ((added.length > 0 || (repairs.commandMoved && wasInOrder)) && manifest.dependencies) {
       manifest.dependencies = Object.fromEntries(
@@ -632,7 +632,13 @@ export async function writeChanges(
       )
     }
   })
-  if (repairs.scripts.length > 0) await ensureLauncher(root)
+  // Scripts rewritten to start `node cms.mjs` need the file there before the next
+  // `cms generate` would write it. Only where there was nothing: never through a link.
+  if (repairs.scripts.length > 0 && launcher === 'none') {
+    await writeFile(join(root, LAUNCHER_FILE), [MARKER, ...LAUNCHER_LINES, ''].join('\n'), {
+      flag: 'wx',
+    })
+  }
   if (added.length === 0 && removed.length === 0) return repairs
   await rewriteJson<{ plugins?: string[] }>(join(root, 'cms.config.json'), (config) => {
     const gone = new Set(removed.map((change) => change.name))
@@ -654,6 +660,11 @@ export function repairsSaid(repairs: Repairs): string[] {
   if (repairs.scripts.length > 0) {
     said.push(
       `rewrote ${repairs.scripts.length === 1 ? 'the script' : 'the scripts'} ${repairs.scripts.join(', ')} in package.json to start the command through the site’s own file (node cms.mjs), not by a name that another package on npm has.`,
+    )
+  }
+  if (repairs.ownLauncher) {
+    said.push(
+      'left the scripts in package.json as they are: this site has a cms.mjs of its own, which is not the launcher this program keeps. Rename your file and run the update again, or point the scripts at the command yourself: node node_modules/@otwdesign/cli/bin/cms.js generate.',
     )
   }
   return said
@@ -685,18 +696,47 @@ export async function detectPackageManager(root: string): Promise<PackageManager
   }
 }
 
-export async function install(root: string, manager: PackageManager): Promise<void> {
-  await run(manager, ['install'], { cwd: root })
+export async function install(
+  root: string,
+  manager: PackageManager,
+  signal?: AbortSignal,
+): Promise<void> {
+  await run(manager, ['install'], { cwd: root, signal })
 }
 
-/** The files an update writes before it installs, as they were: to put back if the install fails. */
-export async function rememberSiteFiles(root: string): Promise<() => Promise<void>> {
-  const files = ['package.json', 'cms.config.json'].map((name) => join(root, name))
+/** What an update and the install after it write in the site's folder. */
+const WRITTEN = [
+  'package.json',
+  'cms.config.json',
+  'package-lock.json',
+  'npm-shrinkwrap.json',
+  'pnpm-lock.yaml',
+  'yarn.lock',
+  'bun.lock',
+  'bun.lockb',
+]
+
+/**
+ * The files an update writes before it installs, and the lockfile an install writes, as they
+ * were: to put back if the install fails or is stopped, so that the site's files and its
+ * lockfile still say the same. At once, with nothing to wait for: it may be the last thing
+ * a process that was told to end gets to do. A file that is as it was is not written again.
+ */
+export async function rememberSiteFiles(root: string): Promise<() => void> {
+  const files = WRITTEN.map((name) => join(root, name))
   const kept = await Promise.all(files.map((file) => readFile(file).catch(() => null)))
-  return async () => {
-    await Promise.all(
-      files.map((file, i) => (kept[i] ? writeFile(file, kept[i]) : Promise.resolve())),
-    )
+  return () => {
+    files.forEach((file, i) => {
+      const was = kept[i]
+      if (!was) return
+      let now: Buffer | null = null
+      try {
+        now = readFileSync(file)
+      } catch {
+        // Gone since: put back like one that changed.
+      }
+      if (!now?.equals(was)) writeFileSync(file, was)
+    })
   }
 }
 

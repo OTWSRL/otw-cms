@@ -71,6 +71,7 @@ jobs:
       # published by hand first, held by the account that holds the CMS's packages, and
       # holding this repository's file. The script says what is missing.
       - run: node scripts/check-command-name.mjs
+        timeout-minutes: 5
       # pnpm packs each package, turning workspace:* into the released versions.
       - id: pack
         uses: changesets/action/pack@v2

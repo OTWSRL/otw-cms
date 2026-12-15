@@ -28,6 +28,7 @@
   },
   "files": [
     "bin",
+    "launcher",
     "src",
     "NOTICE"
   ],

@@ -89,7 +89,9 @@ describe('the program itself', () => {
       expect(ran.stdout).toContain('still starts the cms command by its name in 3 places')
       expect(ran.stdout).toContain('  Dockerfile:1: ENTRYPOINT ["npx", "cms", "migrate"]')
       expect(ran.stdout).toContain('run `npx otw-cms update` once more')
-      expect(ran.stdout).toContain('cms: looked in package.json, Dockerfile, for the spellings')
+      expect(ran.stdout).toContain(
+        'cms: looked in 2 files of this folder (package.json, Dockerfile) for three spellings',
+      )
       expect(ran.stdout).toContain('the name otw-cms now belongs to binthief')
       // And the launcher it wrote is the one a script can start at once.
       expect(await readFile(join(site, 'cms.mjs'), 'utf8')).toContain('node:url')
