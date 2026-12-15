@@ -996,9 +996,16 @@ export interface ApiRoute {
    * site's frame can have a visitor's click led onto its button, and no header on the page
    * stops every way into such a frame; the door that acts does. Set it only for what is
    * meant to work inside a frame (a widget shown on other sites, a payment provider's
-   * challenge that posts back), and decide in the handler what such a click may do. It is
-   * about forms only: no browser marks a script's request (`fetch()`, `sendBeacon`) as sent
-   * from a framed page, so one reaches the handler either way, with this or without.
+   * challenge that posts back), and decide in the handler what such a click may do.
+   *
+   * What the door goes by is the browser's own word, which has limits. No browser marks a
+   * script's request (`fetch()`, `XMLHttpRequest`, `sendBeacon`) as sent from a framed page,
+   * nor a form whose own `target` leaves the frame (`target="_top"`): both reach the handler
+   * with this or without. And browsers say it only to a site reached over https, or on
+   * localhost. There, a browser's post that carries a session's cookie and no
+   * `Sec-Fetch-Dest` at all (a proxy removed it, or the browser is older than 2023) is
+   * answered 403 as well, unless the route sets this; on a plain-http site nothing can be
+   * told, and the frame headers are what holds.
    */
   embeddable?: boolean
   handler: ApiHandler
@@ -1083,9 +1090,16 @@ export interface SiteAction {
    * site's frame can have a visitor's click led onto its button, and no header on the page
    * stops every way into such a frame; the door that acts does. Set it only for what is
    * meant to work inside a frame (a widget shown on other sites, a payment provider's
-   * challenge that posts back), and decide in the handler what such a click may do. It is
-   * about forms only: no browser marks a script's request (`fetch()`, `sendBeacon`) as sent
-   * from a framed page, so one reaches the handler either way, with this or without.
+   * challenge that posts back), and decide in the handler what such a click may do.
+   *
+   * What the door goes by is the browser's own word, which has limits. No browser marks a
+   * script's request (`fetch()`, `XMLHttpRequest`, `sendBeacon`) as sent from a framed page,
+   * nor a form whose own `target` leaves the frame (`target="_top"`): both reach the handler
+   * with this or without. And browsers say it only to a site reached over https, or on
+   * localhost. There, a browser's post that carries a session's cookie and no
+   * `Sec-Fetch-Dest` at all (a proxy removed it, or the browser is older than 2023) is
+   * answered 403 as well, unless the route sets this; on a plain-http site nothing can be
+   * told, and the frame headers are what holds.
    */
   embeddable?: boolean
   handler: (input: SiteActionInput) => SiteActionResult | void | Promise<SiteActionResult | void>

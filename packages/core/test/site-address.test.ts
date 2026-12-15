@@ -30,6 +30,8 @@ const post = (
       headers: {
         origin: host,
         'content-type': 'application/x-www-form-urlencoded',
+        // What every browser says of a form it posts from a page of its own, where it says anything.
+        'sec-fetch-dest': 'document',
         ...(cookie ? { cookie } : {}),
       },
       body: new URLSearchParams(fields).toString(),

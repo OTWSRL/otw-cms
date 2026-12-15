@@ -43,8 +43,14 @@ const FRAME_DESTINATIONS = new Set(['iframe', 'frame', 'embed', 'object', 'fence
  * Whether the browser says a request is a frame's own: a form posted, or a link followed,
  * inside an `<iframe>`. Browsers write `Sec-Fetch-Dest` themselves and no page's script can
  * set it, so it is the one thing a request says about being framed that the framing page
- * can't hide. (A browser too old to send it says nothing: the frame headers are what is left
- * for it.)
+ * can't hide.
+ *
+ * What it can't say:
+ * - A form whose own `target` leaves the frame (`target="_top"`, `_parent`, `_blank`) is a
+ *   page of its own to the browser: `document`. Nothing a server is sent tells it apart.
+ * - A script's request (`fetch()`, `XMLHttpRequest`, `sendBeacon`) is `empty`, framed or not.
+ * - A request can come with no `Sec-Fetch-Dest` at all: `comesUnmarked()` says when, and
+ *   what is done about it.
  */
 export function sentFromFrame(request: Request): boolean {
   return FRAME_DESTINATIONS.has(request.headers.get('sec-fetch-dest')?.toLowerCase() ?? '')
@@ -52,6 +58,33 @@ export function sentFromFrame(request: Request): boolean {
 
 export const FRAMED_MESSAGE =
   'This can’t be done from inside a frame. Open the page in its own tab and try again.'
+
+/**
+ * Whether a request that would act as someone signed in says nothing of where it was sent
+ * from, on a site where every browser says it.
+ *
+ * Browsers send `Sec-Fetch-Dest` to a site they reach over https (every one since 2023), and
+ * to localhost. So a browser's own post to an https site that carries a session's cookie and
+ * no such header has had it taken off on the way: by a proxy or CDN in front of the site, or
+ * it comes from a browser older than that. Either way the door can't know whether a frame
+ * sent it, and not knowing is not "not framed".
+ *
+ * It is the site's own address that decides (`site`, as the request reached it: looked up
+ * only for a request that got this far), since that is what a browser goes by. Over plain
+ * http that isn't localhost no browser sends the header, and refusing there would refuse
+ * every form of everyone signed in: such a site has its frame headers and nothing more. A
+ * request with no cookie of a session acts as nobody: it passes.
+ */
+export function comesUnmarked(request: Request, site: () => string): boolean {
+  return (
+    !request.headers.has('sec-fetch-dest') &&
+    sessionTokenFromHeader(request.headers.get('cookie')) !== null &&
+    site().startsWith('https://')
+  )
+}
+
+export const UNMARKED_MESSAGE =
+  'This site couldn’t tell whether that was sent from inside a frame, so it wasn’t done: the request came without the Sec-Fetch-Dest header that every current browser sends. Update your browser and try again. If this is your site, a proxy or CDN in front of it is removing Sec-Fetch headers: have it pass them on.'
 
 /** A route's CORS, checked and tidied when the route was registered. */
 export interface CorsRule {
@@ -211,8 +244,14 @@ export async function dispatchApi(
   // inside a frame. Headers on the page keep most frames out, and not all: a site's own proxy
   // can replace them, and a page reached by a client-side link never asked for a document.
   // So the door that acts refuses, whatever led there; a route says when a frame is its place.
-  if (!safe && !match.route.value.embeddable && sentFromFrame(incoming)) {
-    return errorResponse(403, FRAMED_MESSAGE)
+  if (!safe && !match.route.value.embeddable) {
+    if (sentFromFrame(incoming)) return errorResponse(403, FRAMED_MESSAGE)
+    // And where the browser's word for it was taken off on the way, it refuses too. Only a
+    // browser's own page is asked: a request with no Origin is a script's on a server or a
+    // payment provider's call, which acts as nobody; another site's page has its own rule below.
+    if (origin !== null && !foreign && comesUnmarked(incoming, () => siteOrigin(incoming))) {
+      return errorResponse(403, UNMARKED_MESSAGE)
+    }
   }
   // Another site's page, on a route that lets it in: its answers say so, and it comes as a
   // stranger. No cookie it carries is read, by this or by the handler.

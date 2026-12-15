@@ -1,7 +1,7 @@
 import { defineAdmin } from '@otwdesign/sdk'
 import { describe, expect, it } from 'vitest'
 import { actionEmbeddable } from '../src/admin'
-import { FRAMED_MESSAGE, sentFromFrame } from '../src/api'
+import { FRAMED_MESSAGE, sentFromFrame, UNMARKED_MESSAGE } from '../src/api'
 import { bootKernel, formPost, ORIGIN, plugin, signIn } from './helpers'
 
 // A click led onto a button inside another site's frame reaches the site as a form posted
@@ -12,7 +12,7 @@ import { bootKernel, formPost, ORIGIN, plugin, signIn } from './helpers'
 /** What browsers send in Sec-Fetch-Dest for a request a frame made by navigating. */
 const FRAMES = ['iframe', 'frame', 'embed', 'object', 'fencedframe']
 
-async function site() {
+async function site(options: { allowedOrigins?: string[] } = {}) {
   const ran: string[] = []
   const shop = plugin('shop', {
     setup(cms) {
@@ -38,6 +38,15 @@ async function site() {
         embeddable: true,
         handler: () => {
           ran.push('widget')
+          return new Response(null, { status: 201 })
+        },
+      })
+      cms.routes.api({
+        method: 'POST',
+        path: '/reviews',
+        cors: { origins: 'any' },
+        handler: async (_request, context) => {
+          ran.push((await context.user()) ? 'review as someone' : 'review as nobody')
           return new Response(null, { status: 201 })
         },
       })
@@ -67,7 +76,7 @@ async function site() {
       },
     })
   })
-  const kernel = await bootKernel({ plugins: [shop], admin: [admin] })
+  const kernel = await bootKernel({ plugins: [shop], admin: [admin], ...options })
   return { kernel, ran }
 }
 
@@ -103,7 +112,8 @@ describe('a request the browser says a frame made', () => {
       )
     for (const destination of FRAMES) await refused(await post({ 'sec-fetch-dest': destination }))
     expect(ran).toEqual([])
-    // The same form posted by a page of its own, by a script, and by a browser that says nothing.
+    // The same form posted by a page of its own, by a script, and with no word at all: over
+    // plain http, where this site is, no browser says where a request was sent from.
     expect((await post({ 'sec-fetch-dest': 'document' })).status).toBe(201)
     expect((await post({ 'sec-fetch-dest': 'empty' })).status).toBe(201)
     expect((await post({})).status).toBe(201)
@@ -252,5 +262,136 @@ describe('a request the browser says a frame made', () => {
       expect(response.status, path).toBe(403)
       expect(await response.json(), path).toEqual({ error: FRAMED_MESSAGE })
     }
+  })
+})
+
+// The door goes by what the browser says, and a proxy can take that word off a request. Where
+// every browser says it (a site reached over https) a request that would act as someone
+// signed in, and comes without it, is refused: not knowing is not "not framed".
+describe('a request that says nothing of where it was sent from', () => {
+  const SECURE = 'https://shop.test'
+  const unmarked = async (response: Response) => {
+    expect(response.status).toBe(403)
+    expect(await response.json()).toEqual({ error: UNMARKED_MESSAGE })
+  }
+  /** A browser's own post from a page of the site at `origin`. */
+  const post = (
+    kernel: Awaited<ReturnType<typeof site>>['kernel'],
+    headers: Record<string, string>,
+    { origin = SECURE, path = '/api/p/shop/orders' } = {},
+  ) =>
+    kernel.handleApi(
+      new Request(new URL(path, origin), { method: 'POST', headers: { origin, ...headers } }),
+    )
+
+  it('is refused over https where it would act as someone signed in', async () => {
+    const { kernel, ran } = await site()
+    const { cookie } = await signIn(kernel, 'customer')
+    await unmarked(await post(kernel, { cookie }))
+    expect(ran).toEqual([])
+    // Core's own doors, by the form a proxy that takes the word off was shown to open.
+    for (const action of ['account-email', 'account-password', 'account-sign-out', 'logout']) {
+      const response = await kernel.handleApi(
+        new Request(new URL(`/api/p/core/actions/${action}`, SECURE), {
+          method: 'POST',
+          headers: {
+            origin: SECURE,
+            cookie,
+            'content-type': 'application/x-www-form-urlencoded',
+          },
+          body: '',
+        }),
+      )
+      expect(response.status, action).toBe(403)
+      expect(await response.json(), action).toEqual({ error: UNMARKED_MESSAGE })
+    }
+    expect(await kernel.auth.userForSession(cookie.split('=')[1]!)).not.toBeNull()
+    // The message says what is missing and who can put it right.
+    expect(UNMARKED_MESSAGE).toContain('Sec-Fetch-Dest')
+    expect(UNMARKED_MESSAGE).toContain('proxy')
+  })
+
+  it('passes with any word from the browser that isn’t a frame’s', async () => {
+    const { kernel, ran } = await site()
+    const { cookie } = await signIn(kernel, 'customer')
+    // A script's request, and a page of its own. The second is also all a form says whose own
+    // `target` leaves the frame (target="_top"): no server can see that one, and the texts say so.
+    expect((await post(kernel, { cookie, 'sec-fetch-dest': 'empty' })).status).toBe(201)
+    expect((await post(kernel, { cookie, 'sec-fetch-dest': 'document' })).status).toBe(201)
+    expect(ran).toEqual(['route', 'route'])
+    // And a frame's is refused as a frame's, as over http.
+    await refused(await post(kernel, { cookie, 'sec-fetch-dest': 'iframe' }))
+  })
+
+  it('passes where nobody signed in is acting, where a frame is the route’s place, and for a read', async () => {
+    const { kernel, ran } = await site()
+    const { cookie } = await signIn(kernel, 'customer')
+    // A guest: signing in must work from a browser too old to say anything.
+    expect((await post(kernel, {})).status).toBe(201)
+    expect((await post(kernel, { cookie: 'theme=dark; consent=yes' })).status).toBe(201)
+    // A script on a server, which sends no Origin and is nobody until its key says who.
+    expect(
+      (
+        await kernel.handleApi(
+          new Request(new URL('/api/p/shop/orders', SECURE), {
+            method: 'POST',
+            headers: { cookie, authorization: 'Bearer otw_none' },
+          }),
+        )
+      ).status,
+    ).toBe(201)
+    expect((await post(kernel, { cookie }, { path: '/api/p/shop/widget' })).status).toBe(201)
+    const read = await kernel.handleApi(
+      new Request(new URL('/api/p/shop/orders', SECURE), { headers: { cookie } }),
+    )
+    expect(read.status).toBe(200)
+    expect(ran).toEqual(['route', 'route', 'route', 'widget', 'read'])
+  })
+
+  it('leaves another site’s page to the rule for other sites: let in as nobody, or not at all', async () => {
+    const { kernel, ran } = await site()
+    const { cookie } = await signIn(kernel, 'customer')
+    const from = (path: string) =>
+      kernel.handleApi(
+        new Request(new URL(path, SECURE), {
+          method: 'POST',
+          headers: { origin: 'https://elsewhere.test', cookie },
+        }),
+      )
+    // A route that lets other sites' pages in takes it without its cookie.
+    expect((await from('/api/p/shop/reviews')).status).toBe(201)
+    expect(ran).toEqual(['review as nobody'])
+    const blocked = await from('/api/p/shop/orders')
+    expect(blocked.status).toBe(403)
+    expect(await blocked.json()).toEqual({ error: 'Cross-origin request blocked' })
+  })
+
+  it('goes by the site’s own address, as a browser does, and not by the page that sent it', async () => {
+    // A browser sends its word to an address it reaches over https, whatever page the form
+    // stood on. A page of another origin the site lets act (its admin on a host of its own)
+    // posting to a plain-http site sends none; posting to an https site, it does.
+    const other = async (siteAddress: string) => {
+      const { kernel, ran } = await site({ allowedOrigins: ['https://admin.shop.test'] })
+      const signedIn = await signIn(kernel, 'customer')
+      const response = await kernel.handleApi(
+        new Request(new URL('/api/p/shop/orders', siteAddress), {
+          method: 'POST',
+          headers: { origin: 'https://admin.shop.test', cookie: signedIn.cookie },
+        }),
+      )
+      return { status: response.status, ran }
+    }
+    expect(await other(ORIGIN)).toEqual({ status: 201, ran: ['route'] })
+    expect(await other(SECURE)).toEqual({ status: 403, ran: [] })
+  })
+
+  it('passes over plain http, where no browser says it and nothing can be told', async () => {
+    // Browsers send Sec-Fetch headers to https and to localhost only. A site on plain http
+    // would refuse every form of everyone signed in; there the frame headers are what holds.
+    const { kernel, ran } = await site()
+    const { cookie } = await signIn(kernel, 'customer')
+    expect((await post(kernel, { cookie }, { origin: ORIGIN })).status).toBe(201)
+    expect((await post(kernel, { cookie }, { origin: 'http://localhost:3000' })).status).toBe(201)
+    expect(ran).toEqual(['route', 'route'])
   })
 })
