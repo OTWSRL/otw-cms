@@ -14,8 +14,11 @@ installed they would fetch whatever package npm has under that name. This packag
 find under `otw-cms`: it belongs to the project, depends on nothing and downloads nothing.
 
 - In a site made before 1.26.0, whose own command is only called `cms`, it starts that site's
-  command (`node_modules/@otwdesign/cli/bin/cms.js`) with what you typed.
+  command (`node_modules/@otwdesign/cli/bin/cms.js`, in the folder or in the workspace the
+  folder is a member of) with what you typed, and passes a stop signal on to it.
 - Anywhere else it says that no site is installed in the folder, and stops.
+
+The folder decides what is started: run it in a folder you trust, as you would any command.
 
 Never start the command as `npx cms`: the package named `cms` on npm is someone else's.
 

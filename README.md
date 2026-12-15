@@ -58,8 +58,8 @@ The first visit to `/admin` creates the administrator account, as WordPress's in
 
 Below, `cms update` and the like name the command's parts. In a site it is typed as
 `npx otw-cms update`, and a file that runs it without anyone typing (a script, a Dockerfile, a
-unit file) starts its file, `node node_modules/@otwdesign/cli/bin/cms.js update`. Never
-`npx cms`: the package named `cms` on npm is someone else's.
+unit file) starts it through the site's own launcher, `node cms.mjs update`. Never `npx cms`:
+the package named `cms` on npm is someone else's.
 
 - **A site owns** `cms.config.json`, `next.config.ts` (wrapped in `withCms()`), its storefront
   layout and styles (`src/app/(site)/layout.tsx`, `globals.css`), `.env` and its own routes.

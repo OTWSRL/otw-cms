@@ -176,6 +176,32 @@ describe('Supervisor', () => {
     expect(saved.at(-1)!.current).toBe('20261101-100200')
   })
 
+  it('ends an update with what its build put right and what it left, where the screen keeps it', async () => {
+    // The lines a build logs first are long gone from a screen that shows a log's end.
+    const h = harness()
+    const build = h.deps.build
+    h.deps.build = async (...args) => ({
+      ...(await build(...args)),
+      notes: [
+        'It moved @otwdesign/cli from devDependencies to dependencies in package.json.',
+        '7 lines of the site’s files still start the cms command by its name: on the server, `npx otw-cms update --check` lists them.',
+      ],
+    })
+    const supervisor = new Supervisor(state(), h.deps, { database: 'postgres' })
+    await supervisor.start(() => {})
+    supervisor.update({ packages: [FORUM] })
+    await supervisor.idle()
+    const { job, releases } = supervisor.overview()
+    expect(job!.summary).toBe(
+      `Updated: ${FORUM} 1.0.0 → 1.1.0. It moved @otwdesign/cli from devDependencies to dependencies in package.json. 7 lines of the site’s files still start the cms command by its name: on the server, \`npx otw-cms update --check\` lists them.`,
+    )
+    // In the log too, as its last lines.
+    expect(job!.log.slice(-2).join('\n')).toContain('still start the cms command by its name')
+    // The notes are the update's to say, not the release's to keep.
+    expect(releases.some((release) => 'notes' in release)).toBe(false)
+    expect(h.saved.at(-1)!.releases.some((release) => 'notes' in release)).toBe(false)
+  })
+
   it('says so when the release it switched to has a newer command than the cms serve that runs it', async () => {
     // An update from the admin replaces the site, and can't replace the program doing it: the
     // proxy and the update steps go on being the old version's until someone installs in the

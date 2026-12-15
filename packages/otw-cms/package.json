@@ -1,7 +1,7 @@
 {
   "name": "otw-cms",
   "version": "1.0.0",
-  "description": "The name of OTW CMS's command. In a site it is @otwdesign/cli; anywhere else this package says so and runs nothing of anyone else's.",
+  "description": "The name of OTW CMS's command. In a site it is @otwdesign/cli; anywhere else this package says so. It depends on nothing and downloads nothing.",
   "license": "Apache-2.0",
   "author": "OTW SRL",
   "repository": {

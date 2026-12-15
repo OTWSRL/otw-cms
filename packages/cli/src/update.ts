@@ -4,7 +4,9 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { isPackageName, type Brand } from '@otwdesign/core'
 import semver from 'semver'
-import { cmsByFile, repairManifest, type Repairs } from './site-check.ts'
+import { MARKER } from './generate.ts'
+import { LAUNCHER_FILE, LAUNCHER_LINES } from './launcher.ts'
+import { repairManifest, type Repairs } from './site-check.ts'
 
 const run = promisify(execFile)
 
@@ -365,6 +367,19 @@ interface PackageJson {
   peerDependencies?: Record<string, string>
 }
 
+/**
+ * A package's own package.json as the site has it installed: in its `node_modules`, or in a
+ * folder above, where a workspace installs for its members. As Node finds packages.
+ */
+async function installedManifest(root: string, name: string): Promise<string | null> {
+  for (let dir = root; ; dir = join(dir, '..')) {
+    const file = join(dir, 'node_modules', ...name.split('/'), 'package.json')
+    const found = await readFile(file, 'utf8').catch(() => null)
+    if (found !== null) return found
+    if (join(dir, '..') === dir) return null
+  }
+}
+
 /** What `planUpdate` needs from the site: specs, installed versions and the plugin list. */
 export async function readSitePackages(root: string): Promise<SitePackages> {
   const manifest = JSON.parse(await readFile(join(root, 'package.json'), 'utf8')) as PackageJson
@@ -375,8 +390,7 @@ export async function readSitePackages(root: string): Promise<SitePackages> {
   const installed: Record<string, string> = {}
   const peers: Record<string, Record<string, string>> = {}
   for (const name of Object.keys(specs).filter((n) => isCore(n) || plugins.includes(n))) {
-    const file = join(root, 'node_modules', ...name.split('/'), 'package.json')
-    const found = await readFile(file, 'utf8').catch(() => null)
+    const found = await installedManifest(root, name)
     if (!found) continue
     const pkg = JSON.parse(found) as PackageJson & { version: string }
     installed[name] = pkg.version
@@ -538,19 +552,37 @@ export function nextSpec(current: string, version: string): string {
 
 /**
  * Rewrites a JSON file with one change, in the shape it had: its indent, its line ends (a
- * file kept on Windows has `\r\n`) and its byte-order mark, where it has one.
+ * file kept on Windows has `\r\n`) and its byte-order mark, where it has one. A change that
+ * changes nothing writes nothing: a file is never touched to be told it was already right.
  */
-async function rewriteJson<T>(file: string, change: (json: T) => void): Promise<void> {
+async function rewriteJson<T>(file: string, change: (json: T) => void): Promise<boolean> {
   const read = await readFile(file, 'utf8')
   const mark = read.startsWith('\uFEFF') ? '\uFEFF' : ''
   const raw = read.slice(mark.length)
   const json = JSON.parse(raw) as T
+  const before = JSON.stringify(json)
   change(json)
+  if (JSON.stringify(json) === before) return false
   // Spaces or tabs before the first key. Not `\s`: a blank line would be taken for an indent.
   const indent = /^([ \t]+)"/m.exec(raw)?.[1] ?? '  '
-  const lineEnd = raw.includes('\r\n') ? '\r\n' : '\n'
+  // Windows line ends where every line has them; one stray `\r\n` in a file isn't its style.
+  const lineEnd = raw.includes('\r\n') && !/(^|[^\r])\n/.test(raw) ? '\r\n' : '\n'
   const text = `${JSON.stringify(json, null, indent)}\n`
   await writeFile(file, mark + (lineEnd === '\n' ? text : text.replaceAll('\n', lineEnd)))
+  return true
+}
+
+/**
+ * The site's launcher, where it has none yet: scripts rewritten to start `node cms.mjs` need
+ * the file there before the next `cms generate` would write it.
+ */
+async function ensureLauncher(root: string): Promise<void> {
+  const file = join(root, LAUNCHER_FILE)
+  const there = await access(file).then(
+    () => true,
+    () => false,
+  )
+  if (!there) await writeFile(file, [MARKER, ...LAUNCHER_LINES, ''].join('\n'))
 }
 
 // As npm orders dependencies when it writes them.
@@ -574,7 +606,6 @@ export async function writeChanges(
   const added = changes.filter((change) => change.from === '' && change.to !== '')
   const removed = changes.filter((change) => change.to === '')
   let repairs: Repairs = { commandMoved: false, scripts: [] }
-  const byFile = cmsByFile(root)
   await rewriteJson<PackageJson>(join(root, 'package.json'), (manifest) => {
     // An owner's own order is theirs: only a list that was in order is put back in order.
     const wasInOrder = inOrder(Object.keys(manifest.dependencies ?? {}))
@@ -593,7 +624,7 @@ export async function writeChanges(
         }
       }
     }
-    repairs = repairManifest(manifest, byFile)
+    repairs = repairManifest(manifest)
     // npm keeps dependencies in order; one added by hand goes where npm would have put it.
     if ((added.length > 0 || (repairs.commandMoved && wasInOrder)) && manifest.dependencies) {
       manifest.dependencies = Object.fromEntries(
@@ -601,6 +632,7 @@ export async function writeChanges(
       )
     }
   })
+  if (repairs.scripts.length > 0) await ensureLauncher(root)
   if (added.length === 0 && removed.length === 0) return repairs
   await rewriteJson<{ plugins?: string[] }>(join(root, 'cms.config.json'), (config) => {
     const gone = new Set(removed.map((change) => change.name))
@@ -621,7 +653,7 @@ export function repairsSaid(repairs: Repairs): string[] {
   }
   if (repairs.scripts.length > 0) {
     said.push(
-      `rewrote ${repairs.scripts.length === 1 ? 'the script' : 'the scripts'} ${repairs.scripts.join(', ')} in package.json to start the cms command by its file, not by a name that another package on npm has.`,
+      `rewrote ${repairs.scripts.length === 1 ? 'the script' : 'the scripts'} ${repairs.scripts.join(', ')} in package.json to start the command through the site’s own file (node cms.mjs), not by a name that another package on npm has.`,
     )
   }
   return said
@@ -655,6 +687,17 @@ export async function detectPackageManager(root: string): Promise<PackageManager
 
 export async function install(root: string, manager: PackageManager): Promise<void> {
   await run(manager, ['install'], { cwd: root })
+}
+
+/** The files an update writes before it installs, as they were: to put back if the install fails. */
+export async function rememberSiteFiles(root: string): Promise<() => Promise<void>> {
+  const files = ['package.json', 'cms.config.json'].map((name) => join(root, name))
+  const kept = await Promise.all(files.map((file) => readFile(file).catch(() => null)))
+  return async () => {
+    await Promise.all(
+      files.map((file, i) => (kept[i] ? writeFile(file, kept[i]) : Promise.resolve())),
+    )
+  }
 }
 
 /** `--commit`'s message, which the GitHub workflow makes the pull request's title. */

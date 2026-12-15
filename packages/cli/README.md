@@ -15,7 +15,9 @@ npx otw-cms --help
 ```
 
 A file that runs the command without anyone typing it (a script in `package.json`, a Dockerfile,
-a systemd unit) starts the command's file: `node node_modules/@otwdesign/cli/bin/cms.js …`.
+a systemd unit) starts it through the site's own launcher, a file `cms generate` keeps in the
+site's root: `node cms.mjs …`. It finds the site's install (its own `node_modules`, or the
+workspace's the site is in) and looks nothing up by a name.
 
 Never start it as `npx cms` or `bunx cms`: the package named `cms` on npm is someone else's, and
 both run that one wherever the site's own command isn't installed. `otw-cms` on npm is the

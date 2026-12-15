@@ -1,6 +1,7 @@
 import { access, mkdir, readFile, rmdir, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join, posix, relative, resolve, sep } from 'node:path'
 import type { Brand } from '@otwdesign/core'
+import { LAUNCHER_FILE, LAUNCHER_LINES } from './launcher.ts'
 
 export interface CmsConfig {
   /** npm package names of installed plugins. Installing a plugin adds it here and rebuilds. */
@@ -295,6 +296,8 @@ export function managedFiles(
     // catch-all would claim / as well, and Next.js allows only one.
     route('app/(site)/page.tsx', storefront, true),
     route('app/(site)/[...slug]/page.tsx', storefront),
+    // In the site's root whatever its layout: what its scripts start the command through.
+    file(LAUNCHER_FILE, LAUNCHER_LINES),
     // Only for a site with a plugin that has one: without, the site has no proxy, and no request
     // pays for one. A site with a proxy of its own keeps it, and calls createProxy() from there.
     ...(proxy.length > 0

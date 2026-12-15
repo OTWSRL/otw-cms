@@ -4,11 +4,11 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "generate": "node node_modules/@otwdesign/cli/bin/cms.js generate",
-    "dev": "node node_modules/@otwdesign/cli/bin/cms.js generate && next dev",
-    "build": "node node_modules/@otwdesign/cli/bin/cms.js generate && next build",
+    "generate": "node cms.mjs generate",
+    "dev": "node cms.mjs generate && next dev",
+    "build": "node cms.mjs generate && next build",
     "start": "next start",
-    "typecheck": "node node_modules/@otwdesign/cli/bin/cms.js generate && next typegen && tsc --noEmit -p .",
+    "typecheck": "node cms.mjs generate && next typegen && tsc --noEmit -p .",
     "test:e2e": "playwright test"
   },
   "dependencies": {

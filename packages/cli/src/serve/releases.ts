@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { Env, PackageChange } from '@otwdesign/core'
 import { MARKER, removeRoute } from '../generate.ts'
 import { backUp } from '../migrate.ts'
+import { checkSite, CMS_TYPED } from '../site-check.ts'
 import {
   CORE_PACKAGES,
   readSitePackages,
@@ -11,7 +12,7 @@ import {
   writeChanges,
   type PackageManager,
 } from '../update.ts'
-import type { BuiltRelease, Log } from './supervisor.ts'
+import type { Built, BuiltRelease, Log } from './supervisor.ts'
 
 /** Built, installed or local state: never copied into a release, never copied back. */
 const NOT_SOURCE = new Set([
@@ -117,8 +118,9 @@ export async function buildRelease(
   id: string,
   changes: readonly PackageChange[],
   log: Log,
-): Promise<BuiltRelease> {
+): Promise<Built> {
   const dir = join(releasesDir, id)
+  const notes: string[] = []
   try {
     // Entry by entry: Node won't copy a directory into itself, even past a filter, and
     // releases live inside the site.
@@ -129,8 +131,19 @@ export async function buildRelease(
     }
     await anchorLocalSpecs(site, dir)
     if (changes.length > 0) {
-      // Said in the update's own log, which the admin's Updates screen shows.
-      for (const line of repairsSaid(await writeChanges(dir, changes))) log(`cms: ${line}`)
+      // In the update's log now, and in what the update says when it is done (`notes`): a
+      // line this early is long gone from a screen that shows the log's end.
+      for (const line of repairsSaid(await writeChanges(dir, changes))) {
+        log(`cms: ${line}`)
+        notes.push(`It ${line}`)
+      }
+      const { found } = await checkSite(dir)
+      const left = found.filter((start) => !start.repaired).length
+      if (left > 0) {
+        notes.push(
+          `${left} ${left === 1 ? 'line of the site’s files still starts' : 'lines of the site’s files still start'} the cms command by its name: on the server, \`${CMS_TYPED} update --check\` lists them.`,
+        )
+      }
     }
     await step(manager, installArgs(manager), dir, log)
     await step(manager, ['run', 'build'], dir, log)
@@ -144,7 +157,13 @@ export async function buildRelease(
       ([name]) => plugins.includes(name) || (CORE_PACKAGES as readonly string[]).includes(name),
     ),
   )
-  return { id, dir, createdAt: new Date().toISOString(), versions }
+  return {
+    id,
+    dir,
+    createdAt: new Date().toISOString(),
+    versions,
+    ...(notes.length > 0 ? { notes } : {}),
+  }
 }
 
 export interface ReleaseMigration {

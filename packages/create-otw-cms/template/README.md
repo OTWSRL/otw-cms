@@ -62,8 +62,9 @@ that package, with the site's database address and secret. The name `otw-cms` is
 own on npm, and there it only says that nothing is installed.
 
 A file that runs the command without anyone typing it (the scripts in `package.json`, the
-Dockerfile, the update workflow, a systemd unit) starts the command's file instead:
-`{{cms}} …`.
+Dockerfile, the update workflow, a systemd unit) starts it through the site's own file,
+`cms.mjs`: `{{cms}} …`. That file finds the site's install and looks nothing up by a name. It
+works for typing too.
 
 `{{typed}} update forum` updates one plugin (`core` for the CMS itself), and `--plugins-only`
 leaves the CMS alone. Plugins from a private or paid registry update with the registry and token

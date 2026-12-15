@@ -6,7 +6,8 @@ import { migrationModeFromEnv } from '@otwdesign/next/server'
 import { displayPath, generate, readConfig } from './generate.ts'
 import { migrate } from './migrate.ts'
 import { serve } from './serve/index.ts'
-import { checkSite, cmsByFile, CMS_TYPED, namedStartsReport } from './site-check.ts'
+import { CMS_TYPED, commandFile } from './site-check.ts'
+import { applyUpdate, sayNamedStarts } from './update-command.ts'
 import { loadEnv, loadSite } from './site.ts'
 import {
   commitUpdate,
@@ -15,14 +16,14 @@ import {
   planInstall,
   planRemove,
   planSite,
+  rememberSiteFiles,
   repairsSaid,
-  updateCommitMessage,
   writeChanges,
   type UpdatePlan,
 } from './update.ts'
 
 const USAGE = `Usage: npx otw-cms <command> [options]
-       node node_modules/@otwdesign/cli/bin/cms.js <command> [options]   (in a script or a unit file)
+       node cms.mjs <command> [options]   (in a script, a Dockerfile or a unit file)
 
 The same command is also called cms. Don't start it as "npx cms": the package of that name on
 npm is someone else's, and npx runs that one wherever this site's own isn't installed.
@@ -87,17 +88,10 @@ async function runGenerate(root: string): Promise<void> {
   if (files.every(({ status }) => status === 'unchanged' || status === 'own')) {
     console.log('cms: up to date')
   }
-  await sayNamedStarts(root)
-}
-
-/**
- * Says where the site still starts `cms` by its name. Here, in `generate`, because every
- * update, `dev` and `build` runs it: it is the first moment the fixed program runs in a site
- * made before it, and a note in a changelog reaches nobody who only updated. On standard
- * output: the update that runs this passes that on, and may drop the rest.
- */
-async function sayNamedStarts(root: string): Promise<void> {
-  for (const line of namedStartsReport(await checkSite(root), cmsByFile(root))) console.log(line)
+  // Here, in `generate`, because every update, `dev` and `build` runs it: it is the first
+  // moment the fixed program runs in a site made before it, and a note in a changelog reaches
+  // nobody who only updated. On standard output: the update that runs this passes that on.
+  await sayNamedStarts(root, (line) => console.log(line))
 }
 
 async function runMigrate(root: string): Promise<void> {
@@ -160,9 +154,15 @@ function report(plan: UpdatePlan, brand: Brand): void {
 
 /** Runs the newly installed CLI, so its route files and migrations are the new version's. */
 async function runInstalledCli(root: string, args: string[]): Promise<void> {
-  const bin = join(root, 'node_modules', '@otwdesign', 'cli', 'bin', 'cms.js')
-  const { stdout } = await run(process.execPath, [bin, ...args, '--root', root], { cwd: root })
+  const { stdout } = await run(process.execPath, [commandFile(root), ...args, '--root', root], {
+    cwd: root,
+  })
   process.stdout.write(stdout)
+}
+
+async function cleanTree(root: string): Promise<boolean> {
+  const { stdout } = await run('git', ['status', '--porcelain'], { cwd: root })
+  return stdout.trim() === ''
 }
 
 async function runUpdate(root: string, names: readonly string[]): Promise<void> {
@@ -173,66 +173,23 @@ async function runUpdate(root: string, names: readonly string[]): Promise<void> 
   })
   const brand = (await readConfig(join(root, 'cms.config.json'))).brand ?? DEFAULT_BRAND
   report(plan, brand)
-  if (values.check) {
-    // What an update would also put right, and what it would leave to the owner.
-    await sayNamedStarts(root)
-    return
-  }
-  if (plan.changes.length > 0 && plan.blockers.length > 0 && !values.force) {
-    throw new Error('Not updating; see above. Run with --force to update anyway.')
-  }
-  if (values.commit) {
-    const { stdout } = await run('git', ['status', '--porcelain'], { cwd: root })
-    if (stdout.trim())
-      throw new Error('Commit or stash your changes first, so the update is a commit of its own')
-  }
-
-  // With nothing newer to install there may still be something to put right: a site made
-  // before 1.26.0 starts the command by its name, and the update that brought this version
-  // in was run by the version before, which knew nothing of it.
-  const repairs = await writeChanges(root, plan.changes)
-  for (const line of repairsSaid(repairs)) console.log(`cms: ${line}`)
-  const repaired = repairs.commandMoved || repairs.scripts.length > 0
-  if (plan.changes.length === 0 && !repaired) {
-    console.log('cms: nothing to update')
-    await sayNamedStarts(root)
-    return
-  }
-  const manager = await detectPackageManager(root)
-  // A package that moved is in the lockfile as a development dependency until an install.
-  if (plan.changes.length > 0 || repairs.commandMoved) {
-    console.log(`cms: installing with ${manager}`)
-    await install(root, manager)
-  }
-  if (plan.changes.length > 0) await runInstalledCli(root, ['generate'])
-  else await sayNamedStarts(root)
-
-  const target = plan.core?.to
-  if (values.commit) {
-    const branch = `cms-update-${target ?? (plan.changes.length > 0 ? 'plugins' : 'command')}-${Date.now().toString(36)}`
-    await commitUpdate(
-      root,
-      branch,
-      plan.changes.length > 0
-        ? updateCommitMessage(brand, target)
-        : 'Start the cms command by its file',
-    )
-    console.log(
-      plan.changes.length > 0
-        ? `cms: committed on ${branch}. Push it and open a pull request; your host builds it, and runs \`${cmsByFile(root)} migrate\` if you deploy with CMS_MIGRATIONS=deploy.`
-        : `cms: committed on ${branch}. Push it and open a pull request.`,
-    )
-    return
-  }
-  if (plan.changes.length === 0) {
-    console.log('cms: nothing newer to install; package.json was put right as said above.')
-    return
-  }
-  const env = loadEnv(root)
-  console.log(
-    migrationModeFromEnv(env) === 'deploy'
-      ? `cms: updated. Run \`${CMS_TYPED} migrate\` when you deploy, then \`${manager} run build\` and restart.`
-      : `cms: updated. Stop the site, run \`${CMS_TYPED} migrate\` (it backs up first), then \`${manager} run build\` and start it again. Without that, migrations run when the site starts, with no backup.`,
+  await applyUpdate(
+    root,
+    plan,
+    brand,
+    { check: values.check, force: values.force, commit: values.commit },
+    {
+      log: (line) => console.log(line),
+      writeChanges,
+      remember: rememberSiteFiles,
+      packageManager: detectPackageManager,
+      install,
+      generateInstalled: (site) => runInstalledCli(site, ['generate']),
+      cleanTree,
+      commit: commitUpdate,
+      migratesAtDeploy: (site) => migrationModeFromEnv(loadEnv(site)) === 'deploy',
+      now: Date.now,
+    },
   )
 }
 
@@ -248,17 +205,26 @@ async function runPlugin(root: string, action: string | undefined, name: string 
   if (plan.blockers.length > 0) throw new Error(plan.blockers.join(' '))
   const [change] = plan.changes
   if (!change) throw new Error(`Nothing to ${action}.`)
-  if (values.commit) {
-    const { stdout } = await run('git', ['status', '--porcelain'], { cwd: root })
-    if (stdout.trim())
-      throw new Error('Commit or stash your changes first, so this is a commit of its own')
+  if (values.commit && !(await cleanTree(root))) {
+    throw new Error('Commit or stash your changes first, so this is a commit of its own')
   }
 
+  const putBack = await rememberSiteFiles(root)
   for (const line of repairsSaid(await writeChanges(root, plan.changes)))
     console.log(`cms: ${line}`)
   const manager = await detectPackageManager(root)
   console.log(`cms: installing with ${manager}`)
-  await install(root, manager)
+  try {
+    await install(root, manager)
+  } catch (error) {
+    await putBack()
+    throw new Error(
+      `${error instanceof Error ? error.message : String(error)}\ncms: the install failed, so package.json and cms.config.json were put back as they were.`,
+      { cause: error },
+    )
+  }
+  // The new install's own `generate`: it also says which names in node_modules/.bin the
+  // package just added, or one it brought with it, has taken.
   await runInstalledCli(root, ['generate'])
 
   const did = action === 'add' ? `Add ${change.name} ${change.to}` : `Remove ${change.name}`

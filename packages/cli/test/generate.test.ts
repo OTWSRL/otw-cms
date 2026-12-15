@@ -166,6 +166,8 @@ export const site = defineSite({
       'src/instrumentation.ts',
       'src/app/(site)/page.tsx',
       'src/app/(site)/[...slug]/page.tsx',
+      // What the site's scripts start the command through: in its root, whatever its layout.
+      'cms.mjs',
     ])
     const admin = files.find((managed) => managed.path.endsWith('[[...segments]]/page.tsx'))!
     expect(admin.content).toBe(`${MARKER}
@@ -226,12 +228,12 @@ describe('generate', () => {
     Object.fromEntries((await generate({ root })).files.map((f) => [f.path, f.status]))
 
   it('writes every file, then leaves them alone until something changes', async () => {
-    expect(Object.values(await statuses())).toEqual(Array(15).fill('written'))
+    expect(Object.values(await statuses())).toEqual(Array(16).fill('written'))
     const site = join(root, 'src/cms/site.generated.ts')
     expect(await readFile(site, 'utf8')).toContain('import plugin0 from "@acme/lms"')
     const written = (await stat(site)).mtimeMs
 
-    expect(Object.values(await statuses())).toEqual(Array(15).fill('unchanged'))
+    expect(Object.values(await statuses())).toEqual(Array(16).fill('unchanged'))
     expect((await stat(site)).mtimeMs).toBe(written)
 
     await writeFile(join(root, 'cms.config.json'), JSON.stringify({ plugins: [] }))

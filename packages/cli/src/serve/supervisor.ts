@@ -18,6 +18,14 @@ export interface Release extends ReleaseRecord {
 /** A release as built, before the supervisor knows whether it will go live. */
 export type BuiltRelease = Omit<Release, 'status' | 'reason'>
 
+/**
+ * What a build hands back: the release, and what the build put right or left for the owner,
+ * for the update's last word. The notes aren't the release's to keep.
+ */
+export type Built = BuiltRelease & { notes?: string[] }
+
+const withoutNotes = ({ notes: _notes, ...release }: Built): BuiltRelease => release
+
 /** What `cms serve` remembers between restarts, in `.cms/state.json`. */
 export interface ServeState {
   current: string | null
@@ -43,7 +51,7 @@ export interface SupervisorDeps {
   /** What taking a plugin's package off a release would change. */
   planRemove(release: Release, packageName: string): Promise<UpdatePlan>
   /** Copies the site into a new release, applies `changes`, installs and builds it. */
-  build(id: string, changes: readonly PackageChange[], log: Log): Promise<BuiltRelease>
+  build(id: string, changes: readonly PackageChange[], log: Log): Promise<Built>
   /** Runs the release's own `cms migrate`, so its migrations are the ones that run. */
   migrate(release: BuiltRelease, log: Log): Promise<void>
   /** Copies the embedded database aside; `null` with Postgres, where `cms migrate` dumps it. */
@@ -216,7 +224,7 @@ export class Supervisor {
     let release: BuiltRelease | undefined = this.#current()
     if (!release) {
       log('Building the site into its first release…')
-      const built = await this.#deps.build(this.#releaseId(), [], log)
+      const built = withoutNotes(await this.#deps.build(this.#releaseId(), [], log))
       this.#state.releases.push({ ...built, status: 'live' })
       this.#state.current = built.id
       await this.#deps.save(this.#state)
@@ -352,10 +360,13 @@ export class Supervisor {
     if (plan.changes.length === 0) return run.finish('succeeded', wording.unchanged, now())
 
     let release: BuiltRelease
+    let built: string[]
     try {
-      release = await run.step('Build the new release', () =>
+      const { notes = [], ...made } = await run.step('Build the new release', () =>
         this.#deps.build(this.#releaseId(), plan.changes, run.log),
       )
+      release = made
+      built = notes
     } catch (error) {
       return run.finish(
         'failed',
@@ -405,8 +416,10 @@ export class Supervisor {
       await this.#deps.save(this.#state)
     })
     const stale = staleServe(this.#options.ownVersion, release.versions)
-    if (stale) run.log(`cms: ${stale}`)
-    run.finish('succeeded', [wording.done(plan.changes), stale].filter(Boolean).join(' '), now())
+    // Said last, and in what the Updates screen keeps: the log's early lines scroll away.
+    const notes = [...built, ...(stale ? [stale] : [])]
+    for (const note of notes) run.log(`cms: ${note}`)
+    run.finish('succeeded', [wording.done(plan.changes), ...notes].join(' '), now())
   }
 
   /** After a failed update: the old release serves again, on its own database. */

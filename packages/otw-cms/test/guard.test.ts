@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -89,6 +89,63 @@ describe('the otw-cms package', () => {
     expect((await readdir(folder)).sort()).toEqual(['elsewhere', 'node_modules'])
   })
 
+  it('finds the command of a workspace the folder is a member of', async () => {
+    // npm keeps a member's packages in the workspace's root: a site made before 1.26.0 that
+    // lives in one has nothing in its own node_modules, and is a site all the same.
+    await olderSite()
+    await writeFile(join(folder, 'package.json'), '{"workspaces":["apps/*"]}')
+    const member = join(folder, 'apps', 'site')
+    await mkdir(member, { recursive: true })
+    const ran = run(['update', '--check'], member)
+    expect(ran.status).toBe(0)
+    const got = JSON.parse(await readFile(join(member, 'ran.json'), 'utf8'))
+    expect(got.args).toEqual(['update', '--check'])
+    // pnpm says a workspace in a file of its own.
+    await writeFile(join(folder, 'package.json'), '{"name":"root"}')
+    expect(run(['update'], member).status).toBe(1)
+    await writeFile(join(folder, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n')
+    expect(run(['update'], member).status).toBe(0)
+  })
+
+  it('passes a stop on to the command it started, and ends as the command ended', async () => {
+    // `otw-cms serve` under a process manager: told to stop, it must not leave the site's
+    // command running behind it.
+    const bin = join(folder, 'node_modules', '@otwdesign', 'cli', 'bin')
+    await mkdir(bin, { recursive: true })
+    await writeFile(
+      join(folder, 'node_modules', '@otwdesign', 'cli', 'package.json'),
+      '{"type":"module"}',
+    )
+    await writeFile(
+      join(bin, 'cms.js'),
+      `import { writeFileSync } from 'node:fs'
+process.on('SIGTERM', () => { writeFileSync('stopped.txt', 'told to stop'); process.exit(0) })
+writeFileSync('started.txt', String(process.pid))
+setInterval(() => {}, 1000)
+`,
+    )
+    const child = spawn(process.execPath, [GUARD, 'serve'], {
+      cwd: folder,
+      env: { PATH: '/usr/bin:/bin' },
+      stdio: 'ignore',
+    })
+    const ended = new Promise<number | null>((resolve) => child.on('exit', (code) => resolve(code)))
+    const waitFor = async (file: string) => {
+      for (let tries = 0; tries < 200; tries++) {
+        const text = await readFile(join(folder, file), 'utf8').catch(() => null)
+        if (text) return text
+        await new Promise((resolve) => setTimeout(resolve, 25))
+      }
+      throw new Error(`${file} never came`)
+    }
+    const pid = Number(await waitFor('started.txt'))
+    child.kill('SIGTERM')
+    expect(await ended).toBe(0)
+    expect(await waitFor('stopped.txt')).toBe('told to stop')
+    // The command itself is gone.
+    expect(() => process.kill(pid, 0)).toThrow()
+  })
+
   it('depends on nothing and ships only its own file', async () => {
     const manifest = JSON.parse(await readFile(join(dirname(GUARD), '..', 'package.json'), 'utf8'))
     expect(manifest.name).toBe('otw-cms')
@@ -109,5 +166,7 @@ describe('the otw-cms package', () => {
       'node:path',
     ])
     expect(source).not.toMatch(/fetch\(|https?:\/\/|shell:\s*true|exec\(/)
+    // What it says of itself is what it does: it starts the folder's own command, nothing else.
+    expect(manifest.description).toContain('It depends on nothing and downloads nothing')
   })
 })
