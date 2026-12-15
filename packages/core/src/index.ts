@@ -34,6 +34,7 @@ export {
   type WebhookService,
 } from './webhooks'
 export { createSafeFetch, PrivateAddressError } from './safe-fetch'
+export { noticesByAddress, type NoticesByAddress } from './notice-limit'
 export { isPublicAddress, parseRange, rangeHasNoPublic, rangeIsAllPublic } from './public-address'
 export type { WebhookStatus } from './core-schema'
 export { ACCOUNT_PATH, signInUrl, type AccountService } from './accounts'

@@ -507,10 +507,13 @@ describe('a list that names this server or a private network', () => {
     const alone = await madeBefore({ logger: untold })
     await from(alone.kernel, alone.key, '127.0.0.1')
     await from(alone.kernel, alone.key, '10.0.0.5')
+    await from(alone.kernel, alone.key, '10.0.0.5')
+    // Each address it came from, once a minute: a second one isn't hidden behind the first.
     expect(refusals(untold)).toEqual([
       expect.stringMatching(
         /the request came from 127\.0\.0\.1, this server or a private network, and a key’s list takes addresses of the internet only\. If a proxy of yours is in front, that address is the proxy’s and not the visitor’s: set CMS_TRUST_PROXY=1 and name the header it writes with CMS_ADDRESS_HEADER\. If it is a caller on the server or its network, it uses a key without a list\./,
       ),
+      expect.stringContaining('the request came from 10.0.0.5, this server or a private network'),
     ])
 
     // Behind a proxy: the header's word, said as that; and a request without the header is
@@ -525,10 +528,27 @@ describe('a list that names this server or a private network', () => {
       expect.stringMatching(
         /the request came from 127\.0\.0\.1, this server or a private network, by the proxy’s header \(x-real-ip\), and a key’s list takes addresses of the internet only\. If that is a caller on the server or its network, it uses a key without a list\./,
       ),
+      expect.stringContaining(
+        'the request came from 10.9.9.9, this server or a private network, by the proxy’s header',
+      ),
       expect.stringMatching(
         /behind the proxy the visitor’s address isn’t known, because the header CMS_ADDRESS_HEADER names \(x-real-ip\) held no address\. Set CMS_ADDRESS_HEADER/,
       ),
     ])
+    // Five addresses a minute at most, and the other reason is still said after them.
+    const crowded = memoryLogger()
+    const written = await madeBefore({
+      trustProxy: true,
+      addressHeader: 'x-real-ip',
+      logger: crowded,
+    })
+    for (let n = 1; n <= 12; n++) {
+      await from(written.kernel, written.key, '10.0.0.5', { 'x-real-ip': `10.8.8.${n}` })
+    }
+    expect(refusals(crowded)).toHaveLength(5)
+    await from(written.kernel, written.key, '127.0.0.1')
+    expect(refusals(crowded)).toHaveLength(6)
+    expect(refusals(crowded).at(-1)).toContain('behind the proxy the visitor’s address isn’t known')
     // Neither line names a setting that no longer exists.
     expect(refusals(logger).join('\n')).not.toContain('CMS_DIRECT')
 

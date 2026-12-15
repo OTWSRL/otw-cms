@@ -4,6 +4,7 @@ import {
   addressSaid,
   cleanAddress,
   isNear,
+  noticesByAddress,
   parseRange,
   PROXY_HEADERS,
   proxyTrust,
@@ -306,29 +307,11 @@ export function createProxy(target: () => number | null, options: ProxyOptions =
   const trusts = options.trusts ?? proxyTrust()
   const named = options.addressHeader ?? null
   const now = options.now ?? Date.now
-  // When each kind of problem was last said for each address, and how many addresses each
-  // kind was said for since it was first said in this window. `unnamed` is no address's: it
-  // was said at start where the operator named a proxy and no header.
-  const said = new Map<string, number>(outerProxy && named === null ? [['unnamed', now()]] : [])
-  const windows = new Map<AddressProblem, { since: number; count: number }>()
-  const sayOf = (problem: AddressProblem, peer: string): boolean => {
-    const at = now()
-    const key = problem === 'unnamed' ? problem : `${problem} ${peer}`
-    if (at - (said.get(key) ?? -Infinity) < SAY_AGAIN_MS) return false
-    const window = windows.get(problem)
-    const open = window !== undefined && at - window.since < SAY_AGAIN_MS
-    if (open && window.count >= ADDRESSES_SAID) return false
-    windows.set(
-      problem,
-      open ? { since: window.since, count: window.count + 1 } : { since: at, count: 1 },
-    )
-    // Kept small: what was said longer ago than the window can be said again anyway.
-    if (said.size > 4 * ADDRESSES_SAID) {
-      for (const [each, when] of said) if (at - when >= SAY_AGAIN_MS) said.delete(each)
-    }
-    said.set(key, at)
-    return true
-  }
+  // Each kind of problem once in ten minutes for each address it comes from, a few
+  // addresses at a time (`noticesByAddress()`). `unnamed` is no address's: it was said at
+  // start where the operator named a proxy and no header.
+  const notices = noticesByAddress(SAY_AGAIN_MS, { perWindow: ADDRESSES_SAID, now })
+  if (outerProxy && named === null) notices.mark('unnamed')
   return createServer((incoming, outgoing) => {
     // Without the interface a link-local caller came by (`fe80::1%en0`), and nothing else.
     const peer = cleanAddress(incoming.socket.remoteAddress?.replace(/%.*$/, ''))
@@ -342,7 +325,7 @@ export function createProxy(target: () => number | null, options: ProxyOptions =
     // from (a second proxy is not hidden behind the first), and said again while it lasts: a
     // proxy that stops writing its header a month on is reported like the first.
     const problem = addressProblem(incoming.headers, peer, outerProxy, named, trusts)
-    if (problem && sayOf(problem, peer)) {
+    if (problem && notices.say(problem, problem === 'unnamed' ? null : peer)) {
       options.warn?.(
         addressProblemNotice(problem, peer, named, proxyWords(incoming.headers, named)),
       )

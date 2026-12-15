@@ -593,6 +593,26 @@ describe('what the proxy tells a release about who is asking', () => {
     expect(warned).toHaveLength(2)
   })
 
+  it('doesn’t say again at the first request what it said at start', async () => {
+    // A proxy vouched for and no header named: said when cms serve starts, and then ten
+    // minutes on while it lasts, not at once again.
+    const live = await release('one')
+    const warned: string[] = []
+    let clock = 1_000_000
+    const port = await listen(
+      createProxy(() => live, {
+        outerProxy: true,
+        warn: (message) => warned.push(message),
+        now: () => clock,
+      }),
+    )
+    await fetch(`http://127.0.0.1:${port}/`, { headers: { 'x-forwarded-for': '1.2.3.7' } })
+    expect(warned).toEqual([])
+    clock += 10 * 60_000
+    await fetch(`http://127.0.0.1:${port}/`, { headers: { 'x-forwarded-for': '1.2.3.7' } })
+    expect(warned).toEqual([expect.stringContaining('CMS_ADDRESS_HEADER names no header')])
+  })
+
   it('says a kind of problem for each address it comes from, a few addresses at a time', async () => {
     // Three proxies nobody declared: each is named, not only the first (round six's K3-12).
     const live = await release('one')

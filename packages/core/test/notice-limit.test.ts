@@ -1,0 +1,44 @@
+import { describe, expect, it } from 'vitest'
+import { noticesByAddress } from '../src/notice-limit'
+
+describe('how often a notice for the operator is said', () => {
+  it('is once a window for each address, and for a few addresses at a time', () => {
+    let clock = 1_000
+    const notices = noticesByAddress(600_000, { now: () => clock })
+    expect(notices.say('past proxy', '5.6.7.8')).toBe(true)
+    expect(notices.say('past proxy', '5.6.7.8')).toBe(false)
+    expect(notices.say('past proxy', '173.245.48.9')).toBe(true)
+    // Another kind has places of its own.
+    expect(notices.say('untold', '10.0.0.5')).toBe(true)
+    // Many addresses: five in the window, then none until it ends.
+    const more = ['1.1.1.1', '2.2.2.2', '3.3.3.3', '4.4.4.4'].map((address) =>
+      notices.say('past proxy', address),
+    )
+    expect(more).toEqual([true, true, true, false])
+    clock += 600_000
+    expect(notices.say('past proxy', '4.4.4.4')).toBe(true)
+    expect(notices.say('past proxy', '5.6.7.8')).toBe(true)
+  })
+
+  it('says a kind with no address once a window, and counts one said at start', () => {
+    let clock = 1_000
+    const notices = noticesByAddress(60_000, { now: () => clock })
+    notices.mark('unnamed')
+    expect(notices.say('unnamed')).toBe(false)
+    clock += 60_000
+    expect(notices.say('unnamed')).toBe(true)
+    expect(notices.say('unnamed')).toBe(false)
+  })
+
+  it('still says each new window’s first address after many callers', () => {
+    let clock = 0
+    const notices = noticesByAddress(1_000, { now: () => clock })
+    for (let n = 0; n < 10_000; n++) {
+      clock += 1_000
+      notices.say('past proxy', `2a01:4f8::${n.toString(16)}`)
+    }
+    // Each window said its first address, and the next one does too.
+    clock += 1_000
+    expect(notices.say('past proxy', '2a01:4f8::ffff')).toBe(true)
+  })
+})

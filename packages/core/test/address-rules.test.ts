@@ -430,6 +430,13 @@ describe('a site that trusts a proxy', () => {
     expect(said).toHaveLength(1)
     expect(said[0]!.message).toContain('A request from 5.6.7.8 carried x-real-ip')
     expect(said[0]!.message).toContain('list its ranges in CMS_TRUST_PROXY')
+    // A second caller is named too, not hidden behind the first for ten minutes: a CDN's
+    // unlisted range is said even after a stranger was (round six's K3-12, the kernel's half).
+    await get(kernel, '173.245.48.9', { 'x-real-ip': '1.2.3.4' }, '/limited')
+    const named = logger.entries
+      .filter((entry) => entry.message.includes('takes only from its proxy’s connections'))
+      .map((entry) => /A request from (\S+) carried/.exec(entry.message)?.[1])
+    expect(named).toEqual(['5.6.7.8', '173.245.48.9'])
   })
 
   it('counts wrong keys from past the proxy by the connection, whatever each request writes', async () => {

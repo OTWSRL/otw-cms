@@ -210,7 +210,7 @@ shared one count.
   such as a CDN, list its addresses and ranges instead of `1`**:
   `CMS_TRUST_PROXY=173.245.48.0/20,2400:cb00::/32` trusts those and this machine, and no
   private network. Where a request from elsewhere carries the named header, the log says so,
-  once in ten minutes, naming the connection's address.
+  naming the connection's address, once in ten minutes for each address.
 - `x-forwarded-for` is told apart from the framework's own: Next.js writes that header itself,
   with the connection's address, on a request that came without one, so behind a proxy that
   doesn't write it the header named itself as the visitor. Whether a request arrived with the
@@ -257,6 +257,9 @@ shared one count.
   reason a key was refused or the named header wasn't on a request, once in ten when a
   request from past the proxy carries the named header, and once in ten when a request from
   this machine or a private network carries a proxy's headers at a site that trusts none.
+  A line that names an address is said for each address it comes from (a second proxy is
+  not hidden behind the first), five addresses a window at most, so callers with many
+  addresses can't flood the log.
   That last one looks for `X-Forwarded-For`, `X-Real-IP`, `Forwarded`, `Via` and the common
   CDN headers only: a proxy that writes none of them (a tunnel, nginx's `proxy_pass` alone) is
   not seen, and every visitor behind it is counted as the proxy with nothing said. Nothing
@@ -269,7 +272,7 @@ shared one count.
   environment and from the site's `.env` files (as `next start` does), and says back at
   every start whose word it takes and from where. Visitors behind a proxy nobody told it of
   are counted as that proxy, and its log says so where a request shows it, once in ten
-  minutes for each kind. A forwarder on the same machine that adds no header (nginx's
+  minutes for each kind and address, five addresses at a time. A forwarder on the same machine that adds no header (nginx's
   `proxy_pass` alone, a TCP proxy or tunnel) makes every visitor this machine's: they are
   counted together with the server's own scripts, and nothing is said. Where it doesn't know
   the visitor it tells the site "nobody" (an address no visitor has). It never sends an empty

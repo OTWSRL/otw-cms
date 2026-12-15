@@ -83,8 +83,8 @@ import {
   readAddress,
   watchClientAddresses,
   type AddressRead,
-  type AddressRefusal,
 } from './client-address'
+import { noticesByAddress } from './notice-limit'
 import { addressHeaderName, addressNotices, NAME_THE_HEADER } from './tracing'
 import { imageAddress, imageFile, imageResponse, type ImageFile } from './image-files'
 import { AuthError, createAuthService, type AuthService } from './auth'
@@ -738,7 +738,9 @@ async function boot(
   }
   const addressOf = (request: Request) =>
     readAddress(request.headers, addressFromProxy, addressHeader, trusts)
-  let saidUntold = 0
+  // The operator's lines that name where a request came from: once in ten minutes for each
+  // address, a few addresses at a time (`noticesByAddress()`).
+  const addressLines = noticesByAddress(600_000)
   /**
    * Said where an address decides something and the request looks as if a proxy nobody told
    * the site of had passed it on: it came from this machine or a private network carrying a
@@ -749,13 +751,11 @@ async function boot(
   const sayUntoldProxy = (request: Request, read: AddressRead) => {
     if (addressFromProxy || read.address === null || !isNear(read.address)) return
     const words = proxyWords(request.headers, read.forwardedFor, addressHeader)
-    if (!fromUntoldProxy(read, words) || Date.now() - saidUntold < 600_000) return
-    saidUntold = Date.now()
+    if (!fromUntoldProxy(read, words) || !addressLines.say('untold', read.address)) return
     logger.error(
       `A request arrived from ${read.address}, this machine or a private network, carrying a proxy’s headers (${words.join(', ')}), and the site trusts no proxy. If a proxy of yours is in front (nginx, Caddy, a load balancer, a tunnel), every visitor is counted as that proxy and they share each rate limit: set CMS_TRUST_PROXY=1 and name the header it writes with CMS_ADDRESS_HEADER (see Hosting › Reverse proxy). If nothing of yours is in front, nothing needs doing.`,
     )
   }
-  let saidPastProxy = 0
   /**
    * Said where a request reached a site that trusts a proxy from a connection that proxy's
    * word isn't taken from, carrying the header that names the visitor: a caller past the
@@ -764,8 +764,7 @@ async function boot(
    */
   const sayPastProxy = (request: Request, read: AddressRead) => {
     if (!read.pastProxy || !addressHeader || !request.headers.has(addressHeader)) return
-    if (Date.now() - saidPastProxy < 600_000) return
-    saidPastProxy = Date.now()
+    if (!addressLines.say('past proxy', read.address)) return
     logger.error(
       `A request from ${read.address} carried ${addressHeader}, which the site takes only from its proxy’s connections: this machine and private networks, or the ranges CMS_TRUST_PROXY names. It was counted as ${read.address} itself. If that address is a proxy of yours that connects from the internet, such as a CDN, list its ranges in CMS_TRUST_PROXY (see Hosting › Reverse proxy).`,
     )
@@ -821,15 +820,20 @@ async function boot(
     const answer = addressForList(addressOf(request))
     return 'address' in answer ? answer.address : null
   }
-  /** When each reason was last said: one of them must not keep the other out of the log. */
-  const saidKeyRefused: Record<AddressRefusal, number> = { unknown: 0, near: 0 }
-  /** Why a key with a list was refused, for the operator: each reason at most once a minute. */
+  // Each reason a minute apart, so one doesn't keep the other out of the log, and the near one
+  // for each address.
+  const keyRefusals = noticesByAddress(60_000)
+  /** Why a key with a list was refused, for the operator. */
   const keyRefusedByAddress = (request: Request) => {
     const read = addressOf(request)
     const answer = addressForList(read)
     // An address that was read and isn't on the key's list is the key's own business.
-    if ('address' in answer || Date.now() - saidKeyRefused[answer.refused] < 60_000) return
-    saidKeyRefused[answer.refused] = Date.now()
+    if ('address' in answer) return
+    const said =
+      answer.refused === 'unknown'
+        ? keyRefusals.say('unknown')
+        : keyRefusals.say('near', read.address)
+    if (!said) return
     const refused = 'An API key that is only good from some addresses was refused'
     const unknown = addressFromProxy
       ? `${refused}: behind the proxy the visitor’s address isn’t known, because ${notTheVisitors(read)}. ${whereToName}`
