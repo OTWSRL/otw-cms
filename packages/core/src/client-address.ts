@@ -2,9 +2,18 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { subscribe } from 'node:diagnostics_channel'
 import { isIP } from 'node:net'
 import { isNear } from './near'
-import { addressSaid, connectionNote, PROXY_HEADERS, readConnectionNote } from './tracing'
+import { proxyTrust, type ProxyTrust } from './proxy-trust'
+import {
+  addressSaid,
+  connectionNote,
+  PROXY_HEADERS,
+  readConnectionNote,
+  socketAddress,
+  type StartedSocket,
+} from './tracing'
 
 export { isNear, rangeIsNear } from './near'
+export { proxyTrust, type ProxyTrust } from './proxy-trust'
 
 /*
  * Who a request comes from, for what limits how often one visitor may do something.
@@ -39,12 +48,10 @@ export function watchClientAddresses(): void {
   if (state.watching) return
   state.watching = true
   subscribe('http.server.request.start', (message) => {
-    const request = (
-      message as { request?: { headers?: object; socket?: { remoteAddress?: unknown } } }
-    ).request
-    const address = request?.socket?.remoteAddress
+    const request = (message as { request?: { headers?: object; socket?: StartedSocket } }).request
+    const address = socketAddress(request?.socket)
     // With whether it came with an X-Forwarded-For of its own, before the framework fills one in.
-    if (typeof address === 'string') connection.enterWith(connectionNote(address, request?.headers))
+    if (address !== undefined) connection.enterWith(connectionNote(address, request?.headers))
   })
 }
 
@@ -76,6 +83,11 @@ export interface AddressRead {
   /** Whether the address is a header's word (the proxy's), and not the connection's own. */
   said: boolean
   /**
+   * The site trusts a proxy, and this connection is not one it takes that proxy's word from
+   * (`ProxyTrust`): it came from the internet, past the proxy. Its own address is its caller's.
+   */
+  pastProxy?: true
+  /**
    * Whether the request arrived with an `X-Forwarded-For` (before the framework fills one
    * in); `null` where nobody noted. On a site that trusts no proxy it is one sign of a proxy
    * nobody told the site of.
@@ -93,9 +105,12 @@ export function readAddress(
   headers: Headers,
   proxied: boolean,
   header: string | null = null,
+  trusts: ProxyTrust = proxyTrust(),
 ): AddressRead {
   const { address: own, forwardedFor } = readConnectionNote(connection.getStore())
   if (!proxied) return { address: own, visitor: own !== null, said: false, forwardedFor }
+  if (!trusts(own))
+    return { address: own, visitor: true, said: false, forwardedFor, pastProxy: true }
   const said = addressSaid((name) => headers.get(name) ?? undefined, header, forwardedFor)
   return said === undefined
     ? { address: own, visitor: false, said: false, forwardedFor }
@@ -107,8 +122,14 @@ export function clientAddress(
   headers: Headers,
   proxied: boolean,
   header: string | null = null,
+  trusts: ProxyTrust = proxyTrust(),
 ): string | null {
-  return readAddress(headers, proxied, header).address
+  return readAddress(headers, proxied, header, trusts).address
+}
+
+/** The address of the connection the current request arrived on; `null` where nobody noted. */
+export function currentConnection(): string | null {
+  return readConnectionNote(connection.getStore()).address
 }
 
 /**

@@ -35,7 +35,9 @@ under Plugins in the admin.
 - **Several instances, or serverless (Vercel and similar):** set `DATABASE_URL` (Postgres) and
   `CMS_MIGRATIONS=deploy`, and build with `{{run}} build:deploy`, which migrates before building,
   so the database is ready before the new version takes traffic (on Vercel, set it as the build
-  command). It skips the backup: use your database host's.
+  command). It skips the backup: use your database host's. **On Vercel, also set
+  `CMS_TRUST_PROXY=1` and `CMS_ADDRESS_HEADER=x-real-ip`**: without them every visitor is
+  counted as one for each rate limit, and every API key with an "Only from" list is refused.
 - **Background jobs** (scheduled posts, emptying the Trash, what plugins queue) run by themselves
   on a server that keeps running. On Vercel nothing runs between requests, so `vercel.json` has
   its cron call `/api/p/core/cron`: set `CRON_SECRET` in the project's environment variables for
@@ -60,11 +62,13 @@ file, `cms.mjs`, in the site's folder, after installing:
 else's: where this site's own command isn't installed, both run that package, with the site's
 database address and secret.
 
-`cms.mjs` names one path, the command's place in this site's `node_modules`, and looks nowhere
-else. The scripts in `package.json`, the Dockerfile and the update workflow start the command
-through it too. If the site becomes a member of a workspace that keeps its packages in its root
-(npm, Yarn, Bun), run `node ../../node_modules/@otwdesign/cli/bin/cms.js generate` once from the
-site's folder, with as many `../` as lead to that root: it writes the path into `cms.mjs`.
+`cms.mjs` starts the command installed in this site's own `node_modules` whenever it is there,
+and looks for it by no name. The scripts in `package.json`, the Dockerfile and the update
+workflow start the command through it too. If the site becomes a member of a workspace that
+keeps its packages in its root (npm, Yarn 1), run
+`node ../../node_modules/@otwdesign/cli/bin/cms.js generate` once from the site's folder, with as
+many `../` as lead to that root: it writes the path into `cms.mjs`, which starts that one while
+the site has none of its own. Yarn 2 and later need `nodeLinker: node-modules`.
 
 `{{cms}} update forum` updates one plugin (`core` for the CMS itself), and `--plugins-only`
 leaves the CMS alone. Plugins from a private or paid registry update with the registry and token

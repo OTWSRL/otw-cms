@@ -60,7 +60,7 @@ async function shop(
   const post = (
     fields: Record<string, string> = {},
     headers: Record<string, string> = {},
-    address = '203.0.113.7',
+    address = '1.2.3.7',
   ) =>
     fromConnection(address, () =>
       kernel.handleApi(formPost('/api/p/shop/actions/add', fields, { origin, ...headers })),
@@ -176,7 +176,7 @@ describe('a site action’s limits', () => {
     )
     expect(seen.runs).toBe(3)
     // Another visitor is counted on their own.
-    await post({}, {}, '203.0.113.8')
+    await post({}, {}, '1.2.3.8')
     expect(seen.runs).toBe(4)
   })
 
@@ -403,7 +403,7 @@ describe('a form and its API twin', () => {
       },
     })
     const kernel = await bootKernel({ plugins: [shop] })
-    const from = <T>(run: () => T) => fromConnection('203.0.113.7', run)
+    const from = <T>(run: () => T) => fromConnection('1.2.3.7', run)
     const byForm = () =>
       from(() => kernel.handleApi(formPost('/api/p/shop/actions/coupon', {}, { origin: ORIGIN })))
     const byApi = (path = '/coupons') =>
@@ -521,11 +521,7 @@ describe('what a handler counts for itself', () => {
         })
       },
     })
-  const byApi = (
-    kernel: Awaited<ReturnType<typeof bootKernel>>,
-    path: string,
-    from = '203.0.113.7',
-  ) =>
+  const byApi = (kernel: Awaited<ReturnType<typeof bootKernel>>, path: string, from = '1.2.3.7') =>
     fromConnection(from, () =>
       kernel.handleApi(
         new Request(`${ORIGIN}/api/p/shop${path}`, { method: 'POST', headers: { origin: ORIGIN } }),
@@ -535,7 +531,7 @@ describe('what a handler counts for itself', () => {
   it('is counted by the visitor, only when the handler says so, across both doors', async () => {
     const kernel = await bootKernel({ plugins: [shop()] })
     const byForm = (pay: string) =>
-      fromConnection('203.0.113.7', () =>
+      fromConnection('1.2.3.7', () =>
         kernel.handleApi(formPost('/api/p/shop/actions/order', { pay }, { origin: ORIGIN })),
       )
     const flash = async (response: Response) =>
@@ -564,7 +560,7 @@ describe('what a handler counts for itself', () => {
     })
     // What isn't one of them still goes through, and so does another visitor.
     expect(await flash(await byForm('now'))).toMatchObject({ message: 'Paid.' })
-    expect((await byApi(kernel, '/orders?pay=later', '203.0.113.8')).status).toBe(200)
+    expect((await byApi(kernel, '/orders?pay=later', '1.2.3.8')).status).toBe(200)
   })
 
   it('shares its count with a door’s limit of the same name', async () => {
@@ -591,8 +587,8 @@ describe('what a handler counts for itself', () => {
 
   it('never gives back below nothing, nor from another visitor’s count', async () => {
     const kernel = await bootKernel({ plugins: [shop()] })
-    const one = (path: string) => byApi(kernel, path, '203.0.113.9')
-    const other = (path: string) => byApi(kernel, path, '203.0.113.10')
+    const one = (path: string) => byApi(kernel, path, '1.2.3.9')
+    const other = (path: string) => byApi(kernel, path, '1.2.3.10')
     // The other visitor has spent their allowance.
     expect((await other('/tries')).status).toBe(200)
     expect((await other('/tries')).status).toBe(200)

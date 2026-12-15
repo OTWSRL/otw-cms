@@ -75,8 +75,10 @@ import {
   addressForList,
   clientAddress,
   clientKey,
+  currentConnection,
   fromUntoldProxy,
   isNear,
+  proxyTrust,
   proxyWords,
   readAddress,
   watchClientAddresses,
@@ -226,6 +228,12 @@ export interface KernelOptions {
    * origin from X-Forwarded-Host and X-Forwarded-Proto.
    */
   trustProxy?: boolean
+  /**
+   * Where that proxy connects from (`CMS_TRUST_PROXY`'s ranges); unset, this machine and
+   * private networks. Its word, for the visitor and for the site's own address, is taken from
+   * those connections only: see `ProxyTrust`.
+   */
+  trustedProxies?: readonly string[]
   /**
    * Whether a visitor's address is what a proxy says in `addressHeader`: behind a proxy the
    * site trusts, or on a platform that is one. Defaults to `trustProxy`.
@@ -634,8 +642,14 @@ async function boot(
   })
   for (const warning of settings.warnings) logger.warn(warning)
   const values = settings.values as SettingsValues
+  const trusts = proxyTrust(options.trustedProxies)
+  const proxyInFront = options.trustProxy ?? false
   const origins: OriginPolicy = {
-    trustProxy: options.trustProxy ?? false,
+    // Asked of each request: the proxy's word for the site's own address is taken from the
+    // proxy's connections only, as its word for the visitor is.
+    get trustProxy() {
+      return proxyInFront && trusts(currentConnection())
+    },
     siteUrl: () => values['site.url'],
     allowedOrigins: options.allowedOrigins ?? [],
   }
@@ -678,13 +692,16 @@ async function boot(
   /**
    * A Site address left on `http://` while browsers reach the site over https: the site's
    * cookies are set as for plain http, and its own links and emails say `http://`. Only an
-   * administrator can change the setting, so they are told, ten minutes apart at most.
+   * administrator can change the setting, so the server's log says so, ten minutes apart at
+   * most, naming nothing a request chose.
    */
-  const staleScheme = (site: string, origin: string) => {
+  const staleScheme = (site: string) => {
     if (Date.now() - saidStaleScheme < 600_000) return
     saidStaleScheme = Date.now()
+    // Names nothing a request chose: whoever sends the first post in ten minutes chooses
+    // only when it is said, not what.
     logger.error(
-      `The Site address in Settings is ${site}, and a browser reached the site at ${origin}. Change the Site address to the https one (Settings › General): until then the site’s cookies are set without Secure, and its links and emails say http.`,
+      `The Site address in Settings is ${site}, and browsers reach the site over https. Change it to ${site.replace(/^http:/, 'https:')} (Settings › General): until then the site’s cookies are set without Secure, and its links and emails say http.`,
     )
   }
 
@@ -720,7 +737,7 @@ async function boot(
       : `the header CMS_ADDRESS_HEADER names (${addressHeader}) held no address`
   }
   const addressOf = (request: Request) =>
-    readAddress(request.headers, addressFromProxy, addressHeader)
+    readAddress(request.headers, addressFromProxy, addressHeader, trusts)
   let saidUntold = 0
   /**
    * Said where an address decides something and the request looks as if a proxy nobody told
@@ -738,10 +755,26 @@ async function boot(
       `A request arrived from ${read.address}, this machine or a private network, carrying a proxy’s headers (${words.join(', ')}), and the site trusts no proxy. If a proxy of yours is in front (nginx, Caddy, a load balancer, a tunnel), every visitor is counted as that proxy and they share each rate limit: set CMS_TRUST_PROXY=1 and name the header it writes with CMS_ADDRESS_HEADER (see Hosting › Reverse proxy). If nothing of yours is in front, nothing needs doing.`,
     )
   }
+  let saidPastProxy = 0
+  /**
+   * Said where a request reached a site that trusts a proxy from a connection that proxy's
+   * word isn't taken from, carrying the header that names the visitor: a caller past the
+   * proxy, or a proxy of the operator's that connects from the internet (a CDN), whose ranges
+   * aren't listed. Names the connection's address, which no request chooses.
+   */
+  const sayPastProxy = (request: Request, read: AddressRead) => {
+    if (!read.pastProxy || !addressHeader || !request.headers.has(addressHeader)) return
+    if (Date.now() - saidPastProxy < 600_000) return
+    saidPastProxy = Date.now()
+    logger.error(
+      `A request from ${read.address} carried ${addressHeader}, which the site takes only from its proxy’s connections: this machine and private networks, or the ranges CMS_TRUST_PROXY names. It was counted as ${read.address} itself. If that address is a proxy of yours that connects from the internet, such as a CDN, list its ranges in CMS_TRUST_PROXY (see Hosting › Reverse proxy).`,
+    )
+  }
   const limited: LimitCheck = async (request, what, limit, how) => {
     const read = addressOf(request)
     const { address, visitor } = read
     sayUntoldProxy(request, read)
+    sayPastProxy(request, read)
     if (how === 'give-back') {
       await rateLimits.giveBack(what, clientKey(address), limit)
       return null
@@ -1552,7 +1585,7 @@ async function boot(
       keyId === null
         ? await rateLimits.take(
             'api key refused',
-            clientKey(clientAddress(request.headers, addressFromProxy, addressHeader)),
+            clientKey(clientAddress(request.headers, addressFromProxy, addressHeader, trusts)),
             WRONG_KEY_LIMIT,
           )
         : await rateLimits.take('api key', `key ${keyId}`, API_KEY_LIMIT)
@@ -2123,6 +2156,7 @@ async function boot(
     headers: [...traceHeaders],
     proxied: addressFromProxy,
     addressHeader,
+    trusts,
   })
   await options.traces?.setEnabled(tracingRequested)
   // Every site counts by address (its own sign-in does), and a key's list and the request log
@@ -2341,7 +2375,7 @@ function buildKernel(input: {
   sitemap: Sitemap
   /** The site's address: the one in Settings, or else the one this request came to. */
   siteOrigin: (request: Request) => string
-  staleScheme: (site: string, origin: string) => void
+  staleScheme: (site: string) => void
   maxUploadBytes: number
   directUploads: () => { minBytes: number } | null
   mail: MailService

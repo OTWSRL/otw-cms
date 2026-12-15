@@ -5,7 +5,13 @@ import { promisify } from 'node:util'
 import { isPackageName, type Brand } from '@otwdesign/core'
 import semver from 'semver'
 import { MARKER } from './generate.ts'
-import { COMMAND_PATH, LAUNCHER_FILE, launcherLines, pathToRunning } from './launcher.ts'
+import {
+  COMMAND_PATH,
+  hasOwnInstall,
+  LAUNCHER_FILE,
+  launcherLines,
+  pathToRunning,
+} from './launcher.ts'
 import { installFolders, launcherState, repairManifest, type Repairs } from './site-check.ts'
 
 const run = promisify(execFile)
@@ -592,7 +598,7 @@ export async function writeManifest(
   root: string,
   changes: Changes,
   /** The command's path a launcher written here names: this run's own, for a site. */
-  command: string = pathToRunning(root) ?? COMMAND_PATH,
+  command: string = hasOwnInstall(root) ? COMMAND_PATH : (pathToRunning(root) ?? COMMAND_PATH),
 ): Promise<Written> {
   const added = changes.some((change) => change.from === '' && change.to !== '')
   let repairs: Repairs = { commandMoved: false, scripts: [] }
@@ -729,22 +735,56 @@ export async function install(root: string, manager: PackageManager): Promise<vo
  */
 const OWED = ['node_modules', '.cache', 'otw-cms', 'install-owed']
 
+/** What an install is owed for, so that the run that finishes it can say and finish all of it. */
+export interface Owed {
+  /** An update, or a plugin's package added or taken off. */
+  kind: 'update' | 'add' | 'remove'
+  /** The version of the CMS the update moves to, where it moves. */
+  core?: string
+  /** The plugin added or removed, with the version added. */
+  plugin?: { name: string; to: string }
+  /** The run was `--commit`, from a clean tree: its changes are to go on a branch of their own. */
+  commit: boolean
+}
+
+const OWED_LINE = 'owed: '
+
 /** Notes that the site's files are about to change and an install is owed for them. */
-export async function oweInstall(root: string): Promise<void> {
+export async function oweInstall(root: string, owed: Owed): Promise<void> {
   const note = join(root, ...OWED)
   await mkdir(dirname(note), { recursive: true })
   await writeFile(
     note,
-    `cms update or cms plugin wrote this site's package.json at ${new Date().toISOString()}, and no install has finished since.\nnode cms.mjs update finishes it.\n`,
+    `cms update or cms plugin wrote this site's package.json at ${new Date().toISOString()}, and no install has finished since.\nnode cms.mjs update finishes it.\n${OWED_LINE}${JSON.stringify(owed)}\n`,
   )
 }
 
-/** Whether an earlier run left an install owed. */
-export async function installOwed(root: string): Promise<boolean> {
-  return access(join(root, ...OWED)).then(
-    () => true,
-    () => false,
-  )
+/**
+ * What an earlier run left owed, or `null` where nothing is. A note this program can't read
+ * (cut short, or an older one's) is an update's: the install is finished all the same.
+ */
+export async function installOwed(root: string): Promise<Owed | null> {
+  const text = await readFile(join(root, ...OWED), 'utf8').catch(() => null)
+  if (text === null) return null
+  const line = text.split('\n').find((each) => each.startsWith(OWED_LINE))
+  try {
+    const owed = JSON.parse(line?.slice(OWED_LINE.length) ?? '') as Partial<Owed>
+    if (owed.kind === 'update' || owed.kind === 'add' || owed.kind === 'remove') {
+      return {
+        kind: owed.kind,
+        ...(typeof owed.core === 'string' ? { core: owed.core } : {}),
+        ...(owed.plugin &&
+        typeof owed.plugin.name === 'string' &&
+        typeof owed.plugin.to === 'string'
+          ? { plugin: { name: owed.plugin.name, to: owed.plugin.to } }
+          : {}),
+        commit: owed.commit === true,
+      }
+    }
+  } catch {
+    // Not one this program wrote whole.
+  }
+  return { kind: 'update', commit: false }
 }
 
 /** An install finished: nothing is owed. */

@@ -1,5 +1,5 @@
 import { resolve } from 'node:path'
-import { addressNotices, type Env } from '@otwdesign/core'
+import { addressNotices, parseRange, type Env } from '@otwdesign/core'
 
 /**
  * `CMS_ACTIVE_PLUGINS` pins the active plugins and turns off activation in the admin. Unset,
@@ -59,6 +59,11 @@ export interface ProxySettings {
    * site's own address, and for the visitor's in the one header that is named.
    */
   trustProxy: boolean
+  /**
+   * Where that proxy connects from, where `CMS_TRUST_PROXY` lists addresses and ranges instead
+   * of saying yes; unset, this machine and private networks (`ProxyTrust` in the core).
+   */
+  trustedProxies?: string[]
   /** The header that proxy writes the visitor's address in, as typed (`CMS_ADDRESS_HEADER`). */
   addressHeader: string | undefined
   /** The proxy in front is `cms serve`, which starts each release with those two settings. */
@@ -78,25 +83,53 @@ const NO = ['0', 'false']
  */
 export function proxySettings(env: Env): ProxySettings {
   const typed = env.CMS_TRUST_PROXY?.trim() ?? ''
-  const trustProxy = YES.includes(typed)
+  const { trusted, ranges, unread } = trustFromSetting(typed)
+  const trustProxy = trusted
   const addressHeader = env.CMS_ADDRESS_HEADER || undefined
   const notices = addressNotices(trustProxy, addressHeader)
   // A value that means yes to its writer and nothing to the site is the site running without
   // what it was told: said, not guessed at.
-  if (typed !== '' && !trustProxy && !NO.includes(typed)) {
+  if (unread.length > 0) {
     notices.unshift(
-      `CMS_TRUST_PROXY holds “${typed.slice(0, 20)}”, which is not read as yes: the site trusts no proxy. Behind a proxy you run, write CMS_TRUST_PROXY=1.`,
+      trusted
+        ? `CMS_TRUST_PROXY lists what isn’t an address or a range, and is not read for it: ${unread.join(', ').slice(0, 120)}.`
+        : `CMS_TRUST_PROXY holds “${typed.slice(0, 20)}”, which is not read as yes or as addresses: the site trusts no proxy. Behind a proxy you run, write CMS_TRUST_PROXY=1, or the addresses and ranges it connects from.`,
     )
   }
   // Read for this one sentence, and for nothing the site does: a site that updated on
   // Vercel is told what changed where its start is logged, before a visitor finds out.
   if (env.VERCEL === '1' && !trustProxy) {
     notices.push(
-      'VERCEL=1, and the site was told of no proxy. Since 1.26.0 Vercel is set up like any proxy and is no longer read by that variable: set CMS_TRUST_PROXY=1 and CMS_ADDRESS_HEADER=x-real-ip in the project’s environment variables: Vercel writes X-Real-IP itself, with the visitor’s address, on every request. Until then every visitor is counted as one and they share each rate limit, sign-in’s included. On a server of your own, take VERCEL out of the environment.',
+      'VERCEL=1, and the site was told of no proxy. Since 1.26.0 Vercel is set up like any proxy and is no longer read by that variable: set CMS_TRUST_PROXY=1 and CMS_ADDRESS_HEADER=x-real-ip in the project’s environment variables: Vercel writes X-Real-IP itself, with the visitor’s address, on every request. Until then every visitor is counted as one and they share each rate limit, and an API key that is only good from some addresses is refused for its own holder. On a server of your own, take VERCEL out of the environment.',
     )
   }
   const underServe = Boolean(env.CMS_SUPERVISOR_URL && env.CMS_SUPERVISOR_TOKEN)
-  return { trustProxy, addressHeader, underServe, notices }
+  return {
+    trustProxy,
+    ...(ranges ? { trustedProxies: ranges } : {}),
+    addressHeader,
+    underServe,
+    notices,
+  }
+}
+
+/**
+ * `CMS_TRUST_PROXY` read: `1` or `true` trusts a proxy on this machine or a private network;
+ * a list of addresses and ranges (`173.245.48.0/20, 2400:cb00::/32`) trusts those, and this
+ * machine; `0`, `false` and nothing trust none. What isn't read is handed back to be said.
+ */
+function trustFromSetting(typed: string): {
+  trusted: boolean
+  ranges?: string[]
+  unread: string[]
+} {
+  if (typed === '' || NO.includes(typed)) return { trusted: false, unread: [] }
+  if (YES.includes(typed)) return { trusted: true, unread: [] }
+  const entries = typed.split(/[\s,]+/).filter(Boolean)
+  const ranges = entries.filter((entry) => parseRange(entry) !== null)
+  const unread = entries.filter((entry) => parseRange(entry) === null)
+  if (ranges.length === 0) return { trusted: false, unread: [typed] }
+  return { trusted: true, ranges, unread }
 }
 
 const shared = globalThis as typeof globalThis & { __otwProxySettingsSaid?: boolean }

@@ -512,8 +512,8 @@ describe('Supervisor', () => {
 describe('a release from before the rules for visitors’ addresses', () => {
   it('is known by the version of the CMS it has installed, and taken for one where that isn’t known', () => {
     expect(ADDRESS_RULES_SINCE).toBe('1.26.0')
-    const older = (version: string | undefined, own?: string) =>
-      beforeAddressRules(version === undefined ? {} : { '@otwdesign/next': version }, own)
+    const older = (version: string | undefined) =>
+      beforeAddressRules(version === undefined ? {} : { '@otwdesign/next': version })
     expect(older('1.25.0')).toBe(true)
     expect(older('1.25.9')).toBe(true)
     expect(older('0.9.0')).toBe(true)
@@ -526,11 +526,9 @@ describe('a release from before the rules for visitors’ addresses', () => {
     expect(older('workspace:*')).toBe(true)
     expect(older('')).toBe(true)
     expect(beforeAddressRules({ '@otwdesign/core': '1.26.0', '@acme/forum': '9.0.0' })).toBe(true)
-    // A release of this program's own version has this program's rules: a checkout of the
-    // CMS between two releases, whose packages still carry the last one's number.
-    expect(older('1.25.0', '1.25.0')).toBe(false)
-    expect(older('1.24.0', '1.25.0')).toBe(true)
-    expect(older('1.25.0', '1.26.0')).toBe(true)
+    // The number alone decides: a build that kept an older number (a checkout of the CMS
+    // between two releases) is taken for that older release (round six's K3-2).
+    expect(older('1.25.0')).toBe(true)
   })
 
   it('is what the proxy is told while it answers, from the moment it does and no later', async () => {
@@ -600,5 +598,85 @@ describe('a release from before the rules for visitors’ addresses', () => {
     await supervisor.idle()
     expect(supervisor.overview().job!.summary).toBe('Rolled back.')
     expect(h.said).toEqual([])
+  })
+})
+
+describe('a job that fails after the switch', () => {
+  it('keeps cms serve up, says what failed, and names the release that answers', async () => {
+    // A file of the site's that cms serve can't write: the copy back fails after the new
+    // release went live (round six's K3-3).
+    const h = harness()
+    h.deps.writeBack = async () => {
+      throw new Error('EACCES: permission denied, open src/app/(cms)/sitemap.xml/route.ts')
+    }
+    const supervisor = new Supervisor(state(), h.deps, {
+      database: 'postgres',
+      ownVersion: '1.26.0',
+    })
+    await supervisor.start(() => {})
+    supervisor.update({ packages: [FORUM] })
+    await supervisor.idle()
+    const { job, current } = supervisor.overview()
+    expect(job!.status).toBe('failed')
+    expect(job!.summary).toContain(
+      'The new release is live, and copying its files back to the site failed: EACCES',
+    )
+    expect(h.said).toEqual([expect.stringContaining('copying its files back to the site failed')])
+    // The state names the release that answers, and the next job may start.
+    expect(current?.versions[FORUM]).toBe('1.1.0')
+    expect(h.saved.at(-1)!.current).toBe(current!.id)
+    expect(() => supervisor.check()).not.toThrow()
+    await supervisor.idle()
+  })
+
+  it('ends a job whatever it throws, and lets the next one start', async () => {
+    const h = harness()
+    const supervisor = new Supervisor(state(), h.deps, {
+      database: 'postgres',
+      ownVersion: '1.26.0',
+    })
+    await supervisor.start(() => {})
+    let saves = 0
+    const save = h.deps.save
+    h.deps.save = async (each) => {
+      // The save after the switch fails, outside every step.
+      if (++saves === 1) throw new Error('disk full')
+      return save(each)
+    }
+    supervisor.update({ packages: [FORUM] })
+    await supervisor.idle()
+    expect(supervisor.overview().job).toMatchObject({
+      status: 'failed',
+      summary: 'Stopped by an error: disk full',
+    })
+    expect(h.said).toContain('cms: Stopped by an error: disk full')
+    expect(() => supervisor.update({ packages: [FORUM] })).not.toThrow()
+    await supervisor.idle()
+  })
+})
+
+describe('the note that an older release answers', () => {
+  const older = () => ({ ...live('r1'), versions: { '@otwdesign/next': '1.25.0' } })
+
+  it('stands among a check’s warnings, which the older release’s own screen shows, past later jobs', async () => {
+    const h = harness()
+    const supervisor = new Supervisor(state({ releases: [older()] }), h.deps, {
+      database: 'postgres',
+      ownVersion: '1.26.0',
+    })
+    await supervisor.start(() => {})
+    // A restart on such a release leaves no job: the note is in the check from the start.
+    expect(supervisor.overview().lastCheck!.warnings).toEqual([OLDER_RELEASE_NOTE])
+    await supervisor.check()
+    await supervisor.check()
+    expect(supervisor.overview().lastCheck!.warnings).toEqual([OLDER_RELEASE_NOTE])
+    // A release with the rules has no such warning.
+    const fresh = new Supervisor(state(), harness().deps, {
+      database: 'postgres',
+      ownVersion: '1.26.0',
+    })
+    await fresh.start(() => {})
+    await fresh.check()
+    expect(fresh.overview().lastCheck!.warnings).toEqual([])
   })
 })

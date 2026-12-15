@@ -63,6 +63,16 @@ function shopSite(log: string[] = []) {
         }
       },
     })
+    // An admin action that says it may be framed, as a plugin's typo or a stranger's code
+    // could: the admin acts in no frame, whatever an action says.
+    cms.admin.action({
+      name: 'framed',
+      capability: 'shop.manage',
+      ...({ embeddable: true, site: true } as object),
+      handler: () => {
+        log.push('framed')
+      },
+    })
     cms.admin.action({
       name: 'lock',
       capability: 'shop.manage',
@@ -429,6 +439,27 @@ describe('admin pages', () => {
 })
 
 describe('admin actions', () => {
+  it('never takes a form posted inside a frame, whatever the action says', async () => {
+    const log: string[] = []
+    const kernel = await bootKernel(shopSite(log))
+    const { cookie } = await signIn(kernel, 'shop_manager')
+    const framed = await kernel.handleApi(
+      formPost(
+        '/api/p/shop/actions/framed',
+        {},
+        { cookie, ...REFERER, 'sec-fetch-dest': 'iframe' },
+      ),
+    )
+    expect(framed.status).toBe(403)
+    expect(log).toEqual([])
+    // The same post as a page of the admin's own: it runs.
+    const own = await kernel.handleApi(
+      formPost('/api/p/shop/actions/framed', {}, { cookie, ...REFERER }),
+    )
+    expect(own.status).toBe(303)
+    expect(log).toEqual(['framed'])
+  })
+
   it('runs the handler as the signed-in user and redirects back with a signed notice', async () => {
     const log: string[] = []
     const kernel = await bootKernel(shopSite(log))

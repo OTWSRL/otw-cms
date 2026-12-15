@@ -1,9 +1,10 @@
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { MARKER } from '../src/generate.ts'
-import { launcherLines } from '../src/launcher.ts'
+import { COMMAND_PATH, launcherLines } from '../src/launcher.ts'
 import {
   installOwed,
   nextSpec,
@@ -632,17 +633,27 @@ describe('writeChanges', () => {
   })
 
   it('notes an install that is owed where no commit and no image carries it, until one finished', async () => {
-    expect(await installOwed(root)).toBe(false)
-    await oweInstall(root)
-    expect(await installOwed(root)).toBe(true)
+    expect(await installOwed(root)).toBeNull()
+    const owed = {
+      kind: 'add',
+      plugin: { name: '@acme/forum', to: '1.2.0' },
+      commit: true,
+    } as const
+    await oweInstall(root, owed)
+    expect(await installOwed(root)).toEqual(owed)
     const note = join(root, 'node_modules', '.cache', 'otw-cms', 'install-owed')
     expect(await readFile(note, 'utf8')).toContain('node cms.mjs update finishes it.')
+    // A note cut short, or an older one's, is an update's: it is finished all the same.
+    await writeFile(note, 'cms update wrote this site’s package.json\n')
+    expect(await installOwed(root)).toEqual({ kind: 'update', commit: false })
+    await writeFile(note, 'owed: {"kind":"nonsense"}\n')
+    expect(await installOwed(root)).toEqual({ kind: 'update', commit: false })
     // Owed twice is owed once; settled twice is settled.
-    await oweInstall(root)
+    await oweInstall(root, { kind: 'update', commit: false })
     await settleInstall(root)
-    expect(await installOwed(root)).toBe(false)
+    expect(await installOwed(root)).toBeNull()
     await settleInstall(root)
-    expect(await installOwed(root)).toBe(false)
+    expect(await installOwed(root)).toBeNull()
   })
 
   it('lists and unlists plugins apart from package.json, and touches nothing for an update', async () => {
@@ -905,5 +916,34 @@ describe('adding and removing a plugin', () => {
       dependencies: { '@otwdesign/next': '^1.3.0', [COMMERCE]: '^1.0.0', next: '^16.4.0' },
     })
     expect(await json('cms.config.json')).toEqual({ brand: { name: 'Acme' }, plugins: [COMMERCE] })
+  })
+})
+
+describe('the launcher an update writes for an older site', () => {
+  let top: string
+  beforeEach(async () => {
+    top = await mkdtemp(join(tmpdir(), 'cms-update-launcher-'))
+  })
+  afterEach(() => rm(top, { recursive: true, force: true }))
+
+  it('names the site’s own install where it has one, never the folder above that runs it', async () => {
+    // This program, linked into the top folder of a workspace, updates a member that has its
+    // own install: the file the rewritten scripts start names the member's own.
+    const site = join(top, 'apps', 'site')
+    await mkdir(join(top, 'node_modules', '@otwdesign'), { recursive: true })
+    await symlink(
+      fileURLToPath(new URL('..', import.meta.url)),
+      join(top, 'node_modules', '@otwdesign', 'cli'),
+    )
+    await mkdir(join(site, 'node_modules', '@otwdesign', 'cli', 'bin'), { recursive: true })
+    await writeFile(join(site, ...COMMAND_PATH.split('/')), '')
+    await writeFile(
+      join(site, 'package.json'),
+      `${JSON.stringify({ name: 'site', scripts: { dev: 'cms generate && next dev' } })}\n`,
+    )
+    await writeManifest(site, [])
+    expect(await readFile(join(site, 'cms.mjs'), 'utf8')).toBe(
+      [MARKER, ...launcherLines(COMMAND_PATH), ''].join('\n'),
+    )
   })
 })

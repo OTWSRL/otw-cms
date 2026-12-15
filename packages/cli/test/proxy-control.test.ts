@@ -1,4 +1,4 @@
-import { createServer, type Server } from 'node:http'
+import { createServer, get as httpGet, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ControlError, createControlServer } from '../src/serve/control.ts'
@@ -126,10 +126,27 @@ describe('what the proxy tells a release about who is asking', () => {
       ),
     )
 
+  it('passes the browser’s word on to the release, untouched', () => {
+    // The release's door goes by Sec-Fetch-Dest: a proxy that dropped it would have every
+    // signed-in form refused there (round six's k1, finding 4).
+    const sent = {
+      host: 'shop.example',
+      'sec-fetch-dest': 'iframe',
+      'sec-fetch-site': 'cross-site',
+      'sec-fetch-mode': 'navigate',
+    }
+    for (const peer of ['1.2.3.7', '127.0.0.1']) {
+      const told = forwardedHeaders(sent, peer, false)
+      expect(told['sec-fetch-dest'], peer).toBe('iframe')
+      expect(told['sec-fetch-site'], peer).toBe('cross-site')
+      expect(told['sec-fetch-mode'], peer).toBe('navigate')
+    }
+  })
+
   it('is the connection’s own address for a visitor, whatever the visitor wrote', () => {
-    const told = forwardedHeaders(carried, '203.0.113.7', false)
-    expect(told['x-real-ip']).toBe('203.0.113.7')
-    expect(told['x-forwarded-for']).toBe('203.0.113.7')
+    const told = forwardedHeaders(carried, '1.2.3.7', false)
+    expect(told['x-real-ip']).toBe('1.2.3.7')
+    expect(told['x-forwarded-for']).toBe('1.2.3.7')
     // The site's address is the one asked for, over the proxy's own plain HTTP.
     expect(told['x-forwarded-host']).toBe('shop.example')
     expect(told['x-forwarded-proto']).toBe('http')
@@ -139,9 +156,7 @@ describe('what the proxy tells a release about who is asking', () => {
     expect(told.cookie).toBe('a=b')
     // A fresh address in every request is one visitor all the same.
     for (const written of ['1.1.1.1', '2.2.2.2', 'not an address', '', '127.0.0.1']) {
-      expect(forwardedHeaders({ ...carried, 'x-real-ip': written }, '203.0.113.7', false)).toEqual(
-        told,
-      )
+      expect(forwardedHeaders({ ...carried, 'x-real-ip': written }, '1.2.3.7', false)).toEqual(told)
     }
   })
 
@@ -150,14 +165,14 @@ describe('what the proxy tells a release about who is asking', () => {
       // As nginx and Caddy send it when they set both: what the visitor wrote first, then the
       // address they saw, and that address again.
       const told = forwardedHeaders(
-        { ...carried, 'x-forwarded-for': '6.6.6.6, 203.0.113.7', 'x-real-ip': '203.0.113.7' },
+        { ...carried, 'x-forwarded-for': '6.6.6.6, 1.2.3.7', 'x-real-ip': '1.2.3.7' },
         peer,
         false,
         'x-real-ip',
       )
       // One address, said once in each header: nothing of the visitor's own goes on.
-      expect(told['x-forwarded-for'], peer).toBe('203.0.113.7')
-      expect(told['x-real-ip'], peer).toBe('203.0.113.7')
+      expect(told['x-forwarded-for'], peer).toBe('1.2.3.7')
+      expect(told['x-real-ip'], peer).toBe('1.2.3.7')
       expect(told['x-forwarded-host'], peer).toBe('evil.example')
       expect(told['x-forwarded-proto'], peer).toBe('https')
       // `Forwarded` says the same things a third way, and is read by nothing here: dropped.
@@ -169,10 +184,10 @@ describe('what the proxy tells a release about who is asking', () => {
     // A proxy writes one of the two headers and lets the other by as the visitor wrote it, or
     // is a tunnel that writes neither. Which, nothing here can tell, so neither is believed.
     for (const sent of [
-      { 'x-real-ip': '203.0.113.7' },
-      { 'x-forwarded-for': '6.6.6.6, 203.0.113.7' },
-      { 'x-real-ip': '203.0.113.7', 'x-forwarded-for': '6.6.6.6, 203.0.113.7' },
-      { 'x-real-ip': '198.51.100.2', 'x-forwarded-for': '9.9.2.1' },
+      { 'x-real-ip': '1.2.3.7' },
+      { 'x-forwarded-for': '6.6.6.6, 1.2.3.7' },
+      { 'x-real-ip': '1.2.3.7', 'x-forwarded-for': '6.6.6.6, 1.2.3.7' },
+      { 'x-real-ip': '5.6.7.2', 'x-forwarded-for': '9.9.2.1' },
       { 'x-real-ip': '9.9.3.1', 'x-forwarded-for': '127.0.0.1' },
       { 'x-forwarded-proto': 'https' },
     ]) {
@@ -204,9 +219,9 @@ describe('what the proxy tells a release about who is asking', () => {
     }
     // From a private network a proxy's headers change nothing of that: they are not read.
     for (const sent of [
-      { 'x-forwarded-for': '203.0.113.7' },
+      { 'x-forwarded-for': '1.2.3.7' },
       { 'x-real-ip': '127.0.0.1' },
-      { 'x-real-ip': '203.0.113.7', via: '1.1 nginx' },
+      { 'x-real-ip': '1.2.3.7', via: '1.1 nginx' },
     ]) {
       for (const named of [null, 'x-real-ip', 'x-forwarded-for']) {
         const told = forwardedHeaders({ host: 'shop.example', ...sent }, '10.0.0.5', false, named)
@@ -246,14 +261,14 @@ describe('what the proxy tells a release about who is asking', () => {
       outerProxy = false,
       named: string | null = null,
     ) => forwardedHeaders({ host: 'shop.example', ...headers }, peer, outerProxy, named, true)
-    expect(older({}, '203.0.113.7')['x-real-ip']).toBe('203.0.113.7')
-    expect(older(carried, '203.0.113.7')['x-forwarded-for']).toBe('203.0.113.7')
+    expect(older({}, '1.2.3.7')['x-real-ip']).toBe('1.2.3.7')
+    expect(older(carried, '1.2.3.7')['x-forwarded-for']).toBe('1.2.3.7')
     // This machine and a private network: nobody, with or without a word of a proxy's.
     for (const peer of ['127.0.0.1', '::1', '::ffff:127.0.0.1', '10.0.0.5', '192.168.1.9']) {
       const carrying: Record<string, string>[] = [
         {},
         { 'x-real-ip': '127.0.0.1' },
-        { 'x-real-ip': '203.0.113.9' },
+        { 'x-real-ip': '1.2.3.9' },
         { 'x-forwarded-for': '6.6.6.6, 10.0.0.9' },
       ]
       for (const sent of carrying) {
@@ -266,30 +281,33 @@ describe('what the proxy tells a release about who is asking', () => {
         }
       }
     }
-    // Behind a proxy of the operator's every connection is that proxy's: nobody, whatever
-    // its header says and wherever it connects from. This is the cost of rolling back.
-    for (const peer of ['10.0.0.5', '127.0.0.1', '198.51.100.4']) {
-      expect(
-        older({ 'x-real-ip': '203.0.113.9' }, peer, true, 'x-real-ip')['x-real-ip'],
-        peer,
-      ).toBe(UNKNOWN_VISITOR)
+    // Behind a proxy of the operator's, every connection that proxy uses is nobody, whatever
+    // its header says. This is the cost of rolling back. A connection from the internet,
+    // past the proxy, is its own caller, as it is to a release of today.
+    for (const peer of ['10.0.0.5', '127.0.0.1']) {
+      expect(older({ 'x-real-ip': '1.2.3.9' }, peer, true, 'x-real-ip')['x-real-ip'], peer).toBe(
+        UNKNOWN_VISITOR,
+      )
       expect(older({ 'x-real-ip': '127.0.0.1' }, peer, true, 'x-real-ip')['x-real-ip'], peer).toBe(
         UNKNOWN_VISITOR,
       )
     }
+    expect(older({ 'x-real-ip': '127.0.0.1' }, '5.6.7.4', true, 'x-real-ip')['x-real-ip']).toBe(
+      '5.6.7.4',
+    )
     // The same requests to a release of today, for what the rule takes away.
     expect(
-      forwardedHeaders({ 'x-real-ip': '203.0.113.9' }, '10.0.0.5', true, 'x-real-ip')['x-real-ip'],
-    ).toBe('203.0.113.9')
+      forwardedHeaders({ 'x-real-ip': '1.2.3.9' }, '10.0.0.5', true, 'x-real-ip')['x-real-ip'],
+    ).toBe('1.2.3.9')
   })
 
   it('never leaves the address out, or empty, or anything that is not one', () => {
-    const peers = ['203.0.113.7', '127.0.0.1', '::1', '10.0.0.5', '2001:db8::7', 'fd00::5']
+    const peers = ['1.2.3.7', '127.0.0.1', '::1', '10.0.0.5', '2a01:4f8::7', 'fd00::5']
     const sent: Record<string, string>[] = [
       {},
       { 'x-real-ip': '' },
       { 'x-real-ip': 'unix:' },
-      { 'x-real-ip': '203.0.113.9' },
+      { 'x-real-ip': '1.2.3.9' },
       { 'x-forwarded-for': ', ' },
       { 'x-forwarded-for': '6.6.6.6,' },
       { 'x-real-ip': '100::1' },
@@ -311,15 +329,15 @@ describe('what the proxy tells a release about who is asking', () => {
   })
 
   it('reaches a release as the visitor only where the proxy knew the visitor', () => {
-    const sent = { host: 'shop.example', 'x-real-ip': '203.0.113.7', 'x-forwarded-for': '6.6.6.6' }
+    const sent = { host: 'shop.example', 'x-real-ip': '1.2.3.7', 'x-forwarded-for': '6.6.6.6' }
     // A visitor's own connection, whatever they wrote.
-    expect(asRead(forwardedHeaders(sent, '198.51.100.4', false))).toMatchObject({
-      address: '198.51.100.4',
+    expect(asRead(forwardedHeaders(sent, '5.6.7.4', false))).toMatchObject({
+      address: '5.6.7.4',
       visitor: true,
     })
     // A proxy on this machine whose header is named.
     expect(asRead(forwardedHeaders(sent, '127.0.0.1', false, 'x-real-ip'))).toMatchObject({
-      address: '203.0.113.7',
+      address: '1.2.3.7',
       visitor: true,
     })
     // The same proxy with no header named, or without the named one: the address for nobody
@@ -351,18 +369,18 @@ describe('what the proxy tells a release about who is asking', () => {
       'cf-connecting-ip',
       'x-azure-clientip',
     ]) {
-      expect(problem({ [header]: '203.0.113.7' }, '127.0.0.1', false, null), header).toBe('unnamed')
+      expect(problem({ [header]: '1.2.3.7' }, '127.0.0.1', false, null), header).toBe('unnamed')
     }
     // A script on this machine sends none of them: nothing to say.
     expect(problem({}, '127.0.0.1', false, null)).toBeNull()
     expect(problem({}, '127.4.4.4', false, null)).toBeNull()
     // Once the operator has said a proxy is in front, every request is that proxy's.
     expect(problem({}, '10.0.0.5', true, null)).toBe('unnamed')
-    expect(problem({ 'cf-connecting-ip': '203.0.113.7' }, '10.0.0.5', true, null)).toBe('unnamed')
+    expect(problem({ 'cf-connecting-ip': '1.2.3.7' }, '10.0.0.5', true, null)).toBe('unnamed')
 
     // A header is named and the request came without it, or with something that isn't an
     // address in it: a proxy that writes another one.
-    expect(problem({ 'x-forwarded-for': '203.0.113.7' }, '127.0.0.1', false, 'x-real-ip')).toBe(
+    expect(problem({ 'x-forwarded-for': '1.2.3.7' }, '127.0.0.1', false, 'x-real-ip')).toBe(
       'missing',
     )
     expect(problem({ 'x-real-ip': 'unix:' }, '127.0.0.1', false, 'x-real-ip')).toBe('missing')
@@ -375,32 +393,24 @@ describe('what the proxy tells a release about who is asking', () => {
     // A request from this machine with nothing of a proxy's is a script's own: no problem.
     expect(problem({}, '127.0.0.1', false, 'x-real-ip')).toBeNull()
     // Named and there: in order.
-    expect(problem({ 'x-real-ip': '203.0.113.7' }, '127.0.0.1', false, 'x-real-ip')).toBeNull()
+    expect(problem({ 'x-real-ip': '1.2.3.7' }, '127.0.0.1', false, 'x-real-ip')).toBeNull()
     expect(
-      problem({ 'x-forwarded-for': '6.6.6.6, 203.0.113.7' }, '10.0.0.5', true, 'x-forwarded-for'),
+      problem({ 'x-forwarded-for': '6.6.6.6, 1.2.3.7' }, '10.0.0.5', true, 'x-forwarded-for'),
     ).toBeNull()
 
     // From a private network: an office or a container is nothing to say, and a request that
     // carries a proxy's headers from there may be a proxy nobody named.
     for (const peer of ['10.0.0.5', '172.19.0.3', '192.168.1.9', 'fd00::5', '100.64.0.7']) {
       expect(problem({}, peer, false, null), peer).toBeNull()
-      expect(problem({ 'x-forwarded-for': '203.0.113.7' }, peer, false, null), peer).toBe(
-        'undeclared',
-      )
-      expect(problem({ 'x-real-ip': '203.0.113.7' }, peer, false, 'x-real-ip'), peer).toBe(
-        'undeclared',
-      )
+      expect(problem({ 'x-forwarded-for': '1.2.3.7' }, peer, false, null), peer).toBe('undeclared')
+      expect(problem({ 'x-real-ip': '1.2.3.7' }, peer, false, 'x-real-ip'), peer).toBe('undeclared')
     }
     // From the internet nobody vouched for: a proxy's headers, named or not, are not read.
-    expect(problem({ 'x-forwarded-for': '203.0.113.7' }, '198.51.100.4', false, null)).toBe(
-      'untrusted',
-    )
-    expect(problem({ 'x-edge-ip': '203.0.113.7' }, '198.51.100.4', false, 'x-edge-ip')).toBe(
-      'untrusted',
-    )
+    expect(problem({ 'x-forwarded-for': '1.2.3.7' }, '5.6.7.4', false, null)).toBe('untrusted')
+    expect(problem({ 'x-edge-ip': '1.2.3.7' }, '5.6.7.4', false, 'x-edge-ip')).toBe('untrusted')
     // A plain visitor.
-    expect(problem({}, '203.0.113.7', false, null)).toBeNull()
-    expect(problem({}, '203.0.113.7', false, 'x-real-ip')).toBeNull()
+    expect(problem({}, '1.2.3.7', false, null)).toBeNull()
+    expect(problem({}, '1.2.3.7', false, 'x-real-ip')).toBeNull()
 
     // Each is said in words an operator can act on, with no one header pushed as the answer.
     expect(addressProblemNotice('unnamed', '127.0.0.1', null)).toMatch(
@@ -409,8 +419,8 @@ describe('what the proxy tells a release about who is asking', () => {
     expect(addressProblemNotice('missing', '127.0.0.1', 'x-real-ip')).toContain(
       'without the header CMS_ADDRESS_HEADER names (x-real-ip)',
     )
-    expect(addressProblemNotice('untrusted', '198.51.100.4', null)).toContain(
-      'set CMS_TRUST_PROXY=1 in the environment of cms serve',
+    expect(addressProblemNotice('untrusted', '5.6.7.4', null)).toContain(
+      'list its ranges in CMS_TRUST_PROXY in the environment of cms serve',
     )
     const undeclared = addressProblemNotice('undeclared', '172.19.0.3', null, ['x-real-ip', 'via'])
     expect(undeclared).toContain(
@@ -429,30 +439,99 @@ describe('what the proxy tells a release about who is asking', () => {
   })
 
   it('reads its own settings from the environment of cms serve, and says what is wrong in them', () => {
-    expect(proxyOptionsFromEnv({})).toEqual({ outerProxy: false, addressHeader: null, notices: [] })
-    expect(proxyOptionsFromEnv({ CMS_ADDRESS_HEADER: ' X-Real-IP ' })).toEqual({
+    // What it read, without the matcher it made of it (a function, held by the test below).
+    const read = (env: Record<string, string>) => {
+      const { outerProxy, addressHeader, notices } = proxyOptionsFromEnv(env)
+      return { outerProxy, addressHeader, notices }
+    }
+    expect(read({})).toEqual({ outerProxy: false, addressHeader: null, notices: [] })
+    expect(read({ CMS_ADDRESS_HEADER: ' X-Real-IP ' })).toEqual({
       outerProxy: false,
       addressHeader: 'x-real-ip',
       notices: [],
     })
-    expect(
-      proxyOptionsFromEnv({ CMS_TRUST_PROXY: 'true', CMS_ADDRESS_HEADER: 'x-forwarded-for' }),
-    ).toEqual({ outerProxy: true, addressHeader: 'x-forwarded-for', notices: [] })
+    // Said back at every start: whose word it takes, and from where.
+    expect(read({ CMS_TRUST_PROXY: 'true', CMS_ADDRESS_HEADER: 'x-forwarded-for' })).toEqual({
+      outerProxy: true,
+      addressHeader: 'x-forwarded-for',
+      notices: [
+        'cms: CMS_TRUST_PROXY: cms serve takes x-forwarded-for from connections from this machine and private networks; a connection from anywhere else is its own caller, whatever it carries.',
+      ],
+    })
     // A proxy vouched for and no header named: said at start, before any request.
-    expect(proxyOptionsFromEnv({ CMS_TRUST_PROXY: '1' }).notices).toEqual([
+    expect(read({ CMS_TRUST_PROXY: '1' }).notices).toEqual([
       expect.stringContaining('CMS_ADDRESS_HEADER names no header'),
     ])
     // A yes that isn't read as one, and a name that isn't one.
-    expect(proxyOptionsFromEnv({ CMS_TRUST_PROXY: 'yes' })).toEqual({
+    expect(read({ CMS_TRUST_PROXY: 'yes' })).toEqual({
       outerProxy: false,
       addressHeader: null,
-      notices: [expect.stringContaining('CMS_TRUST_PROXY holds “yes”, which is not read as yes')],
+      notices: [
+        expect.stringContaining(
+          'CMS_TRUST_PROXY holds “yes”, which is not read as yes or as addresses',
+        ),
+      ],
     })
-    expect(proxyOptionsFromEnv({ CMS_ADDRESS_HEADER: 'x real ip' })).toEqual({
+    expect(read({ CMS_ADDRESS_HEADER: 'x real ip' })).toEqual({
       outerProxy: false,
       addressHeader: null,
       notices: [expect.stringContaining('CMS_ADDRESS_HEADER isn’t a header’s name')],
     })
+  })
+
+  it('takes a proxy’s word from the connections it uses, and every other connection as its own caller', () => {
+    // Ranges for a proxy that connects from the internet, such as a CDN; and what isn't one.
+    const cdn = proxyOptionsFromEnv({
+      CMS_TRUST_PROXY: '173.245.48.0/20, 2400:cb00::/32 nonsense',
+      CMS_ADDRESS_HEADER: 'cf-connecting-ip',
+    })
+    expect(cdn.outerProxy).toBe(true)
+    expect(cdn.notices).toEqual([
+      expect.stringContaining(
+        'CMS_TRUST_PROXY lists what isn’t an address or a range, and is not read for it: nonsense',
+      ),
+      expect.stringContaining(
+        'takes cf-connecting-ip from connections from this machine and from 173.245.48.0/20, 2400:cb00::/32',
+      ),
+    ])
+    const sent = {
+      host: 'shop.example',
+      'cf-connecting-ip': '1.2.3.9',
+      'x-forwarded-host': 'evil.example',
+    }
+    const at = (peer: string, options: ReturnType<typeof proxyOptionsFromEnv>) =>
+      forwardedHeaders(sent, peer, options.outerProxy, options.addressHeader, false, options.trusts)
+    // The CDN, and a proxy beside cms serve: their word.
+    expect(at('173.245.48.9', cdn)['x-real-ip']).toBe('1.2.3.9')
+    expect(at('173.245.48.9', cdn)['x-forwarded-host']).toBe('evil.example')
+    expect(at('127.0.0.1', cdn)['x-real-ip']).toBe('1.2.3.9')
+    // Anyone else, a private network included once ranges are listed: their own address,
+    // and no word of theirs for the site's own address.
+    for (const peer of ['5.6.7.8', '10.0.0.5']) {
+      expect(at(peer, cdn)['x-real-ip'], peer).toBe(peer)
+      expect(at(peer, cdn)['x-forwarded-host'], peer).toBe('shop.example')
+    }
+    // `1`: this machine and private networks are the proxy's; the internet is past it.
+    const lan = proxyOptionsFromEnv({
+      CMS_TRUST_PROXY: '1',
+      CMS_ADDRESS_HEADER: 'cf-connecting-ip',
+    })
+    expect(at('10.0.0.5', lan)['x-real-ip']).toBe('1.2.3.9')
+    expect(at('5.6.7.8', lan)['x-real-ip']).toBe('5.6.7.8')
+    expect(addressProblem(sent, '5.6.7.8', true, 'cf-connecting-ip', lan.trusts)).toBe('untrusted')
+    // A release from before 1.26.0 is never sent a CDN's word, nor the CDN for a visitor:
+    // nobody, as for a proxy beside it (round six's k3, finding 1).
+    expect(
+      forwardedHeaders(sent, '173.245.48.9', cdn.outerProxy, cdn.addressHeader, true, cdn.trusts)[
+        'x-real-ip'
+      ],
+    ).toBe(UNKNOWN_VISITOR)
+    expect(
+      forwardedHeaders(sent, '5.6.7.8', cdn.outerProxy, cdn.addressHeader, true, cdn.trusts)[
+        'x-real-ip'
+      ],
+    ).toBe('5.6.7.8')
+    expect(addressProblem(sent, '10.0.0.5', true, 'cf-connecting-ip', lan.trusts)).toBeNull()
   })
 
   it('tells each release that this proxy says who is asking, in X-Real-IP, and nothing more', () => {
@@ -464,29 +543,27 @@ describe('what the proxy tells a release about who is asking', () => {
   it('is the one header the operator names, whatever else a request carries', () => {
     const sent = {
       host: 'shop.example',
-      'x-real-ip': '198.51.100.2',
+      'x-real-ip': '5.6.7.2',
       'x-forwarded-for': '9.9.2.1',
-      'cf-connecting-ip': '203.0.113.9',
+      'cf-connecting-ip': '1.2.3.9',
     }
     const by = (named: string) => forwardedHeaders(sent, '127.0.0.1', false, named)['x-real-ip']
-    expect(by('x-real-ip')).toBe('198.51.100.2')
+    expect(by('x-real-ip')).toBe('5.6.7.2')
     expect(by('x-forwarded-for')).toBe('9.9.2.1')
-    expect(by('cf-connecting-ip')).toBe('203.0.113.9')
+    expect(by('cf-connecting-ip')).toBe('1.2.3.9')
     // Named and missing: the request came some other way. Nobody is named to the release.
     expect(by('fly-client-ip')).toBe(UNKNOWN_VISITOR)
     // And a visitor's own connection is believed over anything it carries, named or not.
-    expect(forwardedHeaders(sent, '203.0.113.7', false, 'x-real-ip')['x-real-ip']).toBe(
-      '203.0.113.7',
-    )
+    expect(forwardedHeaders(sent, '1.2.3.7', false, 'x-real-ip')['x-real-ip']).toBe('1.2.3.7')
   })
 
   it('is what a proxy elsewhere says, once the operator has said one of theirs is in front', () => {
-    const sent = { ...carried, 'x-forwarded-for': '203.0.113.7', 'x-real-ip': '203.0.113.7' }
+    const sent = { ...carried, 'x-forwarded-for': '1.2.3.7', 'x-real-ip': '1.2.3.7' }
     const told = forwardedHeaders(sent, '10.0.0.5', true, 'x-real-ip')
-    expect(told['x-real-ip']).toBe('203.0.113.7')
-    expect(told['x-forwarded-for']).toBe('203.0.113.7')
+    expect(told['x-real-ip']).toBe('1.2.3.7')
+    expect(told['x-forwarded-for']).toBe('1.2.3.7')
     // Without that word a connection is its caller's own, from the internet or a private network.
-    expect(forwardedHeaders(sent, '198.51.100.4', false)['x-real-ip']).toBe('198.51.100.4')
+    expect(forwardedHeaders(sent, '5.6.7.4', false)['x-real-ip']).toBe('5.6.7.4')
     expect(forwardedHeaders(sent, '10.0.0.5', false)['x-real-ip']).toBe('10.0.0.5')
     expect(forwardedHeaders(sent, '192.168.1.9', false)['x-forwarded-for']).toBe('192.168.1.9')
   })
@@ -503,17 +580,59 @@ describe('what the proxy tells a release about who is asking', () => {
     // The test's own connection is from this machine: a script's, until it carries a proxy's word.
     expect((await get({})).realIp).toBe('127.0.0.1')
     expect(warned).toEqual([])
-    const first = await get({ 'x-forwarded-for': '203.0.113.7' })
+    const first = await get({ 'x-forwarded-for': '1.2.3.7' })
     expect(first.realIp).toBe(UNKNOWN_VISITOR)
-    await get({ 'x-real-ip': '203.0.113.8' })
+    await get({ 'x-real-ip': '1.2.3.8' })
     await get({ via: '1.1 edge' })
     await get({ 'x-forwarded-proto': 'https' })
     expect(warned).toEqual([expect.stringContaining('CMS_ADDRESS_HEADER names no header')])
     // Still so ten minutes later: said again, once.
     clock += 10 * 60_000
     await get({ 'x-forwarded-host': 'shop.example' })
-    await get({ 'x-forwarded-for': '203.0.113.7' })
+    await get({ 'x-forwarded-for': '1.2.3.7' })
     expect(warned).toHaveLength(2)
+  })
+
+  it('says a kind of problem for each address it comes from, a few addresses at a time', async () => {
+    // Three proxies nobody declared: each is named, not only the first (round six's K3-12).
+    const live = await release('one')
+    const warned: string[] = []
+    let clock = 1_000_000
+    let from = '172.31.77.3'
+    const server = createProxy(() => live, {
+      warn: (message) => warned.push(message),
+      now: () => clock,
+    })
+    server.prependListener('connection', (socket) =>
+      Object.defineProperty(socket, 'remoteAddress', { value: from }),
+    )
+    const port = await listen(server)
+    const ask = () =>
+      new Promise<void>((resolve, reject) => {
+        httpGet(
+          { host: '127.0.0.1', port, agent: false, headers: { 'x-forwarded-for': '1.2.3.7' } },
+          (response) => response.resume().on('end', resolve),
+        ).on('error', reject)
+      })
+    for (const each of ['172.31.77.3', '172.31.77.4', '172.31.77.5', '172.31.77.3']) {
+      from = each
+      await ask()
+    }
+    expect(warned.map((line) => /from (\S+),/.exec(line)?.[1])).toEqual([
+      '172.31.77.3',
+      '172.31.77.4',
+      '172.31.77.5',
+    ])
+    // A caller with many addresses fills five in ten minutes, and no more.
+    for (let n = 10; n < 20; n++) {
+      from = `172.31.77.${n}`
+      await ask()
+    }
+    expect(warned).toHaveLength(5)
+    clock += 10 * 60_000
+    from = '172.31.77.3'
+    await ask()
+    expect(warned).toHaveLength(6)
   })
 
   it('asks for each request whether the release that answers is an older one', async () => {
@@ -527,11 +646,11 @@ describe('what the proxy tells a release about who is asking', () => {
       fetch(`http://127.0.0.1:${port}/`, { headers }).then((response) => response.json())
     // This test's connection is from this machine: nobody, to an older release.
     expect((await get()).realIp).toBe(UNKNOWN_VISITOR)
-    expect((await get({ 'x-real-ip': '203.0.113.7' })).realIp).toBe(UNKNOWN_VISITOR)
+    expect((await get({ 'x-real-ip': '1.2.3.7' })).realIp).toBe(UNKNOWN_VISITOR)
     expect((await get({ 'x-real-ip': '127.0.0.1' })).forwardedFor).toBe(UNKNOWN_VISITOR)
     older = false
     expect((await get()).realIp).toBe('127.0.0.1')
-    expect((await get({ 'x-real-ip': '203.0.113.7' })).realIp).toBe('203.0.113.7')
+    expect((await get({ 'x-real-ip': '1.2.3.7' })).realIp).toBe('1.2.3.7')
   })
 
   it('answers nobody, and asks no release, for a connection that has no address left', () => {
@@ -585,12 +704,12 @@ describe('what the proxy tells a release about who is asking', () => {
     )
     const get = (headers: Record<string, string>) =>
       fetch(`http://127.0.0.1:${port}/`, { headers }).then((response) => response.json())
-    expect((await get({ 'x-real-ip': '203.0.113.7' })).realIp).toBe('203.0.113.7')
+    expect((await get({ 'x-real-ip': '1.2.3.7' })).realIp).toBe('1.2.3.7')
     // A health check from this machine carries nothing of a proxy's: nobody's problem, and it
     // doesn't use up the line a proxy's missing header is said in.
     expect((await get({})).realIp).toBe('127.0.0.1')
     expect(warned).toEqual([])
-    expect((await get({ 'x-forwarded-for': '203.0.113.8' })).realIp).toBe(UNKNOWN_VISITOR)
+    expect((await get({ 'x-forwarded-for': '1.2.3.8' })).realIp).toBe(UNKNOWN_VISITOR)
     await get({ 'x-forwarded-proto': 'https' })
     expect(warned).toEqual([
       expect.stringContaining('without the header CMS_ADDRESS_HEADER names (x-real-ip)'),

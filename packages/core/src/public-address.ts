@@ -1,0 +1,188 @@
+import { BlockList, isIP, isIPv4, isIPv6 } from 'node:net'
+
+/*
+ * Which addresses are the open internet's: the one answer to that question, for the guarded
+ * fetch (where a request may go), for an API key's list (which callers it may name and be
+ * asked about) and for `cms serve` (who is a visitor from the internet). IPv6 is judged by
+ * what is known to be public (global unicast, 2000::/3) rather than by a list of what isn't,
+ * so a range nobody listed counts as not public; IPv4 by IANA's ranges that are not globally
+ * reachable, documentation ranges included: no visitor has one.
+ */
+
+type Bytes = readonly number[]
+
+function ipv4Bytes(text: string): Bytes | null {
+  if (!isIPv4(text)) return null
+  const bytes = text.split('.').map(Number)
+  return bytes.length === 4 && bytes.every((byte) => byte >= 0 && byte <= 255) ? bytes : null
+}
+
+/** The sixteen bytes of an IPv6 address in any of its spellings, a dotted tail included. */
+function ipv6Bytes(text: string): Bytes | null {
+  if (!isIPv6(text) || text.includes('%')) return null
+  let address = text
+  const dotted = /(^|:)(\d+\.\d+\.\d+\.\d+)$/.exec(address)
+  if (dotted) {
+    const tail = ipv4Bytes(dotted[2]!)
+    if (!tail) return null
+    const group = (high: number, low: number) => ((high << 8) | low).toString(16)
+    address = `${address.slice(0, -dotted[2]!.length)}${group(tail[0]!, tail[1]!)}:${group(tail[2]!, tail[3]!)}`
+  }
+  const [head = '', tail] = address.split('::')
+  const groups = (part: string) => (part === '' ? [] : part.split(':'))
+  const before = groups(head)
+  const after = tail === undefined ? [] : groups(tail)
+  const missing = 8 - before.length - after.length
+  if (tail === undefined ? missing !== 0 : missing < 0) return null
+  const all = [...before, ...Array<string>(tail === undefined ? 0 : missing).fill('0'), ...after]
+  const bytes: number[] = []
+  for (const group of all) {
+    if (!/^[0-9a-f]{1,4}$/i.test(group)) return null
+    const value = Number.parseInt(group, 16)
+    bytes.push(value >> 8, value & 0xff)
+  }
+  return bytes.length === 16 ? bytes : null
+}
+
+/** Whether `bytes` starts with the first `bits` bits of `prefix`. */
+function within(bytes: Bytes, prefix: Bytes, bits: number): boolean {
+  for (let bit = 0; bit < bits; bit += 8) {
+    const width = Math.min(8, bits - bit)
+    const mask = (0xff << (8 - width)) & 0xff
+    const index = bit / 8
+    if (((bytes[index] ?? 0) & mask) !== ((prefix[index] ?? 0) & mask)) return false
+  }
+  return true
+}
+
+/**
+ * IPv4 ranges that aren't the open internet: this machine and "this network", private networks,
+ * carrier-grade NAT, link-local (a cloud's metadata service lives there), protocol assignments,
+ * documentation, the old 6to4 relay, benchmarking, multicast, and the reserved top of the space.
+ */
+const NOT_PUBLIC_V4: readonly (readonly [Bytes, number])[] = [
+  [[0, 0, 0, 0], 8],
+  [[10, 0, 0, 0], 8],
+  [[100, 64, 0, 0], 10],
+  [[127, 0, 0, 0], 8],
+  [[169, 254, 0, 0], 16],
+  [[172, 16, 0, 0], 12],
+  [[192, 0, 0, 0], 24],
+  [[192, 0, 2, 0], 24],
+  [[192, 88, 99, 0], 24],
+  [[192, 168, 0, 0], 16],
+  [[198, 18, 0, 0], 15],
+  [[198, 51, 100, 0], 24],
+  [[203, 0, 113, 0], 24],
+  [[224, 0, 0, 0], 4],
+  [[240, 0, 0, 0], 4],
+]
+
+const V4_MAPPED: Bytes = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff]
+/** The only IPv6 space that is the open internet: global unicast, 2000::/3. */
+const GLOBAL_V6: Bytes = [0x20]
+/**
+ * Inside it, what still isn't: protocol assignments (Teredo among them, which carries an IPv4
+ * address), 6to4 (which carries one too), and the two documentation ranges.
+ */
+const NOT_PUBLIC_V6: readonly (readonly [Bytes, number])[] = [
+  [[0x20, 0x01, 0x00, 0x00], 23],
+  [[0x20, 0x01, 0x0d, 0xb8], 32],
+  [[0x20, 0x02], 16],
+  [[0x3f, 0xff, 0x00, 0x00], 20],
+]
+
+/**
+ * Whether an IP address is on the open internet. IPv6 is judged by what is known to be public
+ * (global unicast) rather than by a list of what isn't, so a range nobody listed is refused; an
+ * IPv4 address carried in an IPv6 one is judged as that IPv4 address or refused. Anything that
+ * isn't an IP address is not public.
+ */
+export function isPublicAddress(address: string): boolean {
+  const v4 = ipv4Bytes(address)
+  if (v4) return !NOT_PUBLIC_V4.some(([prefix, bits]) => within(v4, prefix, bits))
+  const v6 = ipv6Bytes(address)
+  if (!v6) return false
+  if (within(v6, V4_MAPPED, 96)) return isPublicAddress(v6.slice(12).join('.'))
+  if (!within(v6, GLOBAL_V6, 3)) return false
+  return !NOT_PUBLIC_V6.some(([prefix, bits]) => within(v6, prefix, bits))
+}
+
+/** An address, or the start of a range, as its bytes and family; `null` for no address. */
+function bytesOf(address: string): { bytes: Bytes; v4: boolean } | null {
+  const v4 = ipv4Bytes(address)
+  if (v4) return { bytes: v4, v4: true }
+  const v6 = ipv6Bytes(address)
+  return v6 ? { bytes: v6, v4: false } : null
+}
+
+/** Whether two ranges share an address: they agree on the shorter of their two prefixes. */
+const overlaps = (start: Bytes, bits: number, prefix: Bytes, prefixBits: number) =>
+  within(start, prefix, Math.min(bits, prefixBits))
+/** Whether the range `start`/`bits` lies wholly inside `prefix`/`prefixBits`. */
+const inside = (start: Bytes, bits: number, prefix: Bytes, prefixBits: number) =>
+  bits >= prefixBits && within(start, prefix, prefixBits)
+
+/**
+ * Whether every address of a range (`1.2.3.0`, 24) is public, as `isPublicAddress` judges
+ * one. A list of allowed callers may hold only such ranges: one that takes in an address of
+ * this machine, a private network or anything else that isn't the internet's would let in
+ * whoever comes from there. A range of IPv6 that holds IPv4 addresses written inside it is
+ * judged as those IPv4 addresses.
+ */
+export function rangeIsAllPublic(address: string, prefix: number): boolean {
+  const parsed = bytesOf(address)
+  if (!parsed) return false
+  const { bytes, v4 } = parsed
+  if (v4) return !NOT_PUBLIC_V4.some(([block, bits]) => overlaps(bytes, prefix, block, bits))
+  if (inside(bytes, prefix, V4_MAPPED, 96)) {
+    return rangeIsAllPublic(bytes.slice(12).join('.'), prefix - 96)
+  }
+  if (!inside(bytes, prefix, GLOBAL_V6, 3)) return false
+  return !NOT_PUBLIC_V6.some(([block, bits]) => overlaps(bytes, prefix, block, bits))
+}
+
+/**
+ * Whether no address of a range is public: every caller it could match is one no list is
+ * asked about. A key made before 1.26.0 whose entries are all such ranges matches nobody now.
+ */
+export function rangeHasNoPublic(address: string, prefix: number): boolean {
+  const parsed = bytesOf(address)
+  if (!parsed) return true
+  const { bytes, v4 } = parsed
+  if (v4) return NOT_PUBLIC_V4.some(([block, bits]) => inside(bytes, prefix, block, bits))
+  if (inside(bytes, prefix, V4_MAPPED, 96)) {
+    return rangeHasNoPublic(bytes.slice(12).join('.'), prefix - 96)
+  }
+  // A wider range around the IPv4 addresses written in IPv6 takes the public ones in too.
+  if (overlaps(bytes, prefix, V4_MAPPED, 96)) return false
+  if (!overlaps(bytes, prefix, GLOBAL_V6, 3)) return true
+  return NOT_PUBLIC_V6.some(([block, bits]) => inside(bytes, prefix, block, bits))
+}
+
+/** An address or a range (`1.2.3.0/24`), as a key's list or `CMS_TRUST_PROXY` holds it, or `null`. */
+export function parseRange(
+  text: string,
+): { address: string; prefix: number; family: 'ipv4' | 'ipv6' } | null {
+  const [address = '', bits, ...rest] = text.split('/')
+  const version = isIP(address)
+  if (version === 0 || rest.length > 0) return null
+  const most = version === 4 ? 32 : 128
+  if (bits !== undefined && !/^\d{1,3}$/.test(bits)) return null
+  const prefix = bits === undefined ? most : Number(bits)
+  if (prefix > most) return null
+  return { address, prefix, family: version === 4 ? 'ipv4' : 'ipv6' }
+}
+
+/** A list of addresses and ranges (each one `parseRange()` reads) as one test of an address. */
+export function rangeList(entries: readonly string[]): (address: string) => boolean {
+  const list = new BlockList()
+  for (const entry of entries) {
+    const parsed = parseRange(entry)
+    if (parsed) list.addSubnet(parsed.address, parsed.prefix, parsed.family)
+  }
+  return (address) => {
+    const version = isIP(address)
+    return version !== 0 && list.check(address, version === 4 ? 'ipv4' : 'ipv6')
+  }
+}

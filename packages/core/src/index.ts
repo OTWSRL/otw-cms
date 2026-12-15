@@ -1,4 +1,4 @@
-export { entryIsNear } from './api-keys'
+export { entryMatchesNobody } from './api-keys'
 export {
   ADMIN_PREFIX,
   LOGIN_PATH,
@@ -33,7 +33,8 @@ export {
   type StoredWebhook,
   type WebhookService,
 } from './webhooks'
-export { createSafeFetch, isPublicAddress, PrivateAddressError } from './safe-fetch'
+export { createSafeFetch, PrivateAddressError } from './safe-fetch'
+export { isPublicAddress, parseRange, rangeHasNoPublic, rangeIsAllPublic } from './public-address'
 export type { WebhookStatus } from './core-schema'
 export { ACCOUNT_PATH, signInUrl, type AccountService } from './accounts'
 export type { UsersService } from './users'
@@ -98,11 +99,13 @@ export {
   addressForList,
   fromConnection,
   isNear,
+  proxyTrust,
   proxyWords,
   readAddress,
   watchClientAddresses,
   type AddressRead,
   type AddressRefusal,
+  type ProxyTrust,
 } from './client-address'
 export {
   DatabaseUpdateRequiredError,

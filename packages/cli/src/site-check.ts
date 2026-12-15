@@ -1,8 +1,15 @@
 import { lstat, open, readdir, readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import semver from 'semver'
-import { MARKER } from './generate.ts'
-import { CMS_WRITTEN, COMMAND_PATH, LAUNCHER_FILE, namedBy, pathToRunning } from './launcher.ts'
+import { isManaged } from './generate.ts'
+import {
+  CMS_WRITTEN,
+  COMMAND_PATH,
+  hasOwnInstall,
+  LAUNCHER_FILE,
+  namedBy,
+  pathToRunning,
+} from './launcher.ts'
 
 /*
  * What a site made before 1.26.0 has that starts its `cms` command by a name, and the part
@@ -148,7 +155,7 @@ export async function launcherState(root: string): Promise<'none' | 'ours' | 'th
   if (!entry) return 'none'
   if (!entry.isFile()) return 'theirs'
   const text = await readFile(file, 'utf8').catch(() => '')
-  return text.startsWith(MARKER) ? 'ours' : 'theirs'
+  return isManaged(text) ? 'ours' : 'theirs'
 }
 
 /** What a site whose `cms.mjs` is not the launcher is told, as lines to print. */
@@ -172,6 +179,8 @@ export async function launcherNames(root: string): Promise<string | null> {
 
 /** The site's command, from its folder: as its launcher names it, or as it runs now. */
 async function commandPath(root: string): Promise<string> {
+  // As the launcher goes: the site's own install whenever it is there, the written line else.
+  if (hasOwnInstall(root)) return COMMAND_PATH
   return (await launcherNames(root)) ?? pathToRunning(root) ?? COMMAND_PATH
 }
 
@@ -188,7 +197,10 @@ export async function commandFile(root: string): Promise<string> {
  */
 export async function installFolders(root: string): Promise<string[]> {
   const site = resolve(root)
-  const above = (await commandPath(site)).slice(0, -COMMAND_PATH.length)
+  // The site's own first: a member's own copy of a package is the one it runs. The folder
+  // above holds what its workspace hoisted, the command included where the site has none.
+  const named = (await launcherNames(site)) ?? pathToRunning(site) ?? COMMAND_PATH
+  const above = named.slice(0, -COMMAND_PATH.length)
   return above ? [site, resolve(site, above)] : [site]
 }
 
@@ -253,7 +265,7 @@ const NOT_READ = [
 const NOT_READ_FOLDERS = new Set(NOT_READ)
 /** Files that are a tool's own, or the site's secrets: not read, whatever they hold. */
 const NOT_READ_FILES =
-  /^(package(-lock)?\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|cms\.mjs|cms\.config\.json|\.env.*|.+\.generated\..+|.+\.(tsbuildinfo|map|lock|log))$/
+  /^(package(-lock)?\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|cms\.mjs|cms\.config\.json|\.env.*|.+\.env(\.[\w-]+)?|.+\.generated\..+|.+\.(tsbuildinfo|map|lock|log))$/
 
 /** A line of a site's file that holds the command's name. */
 export interface Mention {
@@ -365,7 +377,7 @@ export async function findMentions(root: string): Promise<Mentions> {
           if (text === 'large') left.push(`${path} (longer than 512 kB)`)
           else if (text === 'unread') left.push(`${path} (could not be opened)`)
           // What isn't text, and a file `cms generate` wrote: nothing an owner wrote into.
-          else if (text !== null && !text.startsWith(MARKER)) {
+          else if (text !== null && !isManaged(text)) {
             read++
             total += text.length
             found.push(...mentionsIn(text, path))
@@ -387,6 +399,21 @@ export async function findMentions(root: string): Promise<Mentions> {
  * Text from a site's files, as it may be printed: on one line, without the characters a
  * terminal acts on (escapes, bells, direction marks), and no longer than a line.
  */
+/**
+ * A line with what may be a secret on it hidden: the password of an address
+ * (`postgres://cms:<this>@db`), and the value of a setting whose name says it is one. A line
+ * that holds the word `cms` often holds a database's address too, where the database or its
+ * user is called cms; and what is printed may end in a CI's log.
+ */
+export function withoutSecrets(text: string): string {
+  return text
+    .replace(/(\b[a-z][a-z0-9+.-]*:\/\/[^\s:@/]*):[^\s@/]*@/gi, '$1:***@')
+    .replace(
+      /\b([\w-]*(?:password|passwd|secret|token|api[_-]?key|private[_-]?key)[\w-]*)(\s*[:=]\s*)("[^"]*"|'[^']*'|\S+)/gi,
+      '$1$2***',
+    )
+}
+
 export function printable(text: string, most = 160): string {
   const clean = text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '?')
   return clean.length > most ? `${clean.slice(0, most - 1)}…` : clean
@@ -414,7 +441,10 @@ export function mentionsReport({ found, read, left }: Mentions, launcher = true)
       `cms: ${found.length} ${found.length === 1 ? 'line' : 'lines'} of this site’s files ${found.length === 1 ? 'holds' : 'hold'} the word cms by itself. They are for you to judge: a line may start the command by its name (cms migrate, npx cms …, node_modules/.bin/cms), or only talk about it. The package named cms on npm is someone else’s, and where the site’s own command isn’t installed, a line that says npx cms or bunx cms runs that package, with the site’s database address and secret.${launcher ? ` Where a line starts the command, start the site’s own file there: \`${CMS_WRITTEN} …\`.` : ` Where a line starts the command, start it by its path there: node ${COMMAND_PATH} ….`}`,
       ...found
         .slice(0, MAX_SHOWN)
-        .map((mention) => `  ${printable(mention.where, 120)}: ${printable(mention.text)}`),
+        .map(
+          (mention) =>
+            `  ${printable(mention.where, 120)}: ${printable(withoutSecrets(mention.text))}`,
+        ),
     )
     if (found.length > MAX_SHOWN) {
       const files = new Set(found.slice(MAX_SHOWN).map(({ where }) => where.replace(/:\d+$/, '')))

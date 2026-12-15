@@ -185,4 +185,62 @@ describe('the program itself', () => {
       await rm(site, { recursive: true, force: true })
     }
   }, 60_000)
+
+  it('finishes the plugin an earlier `plugin add` owes, and stops there, with the site’s own generate', async () => {
+    const site = await mkdtemp(join(tmpdir(), 'cms-owed-add-'))
+    try {
+      // Local packages only, so npm reaches nothing: the plugin, and the site's own command,
+      // a stand-in that notes what it was started with.
+      await mkdir(join(site, 'forum'), { recursive: true })
+      await writeFile(
+        join(site, 'forum', 'package.json'),
+        JSON.stringify({ name: '@acme/forum', version: '1.2.0' }),
+      )
+      await mkdir(join(site, 'own-cli', 'bin'), { recursive: true })
+      await writeFile(
+        join(site, 'own-cli', 'package.json'),
+        JSON.stringify({ name: '@otwdesign/cli', version: '9.9.9', bin: { cms: 'bin/cms.js' } }),
+      )
+      await writeFile(
+        join(site, 'own-cli', 'bin', 'cms.js'),
+        "require('node:fs').writeFileSync(require('node:path').join(process.cwd(), 'started.txt'), process.argv.slice(2).join(' '))\n",
+      )
+      await writeFile(join(site, 'cms.config.json'), '{"plugins":[]}')
+      await writeFile(
+        join(site, 'package.json'),
+        JSON.stringify({
+          name: 'site',
+          dependencies: { '@acme/forum': 'file:forum', '@otwdesign/cli': 'file:own-cli' },
+        }),
+      )
+      const owed = join(site, 'node_modules', '.cache', 'otw-cms', 'install-owed')
+      await mkdir(join(owed, '..'), { recursive: true })
+      const note = { kind: 'add', plugin: { name: '@acme/forum', to: '1.2.0' }, commit: false }
+      await writeFile(owed, `owed: ${JSON.stringify(note)}\n`)
+      // The same command again, as the cut-short run's message says.
+      const ran = run(['plugin', 'add', '@acme/forum'], site, {
+        npm_config_registry: 'http://127.0.0.1:9/',
+        npm_config_offline: 'true',
+        npm_config_cache: join(site, '.npm-cache'),
+        npm_config_update_notifier: 'false',
+        npm_config_audit: 'false',
+        npm_config_fund: 'false',
+      })
+      expect(ran.stdout).toContain(
+        'cms: an earlier plugin add of @acme/forum wrote package.json and its install did not finish. Finishing it first.',
+      )
+      // Finished, listed, said, and not planned again (which would refuse it as installed).
+      expect(ran.stderr).not.toContain('already installed')
+      expect(ran.status).toBe(0)
+      expect(ran.stdout).toContain('cms: added @acme/forum.')
+      expect(JSON.parse(await readFile(join(site, 'cms.config.json'), 'utf8')).plugins).toEqual([
+        '@acme/forum',
+      ])
+      // The generate after the install is the site's own command's.
+      expect(await readFile(join(site, 'started.txt'), 'utf8')).toMatch(/^generate --root /)
+      expect(existsSync(owed)).toBe(false)
+    } finally {
+      await rm(site, { recursive: true, force: true })
+    }
+  }, 120_000)
 })

@@ -188,19 +188,13 @@ export const ADDRESS_RULES_SINCE = '1.26.0'
 /**
  * Whether a release is from before those rules, by the version of the CMS it has installed.
  * One whose version isn't known is taken for older: named too little, a visitor shares a
- * limit; named too much, a stranger is let in by a key.
- *
- * A release of this program's own version has this program's rules, whatever the number:
- * that is a checkout of the CMS itself between two releases, whose packages still carry the
- * last one's version.
+ * limit; named too much, a stranger is let in by a key. The number alone decides: a build
+ * that kept an older number (a checkout of the CMS between two releases) is taken for that
+ * older release.
  */
-export function beforeAddressRules(
-  versions: Readonly<Record<string, string>>,
-  ownVersion?: string,
-): boolean {
+export function beforeAddressRules(versions: Readonly<Record<string, string>>): boolean {
   const version = versions['@otwdesign/next']
-  if (!version || !semver.valid(version)) return true
-  return version !== ownVersion && semver.lt(version, ADDRESS_RULES_SINCE)
+  return !version || !semver.valid(version) || semver.lt(version, ADDRESS_RULES_SINCE)
 }
 
 /** What an administrator and the log are told while such a release answers. */
@@ -248,7 +242,35 @@ export class Supervisor {
    * every request, since the release changes under it at an update and at a roll back.
    */
   older(): boolean {
-    return this.#serving !== null && beforeAddressRules(this.#serving, this.#options.ownVersion)
+    return this.#serving !== null && beforeAddressRules(this.#serving)
+  }
+
+  /**
+   * A check, with what an administrator must know while a release from before 1.26.0 answers
+   * among its warnings: the screen that shows it is that older release's own, and shows a
+   * check's warnings, so the note lasts as long as the check does, past later jobs.
+   */
+  #noted(check: UpdateCheck): UpdateCheck {
+    if (!this.older() || check.warnings.includes(OLDER_RELEASE_NOTE)) return check
+    return { ...check, warnings: [...check.warnings, OLDER_RELEASE_NOTE] }
+  }
+
+  /**
+   * A job's work, ended whatever it throws: the job is marked failed with the reason, and
+   * the next job may start. Nobody waits on a job's promise, so a throw left to it would end
+   * cms serve itself, or leave the job "running" and refuse every later one.
+   */
+  #settled(run: JobRun, work: Promise<void>): Promise<void> {
+    return work
+      .catch((error: unknown) => {
+        const said = `Stopped by an error: ${message(error)}`
+        run.log(`cms: ${said}`)
+        this.#deps.output(`cms: ${said}`)
+        if (run.job.status === 'running') run.finish('failed', said, this.#deps.now())
+      })
+      .finally(() => {
+        this.#running = null
+      })
   }
 
   /** The one place a release becomes the live one. */
@@ -278,7 +300,14 @@ export class Supervisor {
       release = built
     }
     this.#goLive(await this.#deps.start(release, log), release)
-    if (this.older()) this.#deps.output(`cms: ${OLDER_RELEASE_NOTE}`)
+    if (this.older()) {
+      this.#deps.output(`cms: ${OLDER_RELEASE_NOTE}`)
+      // On the Updates screen too, as a restart on the release on record leaves no job.
+      this.#state.lastCheck = this.#noted(
+        this.#state.lastCheck ?? toCheck(EMPTY_PLAN, this.#deps.now()),
+      )
+      await this.#deps.save(this.#state)
+    }
   }
 
   async stop(): Promise<void> {
@@ -327,7 +356,7 @@ export class Supervisor {
     const run = this.#begin('check', ['Check versions'])
     try {
       const plan = await run.step('Check versions', () => this.#deps.plan(current, {}))
-      this.#state.lastCheck = toCheck(plan, this.#deps.now())
+      this.#state.lastCheck = this.#noted(toCheck(plan, this.#deps.now()))
       await this.#deps.save(this.#state)
       const count = (plan.core ? 1 : 0) + plan.plugins.filter((plugin) => plugin.to).length
       const summary = count === 0 ? 'Everything is up to date.' : `${count} update(s) available.`
@@ -335,7 +364,10 @@ export class Supervisor {
       return summary
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      this.#state.lastCheck = { ...toCheck(EMPTY_PLAN, this.#deps.now()), error: message }
+      this.#state.lastCheck = this.#noted({
+        ...toCheck(EMPTY_PLAN, this.#deps.now()),
+        error: message,
+      })
       await this.#deps.save(this.#state)
       run.finish('failed', `Couldn't check for updates: ${message}`, this.#deps.now())
       return `Couldn't check for updates: ${message}`
@@ -352,9 +384,10 @@ export class Supervisor {
       pluginsOnly: request.pluginsOnly,
       patchOnly: request.patchOnly,
     }
-    this.#running = this.#apply(run, current, () => this.#deps.plan(current, scope)).finally(() => {
-      this.#running = null
-    })
+    this.#running = this.#settled(
+      run,
+      this.#apply(run, current, () => this.#deps.plan(current, scope)),
+    )
     return 'Updating. This page shows the progress.'
   }
 
@@ -363,14 +396,15 @@ export class Supervisor {
     const current = this.#current()
     if (!current) throw new ControlError(409, 'The site has no release yet.')
     const run = this.#begin('install', UPDATE_STEPS)
-    this.#running = this.#apply(run, current, () => this.#deps.planInstall(current, packageName), {
-      unchanged: `${packageName} was not installed.`,
-      refused: (blockers) => `Not installed: ${blockers.join(' ')}`,
-      done: (changes) =>
-        `Installed ${changes.map((change) => `${change.name} ${change.to}`).join(', ')}. Activate it on the Plugins screen.`,
-    }).finally(() => {
-      this.#running = null
-    })
+    this.#running = this.#settled(
+      run,
+      this.#apply(run, current, () => this.#deps.planInstall(current, packageName), {
+        unchanged: `${packageName} was not installed.`,
+        refused: (blockers) => `Not installed: ${blockers.join(' ')}`,
+        done: (changes) =>
+          `Installed ${changes.map((change) => `${change.name} ${change.to}`).join(', ')}. Activate it on the Plugins screen.`,
+      }),
+    )
     return `Installing ${packageName}. Dashboard › Updates shows the progress.`
   }
 
@@ -379,13 +413,14 @@ export class Supervisor {
     const current = this.#current()
     if (!current) throw new ControlError(409, 'The site has no release yet.')
     const run = this.#begin('remove', UPDATE_STEPS)
-    this.#running = this.#apply(run, current, () => this.#deps.planRemove(current, packageName), {
-      unchanged: `${packageName} was not removed.`,
-      refused: (blockers) => `Not removed: ${blockers.join(' ')}`,
-      done: (changes) => `Removed ${changes.map((change) => change.name).join(', ')}.`,
-    }).finally(() => {
-      this.#running = null
-    })
+    this.#running = this.#settled(
+      run,
+      this.#apply(run, current, () => this.#deps.planRemove(current, packageName), {
+        unchanged: `${packageName} was not removed.`,
+        refused: (blockers) => `Not removed: ${blockers.join(' ')}`,
+        done: (changes) => `Removed ${changes.map((change) => change.name).join(', ')}.`,
+      }),
+    )
     return `Removing ${packageName}. Dashboard › Updates shows the progress.`
   }
 
@@ -453,16 +488,29 @@ export class Supervisor {
       )
     }
 
-    await run.step('Finish', async () => {
-      await this.#deps.writeBack(release, plan.changes)
-      for (const each of this.#state.releases) if (each.status === 'live') each.status = 'previous'
-      this.#state.releases.push({ ...release, status: 'live' })
-      this.#state.current = release.id
-      // The check described the site before this update.
-      this.#state.lastCheck = null
-      await this.#prune()
-      await this.#deps.save(this.#state)
-    })
+    // The new release answers from here on: the state says so before anything else can fail.
+    for (const each of this.#state.releases) if (each.status === 'live') each.status = 'previous'
+    this.#state.releases.push({ ...release, status: 'live' })
+    this.#state.current = release.id
+    // The check described the site before this update.
+    this.#state.lastCheck = null
+    await this.#deps.save(this.#state)
+    const copied = await run
+      .step('Finish', async () => {
+        await this.#deps.writeBack(release, plan.changes)
+        await this.#prune()
+        await this.#deps.save(this.#state)
+      })
+      .then(
+        () => null,
+        (error: unknown) => message(error),
+      )
+    if (copied !== null) {
+      const said = `The new release is live, and copying its files back to the site failed: ${copied}. The site’s own package.json and route files still say the release before; put right what stopped the copy (a file cms serve can’t write, say) and update again.`
+      run.log(`cms: ${said}`)
+      this.#deps.output(`cms: ${said}`)
+      return run.finish('failed', said, now())
+    }
     const stale = staleServe(this.#options.ownVersion, release.versions)
     // Said last, and in what the Updates screen keeps: the log's early lines scroll away.
     const notes = [...built, ...(stale ? [stale] : [])]
@@ -511,9 +559,7 @@ export class Supervisor {
       throw new ControlError(404, 'There is no earlier release with that id to go back to.')
     }
     const run = this.#begin('rollback', ['Start the previous release', 'Switch', 'Finish'])
-    this.#running = this.#rollback(run, current, target).finally(() => {
-      this.#running = null
-    })
+    this.#running = this.#settled(run, this.#rollback(run, current, target))
     return `Going back to the release from ${target.createdAt.slice(0, 16).replace('T', ' ')}.`
   }
 
@@ -541,24 +587,31 @@ export class Supervisor {
         now(),
       )
     }
-    await run.step('Finish', async () => {
-      // What the release going live has that the one leaving doesn't, and the other way round:
-      // a plugin added since goes from the site's files, one removed since comes back.
-      const changes = [
-        ...Object.entries(target.versions)
-          .filter(([name, version]) => current.versions[name] !== version)
-          .map(([name, version]) => ({ name, from: current.versions[name] ?? '', to: version })),
-        ...Object.entries(current.versions)
-          .filter(([name]) => !(name in target.versions))
-          .map(([name, version]) => ({ name, from: version, to: '' })),
-      ]
-      await this.#deps.writeBack(target, changes)
-      current.status = 'previous'
-      target.status = 'live'
-      this.#state.current = target.id
-      this.#state.lastCheck = null
-      await this.#deps.save(this.#state)
-    })
+    await run
+      .step('Finish', async () => {
+        // What the release going live has that the one leaving doesn't, and the other way round:
+        // a plugin added since goes from the site's files, one removed since comes back.
+        const changes = [
+          ...Object.entries(target.versions)
+            .filter(([name, version]) => current.versions[name] !== version)
+            .map(([name, version]) => ({ name, from: current.versions[name] ?? '', to: version })),
+          ...Object.entries(current.versions)
+            .filter(([name]) => !(name in target.versions))
+            .map(([name, version]) => ({ name, from: version, to: '' })),
+        ]
+        current.status = 'previous'
+        target.status = 'live'
+        this.#state.current = target.id
+        this.#state.lastCheck = null
+        await this.#deps.save(this.#state)
+        await this.#deps.writeBack(target, changes)
+      })
+      .catch((error: unknown) => {
+        // The release gone back to answers; only the site's files weren't brought in step.
+        const said = `Copying the release’s files back to the site failed: ${message(error)}. The site’s own package.json still says the release before.`
+        run.log(`cms: ${said}`)
+        this.#deps.output(`cms: ${said}`)
+      })
     // Said by this program, in the job's last word: the screen that shows it is the older
     // release's own, which knows nothing of this.
     if (!this.older()) return run.finish('succeeded', 'Rolled back.', now())

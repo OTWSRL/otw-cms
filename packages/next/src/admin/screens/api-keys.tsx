@@ -1,5 +1,5 @@
 import { FormButton, FormField, FormTable, ListTable, SubmitButton } from '@otwdesign/admin-ui'
-import { entryIsNear } from '@otwdesign/core'
+import { entryMatchesNobody } from '@otwdesign/core'
 import type { ApiKey } from '@otwdesign/sdk'
 import { AdminScreen } from '../screen'
 import type { ScreenContext } from './context'
@@ -9,11 +9,12 @@ const day = (date: Date | null) => (date ? date.toISOString().slice(0, 10) : nul
 /**
  * How long a key goes on working, in words. A key made before 1.26.0 may be limited to this
  * server or a private network: no caller is taken to come from there any more, so a key
- * with nothing else on its list works from nowhere, and is said to.
+ * whose every entry takes in only such addresses works from nowhere, and is said to. The
+ * same matcher decides as the door's list does (`entryMatchesNobody()`).
  */
 export function works(key: ApiKey, now: number = Date.now()): string {
   if (key.expiresAt && key.expiresAt.getTime() <= now) return 'Expired'
-  if (key.allowedAddresses.length > 0 && key.allowedAddresses.every(entryIsNear)) {
+  if (key.allowedAddresses.length > 0 && key.allowedAddresses.every(entryMatchesNobody)) {
     return 'From nowhere: its list names only private addresses, which are no longer taken. Make a key without a list for a caller on the server.'
   }
   return key.expiresAt ? `Until ${day(key.expiresAt)}` : 'Until revoked'
@@ -23,7 +24,7 @@ export function works(key: ApiKey, now: number = Date.now()): string {
 export function from(key: ApiKey): string {
   if (key.allowedAddresses.length === 0) return 'Anywhere'
   return key.allowedAddresses
-    .map((entry) => (entryIsNear(entry) ? `${entry} (private: no longer taken)` : entry))
+    .map((entry) => (entryMatchesNobody(entry) ? `${entry} (private: no longer taken)` : entry))
     .join(', ')
 }
 
@@ -132,7 +133,7 @@ export async function ApiKeysScreen({ kernel, user: me, searchParams }: ScreenCo
             <FormField
               label="Only from"
               htmlFor="key-addresses"
-              description="Addresses or ranges of the internet it may be used from, such as 203.0.113.7 or 203.0.113.0/24, one to a line. Empty: from anywhere. Behind a reverse proxy this is the caller’s address as your proxy reports it (CMS_TRUST_PROXY with CMS_ADDRESS_HEADER), and is only as good as that proxy setting the header on every request. This server’s own address (127.0.0.1) and private networks can’t be listed, by any setting: behind a proxy every visitor comes from one. A caller on the server itself uses a key without a list."
+              description="Addresses or ranges of the internet it may be used from, one to a line, a range written as an address and its prefix (/24). Empty: from anywhere. Behind a reverse proxy this is the caller’s address as your proxy reports it (CMS_TRUST_PROXY with CMS_ADDRESS_HEADER), and is only as good as that proxy setting the header on every request. This server’s own address, private networks and the ranges kept for documentation can’t be listed, by any setting. A caller on the server itself uses a key without a list."
             >
               <textarea id="key-addresses" name="addresses" rows={3} className="regular-text" />
             </FormField>

@@ -45,12 +45,12 @@ describe('the rate limiter', () => {
   it('lets through as many as the limit in a window, and says when to come back', async () => {
     const { limits } = await limiter()
     for (let n = 0; n < 3; n++) {
-      expect(await limits.take('shop coupons', '203.0.113.7', MINUTE)).toEqual({
+      expect(await limits.take('shop coupons', '1.2.3.7', MINUTE)).toEqual({
         allowed: true,
         retryAfterSeconds: 30,
       })
     }
-    expect(await limits.take('shop coupons', '203.0.113.7', MINUTE)).toEqual({
+    expect(await limits.take('shop coupons', '1.2.3.7', MINUTE)).toEqual({
       allowed: false,
       retryAfterSeconds: 30,
     })
@@ -58,10 +58,10 @@ describe('the rate limiter', () => {
 
   it('counts each visitor and each thing on its own', async () => {
     const { limits } = await limiter()
-    for (let n = 0; n < 4; n++) await limits.take('shop coupons', '203.0.113.7', MINUTE)
-    expect((await limits.take('shop coupons', '203.0.113.8', MINUTE)).allowed).toBe(true)
-    expect((await limits.take('shop search', '203.0.113.7', MINUTE)).allowed).toBe(true)
-    expect((await limits.take('shop coupons', '203.0.113.7', MINUTE)).allowed).toBe(false)
+    for (let n = 0; n < 4; n++) await limits.take('shop coupons', '1.2.3.7', MINUTE)
+    expect((await limits.take('shop coupons', '1.2.3.8', MINUTE)).allowed).toBe(true)
+    expect((await limits.take('shop search', '1.2.3.7', MINUTE)).allowed).toBe(true)
+    expect((await limits.take('shop coupons', '1.2.3.7', MINUTE)).allowed).toBe(false)
   })
 
   it('starts again with the next window, in the row it had', async () => {
@@ -119,7 +119,7 @@ describe('the rate limiter', () => {
 
   it('keeps no address: a count is found by a hash of what it counts', async () => {
     const { limits, db } = await limiter()
-    await limits.take('shop coupons', '203.0.113.7', MINUTE)
+    await limits.take('shop coupons', '1.2.3.7', MINUTE)
     const rows = (
       (await db.execute(
         sql`SELECT row_to_json(r)::text AS row FROM cms_rate_limits r`,
@@ -128,7 +128,7 @@ describe('the rate limiter', () => {
       }
     ).rows
     expect(rows).toHaveLength(1)
-    expect(rows[0]!.row).not.toContain('203.0.113.7')
+    expect(rows[0]!.row).not.toContain('1.2.3.7')
     expect(rows[0]!.row).toMatch(/"key":"[0-9a-f]{64}"/)
   })
 
@@ -173,11 +173,9 @@ describe('who a request is counted as', () => {
   const headers = (values: Record<string, string> = {}) => new Headers(values)
 
   it('is the connection’s address, whatever the headers say, unless a proxy is trusted', () => {
-    const spoofed = headers({ 'x-forwarded-for': '198.51.100.9', 'x-real-ip': '198.51.100.9' })
-    expect(fromConnection('203.0.113.7', () => clientAddress(spoofed, false))).toBe('203.0.113.7')
-    expect(fromConnection('::ffff:203.0.113.7', () => clientAddress(headers(), false))).toBe(
-      '203.0.113.7',
-    )
+    const spoofed = headers({ 'x-forwarded-for': '5.6.7.9', 'x-real-ip': '5.6.7.9' })
+    expect(fromConnection('1.2.3.7', () => clientAddress(spoofed, false))).toBe('1.2.3.7')
+    expect(fromConnection('::ffff:1.2.3.7', () => clientAddress(headers(), false))).toBe('1.2.3.7')
     expect(clientAddress(spoofed, false)).toBeNull()
   })
 
@@ -191,11 +189,11 @@ describe('who a request is counted as', () => {
       fromConnection('10.0.0.1', () => clientAddress(headers(values), true))
     const cases: Record<string, string>[] = [
       {},
-      { 'x-real-ip': '203.0.113.7' },
-      { 'x-forwarded-for': '198.51.100.9, 203.0.113.7' },
-      { 'x-real-ip': '203.0.113.7', 'x-forwarded-for': '6.6.6.6, 203.0.113.7' },
+      { 'x-real-ip': '1.2.3.7' },
+      { 'x-forwarded-for': '5.6.7.9, 1.2.3.7' },
+      { 'x-real-ip': '1.2.3.7', 'x-forwarded-for': '6.6.6.6, 1.2.3.7' },
       // As Next.js fills it in behind a proxy that writes X-Real-IP alone.
-      { 'x-real-ip': '203.0.113.7', 'x-forwarded-for': '10.0.0.1' },
+      { 'x-real-ip': '1.2.3.7', 'x-forwarded-for': '10.0.0.1' },
       { 'x-real-ip': '9.9.9.9', 'x-forwarded-for': '10.0.0.1' },
       { 'x-forwarded-for': 'nonsense' },
     ]
@@ -206,24 +204,24 @@ describe('who a request is counted as', () => {
     const named = (header: string, values: Record<string, string>) =>
       fromConnection('10.0.0.1', () => clientAddress(headers(values), true, header))
     // The proxy writes X-Real-IP: whatever a visitor puts in X-Forwarded-For says nothing.
-    expect(named('x-real-ip', { 'x-real-ip': '198.51.100.2', 'x-forwarded-for': '9.9.2.1' })).toBe(
-      '198.51.100.2',
+    expect(named('x-real-ip', { 'x-real-ip': '5.6.7.2', 'x-forwarded-for': '9.9.2.1' })).toBe(
+      '5.6.7.2',
     )
     // The proxy adds to X-Forwarded-For: a visitor's X-Real-IP says nothing.
     expect(
       named('x-forwarded-for', {
         'x-real-ip': '9.9.3.1',
-        'x-forwarded-for': '6.6.6.6, 198.51.100.2',
+        'x-forwarded-for': '6.6.6.6, 5.6.7.2',
       }),
-    ).toBe('198.51.100.2')
+    ).toBe('5.6.7.2')
     // A header of a platform's own.
     expect(
       named('cf-connecting-ip', {
-        'cf-connecting-ip': '203.0.113.7',
+        'cf-connecting-ip': '1.2.3.7',
         'x-real-ip': '9.9.9.9',
         'x-forwarded-for': '8.8.8.8',
       }),
-    ).toBe('203.0.113.7')
+    ).toBe('1.2.3.7')
     // Named and not sent: the request didn't come by the proxy. The others are still not read.
     expect(
       named('cf-connecting-ip', { 'x-real-ip': '9.9.9.9', 'x-forwarded-for': '8.8.8.8' }),
@@ -245,11 +243,11 @@ describe('who a request is counted as', () => {
   })
 
   it.each([
-    ['203.0.113.7', '203.0.113.7'],
-    ['2001:db8:1:2:3:4:5:6', '2001:db8:1:2::/64'],
-    ['2001:db8:1:2::1', '2001:db8:1:2::/64'],
-    ['2001:0db8:0001:0002:ffff:ffff:ffff:ffff', '2001:db8:1:2::/64'],
-    ['2001:db8::1', '2001:db8:0:0::/64'],
+    ['1.2.3.7', '1.2.3.7'],
+    ['2a01:4f8:1:2:3:4:5:6', '2a01:4f8:1:2::/64'],
+    ['2a01:4f8:1:2::1', '2a01:4f8:1:2::/64'],
+    ['2a01:04f8:0001:0002:ffff:ffff:ffff:ffff', '2a01:4f8:1:2::/64'],
+    ['2a01:4f8::1', '2a01:4f8:0:0::/64'],
     ['::1', '0:0:0:0::/64'],
     ['fe80::1', 'fe80:0:0:0::/64'],
     [null, 'unknown'],
@@ -259,7 +257,7 @@ describe('who a request is counted as', () => {
 
   it('counts every address of one IPv6 network as one visitor', () => {
     const keys = new Set(
-      Array.from({ length: 50 }, (_, n) => clientKey(`2001:db8:aa:bb:${n.toString(16)}::${n + 1}`)),
+      Array.from({ length: 50 }, (_, n) => clientKey(`2a01:4f8:aa:bb:${n.toString(16)}::${n + 1}`)),
     )
     expect(keys.size).toBe(1)
   })
@@ -323,9 +321,9 @@ describe('an API route with a rate limit', () => {
 
   it('answers 429 with Retry-After past the limit, before the handler runs', async () => {
     const { post, handled } = await boot()
-    expect((await post('203.0.113.7')).status).toBe(200)
-    expect((await post('203.0.113.7')).status).toBe(200)
-    const refused = await post('203.0.113.7')
+    expect((await post('1.2.3.7')).status).toBe(200)
+    expect((await post('1.2.3.7')).status).toBe(200)
+    const refused = await post('1.2.3.7')
     expect(refused.status).toBe(429)
     expect(Number(refused.headers.get('retry-after'))).toBeGreaterThan(0)
     expect(await refused.json()).toEqual({ error: 'Too many requests. Try again later.' })
@@ -334,20 +332,18 @@ describe('an API route with a rate limit', () => {
 
   it('counts each visitor on their own, and each route', async () => {
     const { post, kernel } = await boot()
-    for (let n = 0; n < 3; n++) await post('203.0.113.7')
-    expect((await post('203.0.113.8')).status).toBe(200)
+    for (let n = 0; n < 3; n++) await post('1.2.3.7')
+    expect((await post('1.2.3.8')).status).toBe(200)
     const get = () =>
-      fromConnection('203.0.113.7', () =>
-        kernel.handleApi(new Request(`${ORIGIN}/api/p/shop/coupons`)),
-      )
+      fromConnection('1.2.3.7', () => kernel.handleApi(new Request(`${ORIGIN}/api/p/shop/coupons`)))
     expect((await get()).status).toBe(200)
   })
 
   it('isn’t talked out of its count by a header a visitor wrote', async () => {
     const { post } = await boot()
-    for (let n = 0; n < 2; n++) await post('203.0.113.7', { 'x-forwarded-for': `198.51.100.${n}` })
-    expect((await post('203.0.113.7', { 'x-forwarded-for': '198.51.100.99' })).status).toBe(429)
-    expect((await post('203.0.113.7', { 'x-real-ip': '198.51.100.99' })).status).toBe(429)
+    for (let n = 0; n < 2; n++) await post('1.2.3.7', { 'x-forwarded-for': `5.6.7.${n}` })
+    expect((await post('1.2.3.7', { 'x-forwarded-for': '5.6.7.99' })).status).toBe(429)
+    expect((await post('1.2.3.7', { 'x-real-ip': '5.6.7.99' })).status).toBe(429)
   })
 
   it('counts every visitor as the proxy where the site trusts one and names no header, and says so', async () => {
@@ -357,13 +353,13 @@ describe('an API route with a rate limit', () => {
     expect(said()).toHaveLength(1)
     expect(said()[0]!.message).toContain('CMS_ADDRESS_HEADER names no header')
     // Whatever each visitor's headers say, the proxy's connection is what is counted.
-    await post('10.0.0.1', { 'x-real-ip': '203.0.113.7' })
-    await post('10.0.0.1', { 'x-forwarded-for': '203.0.113.8' })
-    expect((await post('10.0.0.1', { 'x-real-ip': '203.0.113.9' })).status).toBe(429)
+    await post('10.0.0.1', { 'x-real-ip': '1.2.3.7' })
+    await post('10.0.0.1', { 'x-forwarded-for': '1.2.3.8' })
+    expect((await post('10.0.0.1', { 'x-real-ip': '1.2.3.9' })).status).toBe(429)
     // And once more, at the first limit that is asked.
     expect(said()).toHaveLength(2)
     expect(said()[1]!.message).toContain('counting every visitor as the proxy')
-    await post('10.0.0.1', { 'x-real-ip': '203.0.113.10' })
+    await post('10.0.0.1', { 'x-real-ip': '1.2.3.10' })
     expect(said()).toHaveLength(2)
   })
 
@@ -373,7 +369,7 @@ describe('an API route with a rate limit', () => {
     const { post, logger } = await boot({ addressFromProxy: true, addressNoticesSaid: true })
     const said = () => logger.entries.filter((entry) => entry.level === 'error')
     expect(said()).toHaveLength(0)
-    await post('10.0.0.1', { 'x-real-ip': '203.0.113.7' })
+    await post('10.0.0.1', { 'x-real-ip': '1.2.3.7' })
     expect(said().map((entry) => entry.message)).toEqual([
       expect.stringContaining('counting every visitor as the proxy'),
     ])
@@ -386,15 +382,15 @@ describe('an API route with a rate limit', () => {
     const { post, logger } = await boot({ addressFromProxy: true, addressHeader: 'x-real-ip' })
     const said = () => logger.entries.filter((entry) => entry.level === 'error')
     expect(said()).toHaveLength(0)
-    await post('10.0.0.1', { 'x-forwarded-for': '203.0.113.7' })
+    await post('10.0.0.1', { 'x-forwarded-for': '1.2.3.7' })
     expect(said().map((entry) => entry.message)).toEqual([
       expect.stringContaining('the header CMS_ADDRESS_HEADER names (x-real-ip) held no address'),
     ])
-    await post('10.0.0.1', { 'x-forwarded-for': '203.0.113.8' })
-    expect((await post('10.0.0.1', { 'x-forwarded-for': '203.0.113.9' })).status).toBe(429)
+    await post('10.0.0.1', { 'x-forwarded-for': '1.2.3.8' })
+    expect((await post('10.0.0.1', { 'x-forwarded-for': '1.2.3.9' })).status).toBe(429)
     expect(said()).toHaveLength(1)
     // A request that carries the header is the visitor it names, and says nothing.
-    expect((await post('10.0.0.1', { 'x-real-ip': '203.0.113.9' })).status).toBe(200)
+    expect((await post('10.0.0.1', { 'x-real-ip': '1.2.3.9' })).status).toBe(200)
     expect(said()).toHaveLength(1)
   })
 
@@ -404,8 +400,8 @@ describe('an API route with a rate limit', () => {
       logger.entries.filter((entry) => entry.level === 'error').map((entry) => entry.message),
     ).toEqual([expect.stringContaining('the site trusts no proxy, so that header is not read')])
     // Counted by the connection: a fresh header each time is still the same visitor.
-    for (let n = 0; n < 2; n++) await post('203.0.113.7', { 'x-real-ip': `198.51.100.${n}` })
-    expect((await post('203.0.113.7', { 'x-real-ip': '198.51.100.99' })).status).toBe(429)
+    for (let n = 0; n < 2; n++) await post('1.2.3.7', { 'x-real-ip': `5.6.7.${n}` })
+    expect((await post('1.2.3.7', { 'x-real-ip': '5.6.7.99' })).status).toBe(429)
   })
 
   it('never takes the framework’s own X-Forwarded-For for the proxy’s word', async () => {
@@ -448,16 +444,16 @@ describe('an API route with a rate limit', () => {
       ),
     ])
     // A request that did arrive with one is the visitor the proxy named, counted apart.
-    expect((await post({ 'x-forwarded-for': '6.6.6.6, 203.0.113.9' }, true)).status).toBe(200)
+    expect((await post({ 'x-forwarded-for': '6.6.6.6, 1.2.3.9' }, true)).status).toBe(200)
     expect(
       fromConnection('10.0.0.1', () =>
-        readAddress(new Headers({ 'x-forwarded-for': '203.0.113.9' }), true, 'x-forwarded-for'),
+        readAddress(new Headers({ 'x-forwarded-for': '1.2.3.9' }), true, 'x-forwarded-for'),
       ),
-    ).toMatchObject({ address: '203.0.113.9', visitor: true })
+    ).toMatchObject({ address: '1.2.3.9', visitor: true })
     // Where nothing noted the request, "nobody noted" is not "it arrived with one": a runtime
     // that doesn't say when a request starts, a site whose instrumentation never asked, the
     // first request before anything did. The header may be the framework's fill, and isn't read.
-    const unnoted = new Headers({ 'x-forwarded-for': '203.0.113.9' })
+    const unnoted = new Headers({ 'x-forwarded-for': '1.2.3.9' })
     expect(readAddress(unnoted, true, 'x-forwarded-for')).toEqual({
       address: null,
       visitor: false,
@@ -465,9 +461,11 @@ describe('an API route with a rate limit', () => {
       forwardedFor: null,
     })
     // A header the framework never fills needs no note.
-    expect(
-      readAddress(new Headers({ 'x-real-ip': '203.0.113.9' }), true, 'x-real-ip'),
-    ).toMatchObject({ address: '203.0.113.9', visitor: true, said: true })
+    expect(readAddress(new Headers({ 'x-real-ip': '1.2.3.9' }), true, 'x-real-ip')).toMatchObject({
+      address: '1.2.3.9',
+      visitor: true,
+      said: true,
+    })
   })
 
   it('says why, where nobody noted how a request arrived, and counts such requests as one', async () => {
@@ -476,8 +474,8 @@ describe('an API route with a rate limit', () => {
       addressHeader: 'x-forwarded-for',
     })
     // No connection is noted (`null`): each of these would be a new visitor if the header were read.
-    for (let n = 0; n < 2; n++) await post(null, { 'x-forwarded-for': `203.0.113.${n}` })
-    expect((await post(null, { 'x-forwarded-for': '203.0.113.99' })).status).toBe(429)
+    for (let n = 0; n < 2; n++) await post(null, { 'x-forwarded-for': `1.2.3.${n}` })
+    expect((await post(null, { 'x-forwarded-for': '1.2.3.99' })).status).toBe(429)
     const said = logger.entries.filter((entry) => entry.level === 'error').map((e) => e.message)
     expect(said.join('\n')).toContain(
       'nothing noted whether the request arrived with an X-Forwarded-For, which the framework otherwise fills in itself',
@@ -517,7 +515,7 @@ describe('an API route with a rate limit', () => {
       expect(fromUntoldProxy(read(near), words), near).toBe(true)
     }
     // From anywhere else it is a visitor writing headers, as visitors may.
-    for (const far of ['203.0.113.7', '2001:db8::1', '172.32.0.1']) {
+    for (const far of ['1.2.3.7', '2a01:4f8::1', '172.32.0.1']) {
       expect(fromUntoldProxy(read(far), words), far).toBe(false)
     }
     // Carrying nothing of a proxy's, unknown, or an address a trusted proxy's header gave: nothing.
@@ -534,7 +532,7 @@ describe('an API route with a rate limit', () => {
     ) => proxyWords(new Headers(headers), forwardedFor, named)
     // Each header that only a proxy (or a caller posing as one) writes.
     for (const name of PROXY_HEADERS) {
-      expect(carried({ [name]: '203.0.113.7' }, false), name).toEqual([name])
+      expect(carried({ [name]: '1.2.3.7' }, false), name).toEqual([name])
     }
     expect(PROXY_HEADERS).toContain('x-real-ip')
     expect(PROXY_HEADERS).toContain('x-azure-clientip')
@@ -557,7 +555,7 @@ describe('an API route with a rate limit', () => {
     expect(carried(filled, null)).toEqual(['x-forwarded-for'])
     expect(carried({}, true)).toEqual([])
     // The header the operator named is a proxy's too.
-    expect(carried({ 'x-visitor': '203.0.113.7', via: '1.1 edge' }, false, 'x-visitor')).toEqual([
+    expect(carried({ 'x-visitor': '1.2.3.7', via: '1.1 edge' }, false, 'x-visitor')).toEqual([
       'via',
       'x-visitor',
     ])
@@ -586,13 +584,13 @@ describe('an API route with a rate limit', () => {
       expect(isNear(near), near).toBe(true)
     }
     for (const far of [
-      '203.0.113.7',
+      '1.2.3.7',
       '172.32.0.1',
       '100.128.0.1',
       '8.8.8.8',
-      '2001:db8::1',
-      '::ffff:203.0.113.7',
-      '::ffff:cb00:7107',
+      '2a01:4f8::1',
+      '::ffff:1.2.3.7',
+      '::ffff:102:307',
       'no',
     ]) {
       expect(isNear(far), far).toBe(false)
@@ -614,31 +612,29 @@ describe('an API route with a rate limit', () => {
     expect(rangeIsNear('::ffff:800:0', 101)).toBe(true)
     expect(rangeIsNear('::ffff:0:0', 90)).toBe(true)
     expect(rangeIsNear('::', 64)).toBe(true)
-    expect(rangeIsNear('::ffff:203.0.113.0', 120)).toBe(false)
-    expect(rangeIsNear('::ffff:cb00:7100', 120)).toBe(false)
+    expect(rangeIsNear('::ffff:1.2.3.0', 120)).toBe(false)
+    expect(rangeIsNear('::ffff:102:300', 120)).toBe(false)
     expect(rangeIsNear('not an address', 8)).toBe(false)
-    expect(rangeIsNear('203.0.113.0', 24)).toBe(false)
+    expect(rangeIsNear('1.2.3.0', 24)).toBe(false)
     expect(rangeIsNear('11.0.0.0', 8)).toBe(false)
-    expect(rangeIsNear('2001:db8::', 32)).toBe(false)
+    expect(rangeIsNear('2a01:4f8::', 32)).toBe(false)
   })
 
   it('counts by what the proxy says in the header the site names', async () => {
     const { post } = await boot({ addressFromProxy: true, addressHeader: 'x-forwarded-for' })
-    for (let n = 0; n < 2; n++) await post('10.0.0.1', { 'x-forwarded-for': '203.0.113.7' })
-    expect((await post('10.0.0.1', { 'x-forwarded-for': '203.0.113.7' })).status).toBe(429)
-    expect((await post('10.0.0.1', { 'x-forwarded-for': '203.0.113.8' })).status).toBe(200)
+    for (let n = 0; n < 2; n++) await post('10.0.0.1', { 'x-forwarded-for': '1.2.3.7' })
+    expect((await post('10.0.0.1', { 'x-forwarded-for': '1.2.3.7' })).status).toBe(429)
+    expect((await post('10.0.0.1', { 'x-forwarded-for': '1.2.3.8' })).status).toBe(200)
     // The visitor's own entry comes first and counts for nothing.
-    expect(
-      (await post('10.0.0.1', { 'x-forwarded-for': '198.51.100.1, 203.0.113.7' })).status,
-    ).toBe(429)
+    expect((await post('10.0.0.1', { 'x-forwarded-for': '5.6.7.1, 1.2.3.7' })).status).toBe(429)
   })
 
   it('doesn’t count a post another site made for the visitor', async () => {
     const { post } = await boot()
     for (let n = 0; n < 5; n++) {
-      expect((await post('203.0.113.7', { origin: 'https://evil.example' })).status).toBe(403)
+      expect((await post('1.2.3.7', { origin: 'https://evil.example' })).status).toBe(403)
     }
-    expect((await post('203.0.113.7')).status).toBe(200)
+    expect((await post('1.2.3.7')).status).toBe(200)
   })
 
   it('counts everyone as one where nothing says who they are, and says so in the log', async () => {
@@ -650,7 +646,7 @@ describe('an API route with a rate limit', () => {
     expect(said).toHaveLength(1)
     expect(said[0]!.message).toContain('CMS_TRUST_PROXY')
     // A visitor whose address is known isn't caught in it.
-    expect((await post('203.0.113.7')).status).toBe(200)
+    expect((await post('1.2.3.7')).status).toBe(200)
   })
 
   it('leaves routes without a limit alone', async () => {
@@ -732,8 +728,8 @@ describe('on a real server', () => {
       const get = (headers: Record<string, string> = {}) =>
         fetch(`http://127.0.0.1:${port}/api/p/shop/twice`, { headers }).then((r) => r.status)
       expect(await get()).toBe(200)
-      expect(await get({ 'x-forwarded-for': '198.51.100.9' })).toBe(200)
-      expect(await get({ 'x-real-ip': '198.51.100.9' })).toBe(429)
+      expect(await get({ 'x-forwarded-for': '5.6.7.9' })).toBe(200)
+      expect(await get({ 'x-real-ip': '5.6.7.9' })).toBe(429)
       expect(seen).toEqual(['127.0.0.1', '127.0.0.1'])
       // The second request arrived with an X-Forwarded-For from this machine, at a site that
       // trusts no proxy. That is what a proxy nobody told the site of looks like, so the site

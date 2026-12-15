@@ -1,9 +1,11 @@
 import type { Kernel, UpdateOverview } from '@otwdesign/core'
+import type { User } from '@otwdesign/sdk'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { CannotInstall } from '../src/admin/screens/plugin-install'
 import { StaleServe } from '../src/admin/screen'
 import { ManualUpdates } from '../src/admin/screens/updates'
+import { updateOverview } from '../src/admin/update-overview'
 
 // The screens' modules reach the site's kernel, which only a server may load.
 vi.mock('server-only', () => ({}))
@@ -83,6 +85,31 @@ describe('every admin screen of a site under cms serve', () => {
       '',
     )
     expect(notice(null)).toBe('')
+  })
+})
+
+describe('who is told what cms serve says', () => {
+  it('is someone who may update the site, and nobody else is even asked for', async () => {
+    // The overview names releases, versions and cms serve's own state: a role without the
+    // capability is shown no notice and no overview (round five's J3-8, round six's K3-10).
+    const asked: string[] = []
+    const site = {
+      can: (user: User, capability: string) =>
+        capability === 'core.manage_updates' && user.role === 'administrator',
+      updates: {
+        overview: async () => {
+          asked.push('overview')
+          return { channel: 'serve' } as UpdateOverview
+        },
+      },
+    } as unknown as Kernel
+    const person = (role: string) => ({ id: role, role }) as unknown as User
+    for (const role of ['editor', 'author', 'subscriber', 'shop_manager']) {
+      expect(await updateOverview(site, person(role)), role).toBeNull()
+    }
+    expect(asked).toEqual([])
+    expect(await updateOverview(site, person('administrator'))).toEqual({ channel: 'serve' })
+    expect(asked).toEqual(['overview'])
   })
 })
 

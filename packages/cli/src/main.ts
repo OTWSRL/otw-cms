@@ -204,14 +204,14 @@ async function runUpdate(root: string, names: readonly string[]): Promise<void> 
       import('./update.ts'),
       import('@otwdesign/core'),
     ])
+  const brand = (await readConfig(join(root, 'cms.config.json'))).brand ?? DEFAULT_BRAND
   // First: a plan is made from what is installed.
-  await finishOwedInstall(root, io, values.check)
+  await finishOwedInstall(root, io, { check: values.check, commit: values.commit, brand })
   const plan = await planSite(root, {
     major: values.major,
     pluginsOnly: values['plugins-only'],
     packages: names,
   })
-  const brand = (await readConfig(join(root, 'cms.config.json'))).brand ?? DEFAULT_BRAND
   report(plan, brand)
   const flags = { check: values.check, force: values.force, commit: values.commit }
   await applyUpdate(root, plan, brand, flags, io)
@@ -224,20 +224,18 @@ async function runPlugin(root: string, action: string | undefined, name: string 
       `Use \`${CMS_WRITTEN} plugin add <package>\` or \`${CMS_WRITTEN} plugin remove <package>\`.`,
     )
   }
-  const [io, { applyPlugin, finishOwedInstall }, { planInstall, planRemove }] = await Promise.all([
-    updateIo(),
-    import('./update-command.ts'),
-    import('./update.ts'),
-  ])
-  const finished = await finishOwedInstall(root, io)
+  const [io, { applyPlugin, finishOwedInstall }, { planInstall, planRemove }, { DEFAULT_BRAND }] =
+    await Promise.all([
+      updateIo(),
+      import('./update-command.ts'),
+      import('./update.ts'),
+      import('@otwdesign/core'),
+    ])
+  const brand = (await readConfig(join(root, 'cms.config.json'))).brand ?? DEFAULT_BRAND
+  const finished = await finishOwedInstall(root, io, { commit: values.commit, brand })
+  // The same command again, as its message said: the run it finished was this one.
+  if (finished?.kind === action && finished.plugin?.name === name.trim()) return
   const plan = action === 'add' ? await planInstall(root, name) : await planRemove(root, name)
-  // The run that was stopped had taken it off the list already; its install is now done.
-  if (finished && action === 'remove' && plan.changes.length === 0) {
-    console.log(
-      `cms: the unfinished install is done, and ${name} is not among this site’s plugins.`,
-    )
-    return
-  }
   await applyPlugin(root, action, plan, { commit: values.commit }, io)
 }
 

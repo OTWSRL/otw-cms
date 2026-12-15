@@ -227,13 +227,13 @@ describe('an API key', () => {
       addressHeader: 'x-real-ip',
     })
     const { key } = await make(admin.user, ['shop.orders:read'], {
-      allowedAddresses: ['203.0.113.0/24', '2001:db8::1'],
+      allowedAddresses: ['1.2.3.0/24', '2a01:4f8::1'],
     })
     const from = (address: string | null) =>
       call(kernel, '/orders', key, { headers: address ? { 'x-real-ip': address } : {} })
-    expect((await from('203.0.113.9')).status).toBe(200)
-    expect((await from('2001:db8::1')).status).toBe(200)
-    for (const elsewhere of ['203.0.114.9', '2001:db8::2', null]) {
+    expect((await from('1.2.3.9')).status).toBe(200)
+    expect((await from('2a01:4f8::1')).status).toBe(200)
+    for (const elsewhere of ['203.0.114.9', '2a01:4f8::2', null]) {
       const response = await from(elsewhere)
       expect(response.status, String(elsewhere)).toBe(403)
       expect(await response.json()).toEqual({
@@ -255,8 +255,8 @@ describe('an API key', () => {
     const unnamed = await madeBefore({ addressFromProxy: true, logger })
     const sent: Record<string, string>[] = [
       {},
-      { 'x-real-ip': '203.0.113.9' },
-      { 'x-forwarded-for': '203.0.113.9' },
+      { 'x-real-ip': '1.2.3.9' },
+      { 'x-forwarded-for': '1.2.3.9' },
     ]
     for (const headers of sent) {
       const response = await through(unnamed.kernel, unnamed.key, headers)
@@ -288,19 +288,15 @@ describe('an API key', () => {
       logger: quiet,
     })
     expect((await through(named.kernel, named.key)).status).toBe(403)
-    expect(
-      (await through(named.kernel, named.key, { 'x-forwarded-for': '203.0.113.9' })).status,
-    ).toBe(403)
+    expect((await through(named.kernel, named.key, { 'x-forwarded-for': '1.2.3.9' })).status).toBe(
+      403,
+    )
     expect(
       quiet.entries.filter((entry) => entry.message.includes('was refused')).map((e) => e.message),
     ).toEqual([expect.stringContaining('(x-real-ip) held no address')])
     // What the proxy says in that header is the visitor: let in where the list names them.
-    expect((await through(named.kernel, named.key, { 'x-real-ip': '203.0.113.9' })).status).toBe(
-      200,
-    )
-    expect((await through(named.kernel, named.key, { 'x-real-ip': '198.51.100.1' })).status).toBe(
-      403,
-    )
+    expect((await through(named.kernel, named.key, { 'x-real-ip': '1.2.3.9' })).status).toBe(200)
+    expect((await through(named.kernel, named.key, { 'x-real-ip': '5.6.7.1' })).status).toBe(403)
 
     // X-Forwarded-For named, behind a proxy that doesn't write it: the framework fills the
     // header in with the proxy's own address, which is no visitor's.
@@ -317,20 +313,20 @@ describe('an API key', () => {
           )
     expect((await filled({ 'x-forwarded-for': '10.0.0.5' }, false)).status).toBe(403)
     // A caller who writes the header at a proxy that passes nothing on arrives "without" too.
-    expect((await filled({ 'x-forwarded-for': '203.0.113.9' }, false)).status).toBe(403)
+    expect((await filled({ 'x-forwarded-for': '1.2.3.9' }, false)).status).toBe(403)
     // Nobody noted how the request arrived (another runtime, the first request of a site whose
     // instrumentation never asked): the header may be anyone's, and lets nobody in.
-    expect((await filled({ 'x-forwarded-for': '203.0.113.9' }, null)).status).toBe(403)
+    expect((await filled({ 'x-forwarded-for': '1.2.3.9' }, null)).status).toBe(403)
     // The same header written by the proxy, for a visitor on the list.
-    expect((await filled({ 'x-forwarded-for': '6.6.6.6, 203.0.113.9' }, true)).status).toBe(200)
+    expect((await filled({ 'x-forwarded-for': '6.6.6.6, 1.2.3.9' }, true)).status).toBe(200)
 
     // And where the site trusts no proxy a named header is not read: the visitor wrote it.
     const alone = await site({ plugins: [shop], addressHeader: 'x-real-ip' })
     const fourth = await alone.make(alone.admin.user, ['shop.orders:read'], {
-      allowedAddresses: ['203.0.113.9'],
+      allowedAddresses: ['1.2.3.9'],
     })
-    const forged = await fromConnection('198.51.100.1', () =>
-      call(alone.kernel, '/orders', fourth.key, { headers: { 'x-real-ip': '203.0.113.9' } }),
+    const forged = await fromConnection('5.6.7.1', () =>
+      call(alone.kernel, '/orders', fourth.key, { headers: { 'x-real-ip': '1.2.3.9' } }),
     )
     expect(forged.status).toBe(403)
   })
@@ -346,10 +342,10 @@ async function madeBefore(options: Omit<Parameters<typeof bootKernel>[0], 'plugi
   const db = createDb()
   const before = await site({ plugins: [shop], db })
   const { key } = await before.make(before.admin.user, ['shop.orders:read'], {
-    allowedAddresses: ['203.0.113.9'],
+    allowedAddresses: ['1.2.3.9'],
   })
   await before.kernel.db.execute(
-    sql`UPDATE cms_api_keys SET allowed_addresses = ARRAY['127.0.0.1', '::1', '10.0.0.0/8', '203.0.113.9']`,
+    sql`UPDATE cms_api_keys SET allowed_addresses = ARRAY['127.0.0.1', '::1', '10.0.0.0/8', '1.2.3.9']`,
   )
   return { kernel: await bootKernel({ plugins: [shop], db, ...options }), key }
 }
@@ -412,23 +408,39 @@ describe('a list that names this server or a private network', () => {
           `${near} ${JSON.stringify(told)}`,
         ).rejects.toMatchObject({
           code: 'invalid_input',
-          message: expect.stringContaining('is, or takes in, this server or a private network'),
+          message: expect.stringContaining('is, or takes in, an address that isn’t the internet’s'),
         })
       }
     }
     const { admin, make } = await site()
     // The message says why, and what a caller there uses instead. It names no setting: none helps.
     const refused = await make(admin.user, ['shop.orders:read'], {
-      allowedAddresses: ['203.0.113.7', '10.1.2.3'],
+      allowedAddresses: ['1.2.3.7', '10.1.2.3'],
     }).catch((error: Error) => error.message)
     expect(refused).toMatch(
-      /“10\.1\.2\.3”.*A key’s list takes addresses of the internet only.*make a key without a list/,
+      /“10\.1\.2\.3”.*A key’s list takes addresses of the internet only.*uses a key without a list/,
     )
     expect(refused).not.toMatch(/CMS_[A-Z_]+/)
+    // Whole on the screen, which keeps a notice to 300 characters (round six's K3-9): for the
+    // longest entry an owner can type, and for one that is no address at all.
+    for (const entry of [
+      'fd00:0000:0000:0000:0000:0000:0000:0001/128',
+      '0000:0000:0000:0000:0000:ffff:10.255.255.255/128',
+      'x'.repeat(500),
+    ]) {
+      const message = await make(admin.user, ['shop.orders:read'], {
+        allowedAddresses: [entry],
+      }).then(
+        () => 'made',
+        (error: Error) => error.message,
+      )
+      expect(message.length, entry).toBeLessThanOrEqual(300)
+      expect(message, entry).toMatch(/(uses a key without a list|written as one and \/24)\.$/)
+    }
     // An address of the internet's is a caller's own whatever stands in front, or nobody's:
     // such a list lets no proxy's address in.
     const open = await make(admin.user, ['shop.orders:read'], {
-      allowedAddresses: ['203.0.113.0/24', '2001:db8::1', '172.32.0.1', '100.128.0.1'],
+      allowedAddresses: ['1.2.3.0/24', '2a01:4f8::1', '172.32.0.1', '100.128.0.1'],
     })
     expect(open.record.allowedAddresses).toHaveLength(4)
   })
@@ -459,7 +471,7 @@ describe('a list that names this server or a private network', () => {
         }
         // The last address of X-Forwarded-For is the proxy's word: near there is refused too.
         expect(
-          (await from(kernel, key, near, { 'x-forwarded-for': '203.0.113.9, 10.0.0.9' })).status,
+          (await from(kernel, key, near, { 'x-forwarded-for': '1.2.3.9, 10.0.0.9' })).status,
         ).toBe(403)
       }
       // A key with no list was never about addresses.
@@ -474,19 +486,19 @@ describe('a list that names this server or a private network', () => {
 
   it('still lets the office on such a key’s list in, by the address the site knows it by', async () => {
     const direct = await madeBefore({})
-    expect((await from(direct.kernel, direct.key, '203.0.113.9')).status).toBe(200)
-    expect((await from(direct.kernel, direct.key, '203.0.113.10')).status).toBe(403)
+    expect((await from(direct.kernel, direct.key, '1.2.3.9')).status).toBe(200)
+    expect((await from(direct.kernel, direct.key, '1.2.3.10')).status).toBe(403)
     // Behind a proxy that rests on the proxy setting its header, as the handbook says.
     const proxied = await madeBefore({ trustProxy: true, addressHeader: 'x-real-ip' })
     const through = (value: string) =>
       from(proxied.kernel, proxied.key, '10.0.0.5', { 'x-real-ip': value })
-    expect((await through('203.0.113.9')).status).toBe(200)
-    expect((await through('203.0.113.10')).status).toBe(403)
+    expect((await through('1.2.3.9')).status).toBe(200)
+    expect((await through('1.2.3.10')).status).toBe(403)
     const forwarded = await madeBefore({ trustProxy: true, addressHeader: 'x-forwarded-for' })
     const sent = (value: string) =>
       from(forwarded.kernel, forwarded.key, '10.0.0.5', { 'x-forwarded-for': value })
-    expect((await sent('127.0.0.1, 203.0.113.9')).status).toBe(200)
-    expect((await sent('203.0.113.9, 10.0.0.9')).status).toBe(403)
+    expect((await sent('127.0.0.1, 1.2.3.9')).status).toBe(200)
+    expect((await sent('1.2.3.9, 10.0.0.9')).status).toBe(403)
   })
 
   it('tells the operator why, by its reason, and one reason doesn’t keep another out of the log', async () => {
@@ -562,10 +574,10 @@ describe('making a key', () => {
       make(admin.user, ['shop.orders:read'], { expiresAt: new Date(Date.now() - 1000) }),
       make(admin.user, ['shop.orders:read'], { expiresAt: new Date('nonsense') }),
       make(admin.user, ['shop.orders:read'], { allowedAddresses: ['office'] }),
-      make(admin.user, ['shop.orders:read'], { allowedAddresses: ['203.0.113.0/33'] }),
-      make(admin.user, ['shop.orders:read'], { allowedAddresses: ['203.0.113.0/8/8'] }),
+      make(admin.user, ['shop.orders:read'], { allowedAddresses: ['1.2.3.0/33'] }),
+      make(admin.user, ['shop.orders:read'], { allowedAddresses: ['1.2.3.0/8/8'] }),
       make(admin.user, ['shop.orders:read'], {
-        allowedAddresses: Array.from({ length: 21 }, (_, n) => `203.0.113.${n}`),
+        allowedAddresses: Array.from({ length: 21 }, (_, n) => `1.2.3.${n}`),
       }),
     ]
     for (const attempt of refused) {
@@ -594,13 +606,13 @@ describe('limits on keys', () => {
     const wrong = `otw_${'b'.repeat(43)}`
     const from = (address: string, sent: string) =>
       call(kernel, '/orders', sent, { headers: { 'x-real-ip': address } })
-    for (let n = 0; n < 20; n++) expect((await from('198.51.100.7', wrong)).status).toBe(401)
-    const slowed = await from('198.51.100.7', wrong)
+    for (let n = 0; n < 20; n++) expect((await from('5.6.7.7', wrong)).status).toBe(401)
+    const slowed = await from('5.6.7.7', wrong)
     expect(slowed.status).toBe(429)
     expect(Number(slowed.headers.get('retry-after'))).toBeGreaterThan(0)
     // The right key still works from there, and a wrong one from elsewhere is only wrong.
-    expect((await from('198.51.100.7', key)).status).toBe(200)
-    expect((await from('198.51.100.8', wrong)).status).toBe(401)
+    expect((await from('5.6.7.7', key)).status).toBe(200)
+    expect((await from('5.6.7.8', wrong)).status).toBe(401)
   })
 
   it('counts each key by itself, wherever it is used from', async () => {
@@ -618,7 +630,7 @@ describe('limits on keys', () => {
     for (let n = 0; n < 1201 && last === 200; n++) {
       last = (
         await call(kernel, '/orders', busy.key, {
-          headers: { 'x-real-ip': `198.51.100.${n % 250}` },
+          headers: { 'x-real-ip': `5.6.7.${n % 250}` },
         })
       ).status
     }

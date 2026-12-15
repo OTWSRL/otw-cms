@@ -4,6 +4,7 @@ import { findMentions, launcherState, mentionsReport, ownLauncherReport } from '
 import {
   repairsSaid,
   updateCommitMessage,
+  type Owed,
   type PackageManager,
   type UpdatePlan,
   type Written,
@@ -33,9 +34,9 @@ export interface UpdateIo {
   /** Lists a plugin that was added in cms.config.json, and takes off one that was removed. */
   writeConfig(root: string, changes: UpdatePlan['changes']): Promise<void>
   /** Notes that an install is owed for what is about to be written. */
-  owe(root: string): Promise<void>
-  /** Whether an earlier run left an install owed. */
-  owed(root: string): Promise<boolean>
+  owe(root: string, owed: Owed): Promise<void>
+  /** What an earlier run left owed, or `null`. */
+  owed(root: string): Promise<Owed | null>
   /** An install finished: nothing is owed. */
   settle(root: string): Promise<void>
   packageManager(root: string): Promise<PackageManager>
@@ -96,29 +97,77 @@ async function installWritten(root: string, manager: PackageManager, io: UpdateI
 
 /**
  * Finishes what an earlier run started and did not finish (its install failed, or it was
- * stopped: Ctrl-C, a time limit, a closed terminal): the install, and the new install's
- * `generate`. Before anything is planned, because a plan is made from what is installed.
- * With `check`, which changes nothing, it only says so. Returns whether it finished one.
+ * stopped: Ctrl-C, a time limit, a closed terminal): the install, the new install's
+ * `generate`, and what that run would have done after them. It says what that was, as that
+ * run would have said it: an update's last steps, a plugin listed. Before anything is
+ * planned, because a plan is made from what is installed. With `check`, which changes
+ * nothing, it only says so. Returns what it finished, or `null`.
  */
 export async function finishOwedInstall(
   root: string,
   io: UpdateIo,
-  check = false,
-): Promise<boolean> {
-  if (!(await io.owed(root))) return false
+  { check = false, commit = false, brand }: { check?: boolean; commit?: boolean; brand: Brand },
+): Promise<Owed | null> {
+  const owed = await io.owed(root)
+  if (!owed) return null
   const manager = await io.packageManager(root)
   if (check) {
     io.log(
-      `cms: an earlier update wrote package.json and its install did not finish. \`${CMS_WRITTEN} update\` finishes it first, with ${manager} install; until then, what is installed does not match the site’s files.`,
+      `cms: an earlier ${describeOwed(owed)} wrote package.json and its install did not finish. \`${CMS_WRITTEN} update\` finishes it first, with ${manager} install; until then, what is installed does not match the site’s files.`,
     )
-    return false
+    return null
   }
   io.log(
-    'cms: an earlier update wrote package.json and its install did not finish. Finishing it first.',
+    `cms: an earlier ${describeOwed(owed)} wrote package.json and its install did not finish. Finishing it first.`,
   )
   await installWritten(root, manager, io)
+  if (owed.kind === 'add' && owed.plugin) {
+    await io.writeConfig(root, [{ name: owed.plugin.name, from: '', to: owed.plugin.to }])
+  }
   await io.generateInstalled(root)
-  return true
+  if (owed.commit && commit) {
+    const branch = `${owed.kind === 'update' ? `cms-update-${owed.core ?? 'plugins'}` : `cms-plugin-${owed.kind}`}-${io.now().toString(36)}`
+    await io.commit(root, branch, owedCommitMessage(owed, brand))
+    io.log(
+      `cms: committed the earlier run’s changes on ${branch}. Push it and open a pull request.`,
+    )
+  } else if (owed.commit) {
+    io.log(
+      'cms: the earlier run was --commit, and its changes are not committed yet. Run the same command with --commit to put them on a branch of their own. Don’t stash them: package.json and the lockfile hold the update.',
+    )
+  }
+  io.log(finishedWords(owed, manager, io.migratesAtDeploy(root)))
+  return owed
+}
+
+/** What an earlier run was, in words. */
+function describeOwed(owed: Owed): string {
+  if (owed.kind === 'update') return owed.core ? `update to ${owed.core}` : 'update'
+  return `plugin ${owed.kind === 'add' ? 'add' : 'remove'}${owed.plugin ? ` of ${owed.plugin.name}` : ''}`
+}
+
+function owedCommitMessage(owed: Owed, brand: Brand): string {
+  if (owed.kind === 'update') return updateCommitMessage(brand, owed.core)
+  const name = owed.plugin?.name ?? 'a plugin'
+  return owed.kind === 'add' ? `Add ${name} ${owed.plugin?.to ?? ''}`.trim() : `Remove ${name}`
+}
+
+/** The last words of the run that was cut short: what is left to do now that it is done. */
+function finishedWords(owed: Owed, manager: PackageManager, atDeploy: boolean): string {
+  if (owed.kind === 'add') {
+    return `cms: added ${owed.plugin?.name ?? 'the plugin'}. Run \`${manager} run build\` and restart, then activate it on the Plugins screen.`
+  }
+  if (owed.kind === 'remove') {
+    return `cms: removed ${owed.plugin?.name ?? 'the plugin'}. Run \`${manager} run build\` and restart.`
+  }
+  return updatedWords(manager, atDeploy)
+}
+
+/** What a site is told once an update is installed. */
+function updatedWords(manager: PackageManager, atDeploy: boolean): string {
+  return atDeploy
+    ? `cms: updated. Run \`${CMS_WRITTEN} migrate\` when you deploy, then \`${manager} run build\` and restart.`
+    : `cms: updated. Stop the site, run \`${CMS_WRITTEN} migrate\` (it backs up first), then \`${manager} run build\` and start it again. Without that, migrations run when the site starts, with no backup.`
 }
 
 /**
@@ -142,12 +191,18 @@ export async function applyUpdate(
     throw new Error('Not updating; see above. Run with --force to update anyway.')
   }
   if (flags.commit && !(await io.cleanTree(root))) {
-    throw new Error('Commit or stash your changes first, so the update is a commit of its own')
+    throw new Error(
+      'Commit or stash your changes first, so the update is a commit of its own. If package.json and the lockfile hold an update this program installed, commit them yourself: stashing them loses the update.',
+    )
   }
 
   // Owed before the first byte is written: a run that is killed between the two is finished
   // by the next.
-  await io.owe(root)
+  await io.owe(root, {
+    kind: 'update',
+    ...(plan.core ? { core: plan.core.to } : {}),
+    commit: flags.commit,
+  })
   const repairs = await io.writeManifest(root, plan.changes)
   for (const line of repairsSaid(repairs)) io.log(`cms: ${line}`)
   const repaired = repairs.commandMoved || repairs.scripts.length > 0
@@ -185,11 +240,7 @@ export async function applyUpdate(
     io.log('cms: nothing newer to install; package.json was put right as said above.')
     return
   }
-  io.log(
-    io.migratesAtDeploy(root)
-      ? `cms: updated. Run \`${CMS_WRITTEN} migrate\` when you deploy, then \`${manager} run build\` and restart.`
-      : `cms: updated. Stop the site, run \`${CMS_WRITTEN} migrate\` (it backs up first), then \`${manager} run build\` and start it again. Without that, migrations run when the site starts, with no backup.`,
-  )
+  io.log(updatedWords(manager, io.migratesAtDeploy(root)))
 }
 
 /**
@@ -216,7 +267,11 @@ export async function applyPlugin(
     throw new Error('Commit or stash your changes first, so this is a commit of its own')
   }
 
-  await io.owe(root)
+  await io.owe(root, {
+    kind: action,
+    plugin: { name: change.name, to: change.to },
+    commit: flags.commit,
+  })
   if (action === 'remove') await io.writeConfig(root, plan.changes)
   for (const line of repairsSaid(await io.writeManifest(root, plan.changes))) io.log(`cms: ${line}`)
   const manager = await io.packageManager(root)

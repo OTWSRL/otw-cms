@@ -211,9 +211,9 @@ describe('a connected site’s token', () => {
         authorization: `Bearer ${sent}`,
         'x-real-ip': address,
       })
-    for (let n = 0; n < 20; n++) expect((await from('198.51.100.7', wrong)).status).toBe(401)
-    expect((await from('198.51.100.7', wrong)).status).toBe(429)
-    expect((await from('198.51.100.7', token)).status).toBe(200)
+    for (let n = 0; n < 20; n++) expect((await from('5.6.7.7', wrong)).status).toBe(401)
+    expect((await from('5.6.7.7', wrong)).status).toBe(429)
+    expect((await from('5.6.7.7', token)).status).toBe(200)
   })
 
   it('ends when the site signs out, and when the customer signs out everywhere', async () => {

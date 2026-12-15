@@ -72,10 +72,21 @@ describe('bootSite', () => {
       const named = await bootSite({ plugins: [coupons] }, drizzle(client), {
         env: { CMS_TRUST_PROXY: '1', CMS_ADDRESS_HEADER: 'x-real-ip' },
       })
-      expect([await ask(named, '203.0.113.7'), await ask(named, '203.0.113.7')]).toEqual([200, 200])
-      expect(await ask(named, '203.0.113.7')).toBe(429)
-      expect(await ask(named, '203.0.113.8')).toBe(200)
+      expect([await ask(named, '1.2.3.7'), await ask(named, '1.2.3.7')]).toEqual([200, 200])
+      expect(await ask(named, '1.2.3.7')).toBe(429)
+      expect(await ask(named, '1.2.3.8')).toBe(200)
       expect(said).not.toHaveBeenCalled()
+      await client.close()
+
+      // Ranges for the proxy: the kernel is handed them, so a private network isn't the proxy
+      // and is counted as itself, whatever it writes.
+      forgetProxySettingsSaid()
+      client = new PGlite()
+      const ranged = await bootSite({ plugins: [coupons] }, drizzle(client), {
+        env: { CMS_TRUST_PROXY: '173.245.48.0/20', CMS_ADDRESS_HEADER: 'x-real-ip' },
+      })
+      expect([await ask(ranged, '1.2.3.7'), await ask(ranged, '1.2.3.8')]).toEqual([200, 200])
+      expect(await ask(ranged, '1.2.3.9')).toBe(429)
       await client.close()
 
       // No header named: everyone is the proxy. Said by the boot, once, and not again by the
@@ -94,9 +105,9 @@ describe('bootSite', () => {
         env: { CMS_TRUST_PROXY: '1' },
       })
       expect(startLines()).toHaveLength(1)
-      await ask(unnamed, '203.0.113.7')
-      await ask(unnamed, '203.0.113.8')
-      expect(await ask(unnamed, '203.0.113.9')).toBe(429)
+      await ask(unnamed, '1.2.3.7')
+      await ask(unnamed, '1.2.3.8')
+      expect(await ask(unnamed, '1.2.3.9')).toBe(429)
     } finally {
       said.mockRestore()
       forgetProxySettingsSaid()
@@ -192,7 +203,7 @@ describe('bootSite', () => {
           await expect(site.make(['127.0.0.1']), told).rejects.toThrow(
             'A key’s list takes addresses of the internet only',
           )
-          const office = await site.make(['203.0.113.9'])
+          const office = await site.make(['1.2.3.9'])
           expect(await site.ask(office.key, '127.0.0.1'), told).toBe(403)
           expect(await site.ask(office.key, '127.0.0.1', { 'x-real-ip': '127.0.0.1' }), told).toBe(
             403,
@@ -202,10 +213,9 @@ describe('bootSite', () => {
           )
           if (env.CMS_TRUST_PROXY) {
             // Behind a proxy, and under cms serve: the office is who the named header says.
-            expect(
-              await site.ask(office.key, '127.0.0.1', { 'x-real-ip': '203.0.113.9' }),
-              told,
-            ).toBe(200)
+            expect(await site.ask(office.key, '127.0.0.1', { 'x-real-ip': '1.2.3.9' }), told).toBe(
+              200,
+            )
             expect(await site.ask(office.key, '127.0.0.1', { 'x-real-ip': '100::1' }), told).toBe(
               403,
             )
@@ -215,14 +225,14 @@ describe('bootSite', () => {
               expect(why).toContain('because cms serve did not name the visitor')
             }
             expect(
-              await site.ask(office.key, '127.0.0.1', { 'x-forwarded-for': '203.0.113.9' }),
+              await site.ask(office.key, '127.0.0.1', { 'x-forwarded-for': '1.2.3.9' }),
               told,
             ).toBe(403)
           } else {
             // With no proxy told of, it is the connection, whatever a header says.
-            expect(await site.ask(office.key, '203.0.113.9'), told).toBe(200)
+            expect(await site.ask(office.key, '1.2.3.9'), told).toBe(200)
             expect(
-              await site.ask(office.key, '198.51.100.20', { 'x-forwarded-for': '203.0.113.9' }),
+              await site.ask(office.key, '5.6.7.20', { 'x-forwarded-for': '1.2.3.9' }),
               told,
             ).toBe(403)
           }
@@ -230,7 +240,7 @@ describe('bootSite', () => {
           // VERCEL=1 switches no header on: a visitor is counted by the connection, whatever
           // X-Forwarded-For each request writes, and the start says what to set.
           const guest = (n: number) =>
-            site.ask(null, '198.51.100.30', { 'x-forwarded-for': `192.0.2.${n}` }, '/list')
+            site.ask(null, '5.6.7.30', { 'x-forwarded-for': `4.3.2.${n}` }, '/list')
           expect([await guest(1), await guest(2), await guest(3)]).toEqual([200, 200, 429])
           expect(said.mock.calls.map(([line]) => String(line)).join('\n')).toContain(
             '[cms] VERCEL=1, and the site was told of no proxy.',

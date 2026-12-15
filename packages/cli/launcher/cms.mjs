@@ -5,16 +5,17 @@ import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-// Where the command is installed, from this file’s folder. It is looked for nowhere else.
-// `cms generate` writes this line: for a site whose workspace keeps its packages in the
-// root, it names the root’s (../../node_modules/…).
+// Where the command is installed when this site has none of its own: `cms generate` writes
+// this line, for a site whose workspace keeps its packages in its root (../../node_modules/…).
+// The site’s own install comes first whenever it is there.
 const COMMAND = 'node_modules/@otwdesign/cli/bin/cms.js'
 
 const site = dirname(fileURLToPath(import.meta.url))
-const command = join(site, ...COMMAND.split('/'))
+const own = join(site, 'node_modules', '@otwdesign', 'cli', 'bin', 'cms.js')
+const command = existsSync(own) ? own : join(site, ...COMMAND.split('/'))
 if (!existsSync(command)) {
   console.error(
-    `cms: this site’s command is not installed: there is no ${command}. Run your package manager’s install first (npm install, pnpm install, yarn install or bun install).`,
+    `cms: this site’s command is not installed: there is no ${command}. Run your package manager’s install first (npm install, pnpm install, yarn install or bun install; Yarn 2 and later need nodeLinker: node-modules). In a workspace that keeps its packages in its root, run the command once by its path from this folder: node ../../node_modules/@otwdesign/cli/bin/cms.js generate, with as many ../ as lead there.`,
   )
   process.exit(1)
 }

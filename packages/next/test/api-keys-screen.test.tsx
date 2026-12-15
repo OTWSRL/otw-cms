@@ -29,24 +29,33 @@ describe('a key on Users › API Keys', () => {
       )
     }
     // A public address beside them: it still works from there.
-    expect(works(key(['127.0.0.1', '203.0.113.9']))).toBe('Until revoked')
+    expect(works(key(['127.0.0.1', '1.2.3.9']))).toBe('Until revoked')
     expect(works(key([]))).toBe('Until revoked')
     // An expired key is expired first.
     expect(works(key(['127.0.0.1'], new Date('2026-01-01')), Date.parse('2026-12-15'))).toBe(
       'Expired',
     )
-    expect(works(key(['203.0.113.9'], new Date('2027-01-01')), Date.parse('2026-12-15'))).toBe(
+    expect(works(key(['1.2.3.9'], new Date('2027-01-01')), Date.parse('2026-12-15'))).toBe(
       'Until 2027-01-01',
     )
   })
 
   it('marks each entry of its list that no caller matches any more', () => {
     expect(from(key([]))).toBe('Anywhere')
-    expect(from(key(['203.0.113.0/24', '2001:db8::1']))).toBe('203.0.113.0/24, 2001:db8::1')
-    expect(from(key(['127.0.0.1', '203.0.113.9', '10.0.0.0/8']))).toBe(
-      '127.0.0.1 (private: no longer taken), 203.0.113.9, 10.0.0.0/8 (private: no longer taken)',
+    expect(from(key(['1.2.3.0/24', '2a01:4f8::1']))).toBe('1.2.3.0/24, 2a01:4f8::1')
+    expect(from(key(['127.0.0.1', '1.2.3.9', '10.0.0.0/8']))).toBe(
+      '127.0.0.1 (private: no longer taken), 1.2.3.9, 10.0.0.0/8 (private: no longer taken)',
     )
-    // A range that takes such addresses in is one of them.
-    expect(from(key(['0.0.0.0/0']))).toBe('0.0.0.0/0 (private: no longer taken)')
+    // A range that takes such addresses in and public ones too still matches the public
+    // ones: it is not marked, and the key works from there (round six's K2-1 and K3-4).
+    expect(from(key(['0.0.0.0/0']))).toBe('0.0.0.0/0')
+    expect(from(key(['::/0', '192.0.0.0/8']))).toBe('::/0, 192.0.0.0/8')
+    expect(works(key(['0.0.0.0/0']))).toBe('Until revoked')
+    expect(works(key(['2000::/3']))).toBe('Until revoked')
+    // Documentation and benchmarking ranges are nobody's address: marked, as private ones are.
+    expect(from(key(['203.0.113.0/24', '2001:2::/48']))).toBe(
+      '203.0.113.0/24 (private: no longer taken), 2001:2::/48 (private: no longer taken)',
+    )
+    expect(works(key(['203.0.113.0/24', '10.0.0.0/8']))).toContain('From nowhere')
   })
 })

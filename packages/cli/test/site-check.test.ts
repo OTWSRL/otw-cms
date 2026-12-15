@@ -20,6 +20,7 @@ import {
   scriptsByName,
   scriptsReport,
   SEARCH,
+  withoutSecrets,
   type ManifestLike,
 } from '../src/site-check.ts'
 
@@ -593,5 +594,56 @@ describe('what an owner who asked is told', () => {
     expect(lines.join('\n').replaceAll('\n', '')).not.toMatch(/[\u0000-\u001f\u007f\u202e\u2028]/)
     expect(printable('a\tb')).toBe('a?b')
     expect(printable('x'.repeat(200))).toHaveLength(160)
+  })
+})
+
+describe('what the list prints of a line', () => {
+  it('hides the password of an address and the value of a setting named as a secret', () => {
+    // A database or its user named cms puts its address on a line that holds the word, and
+    // what is printed may end in a CI's log (round six's k4, finding 6).
+    expect(withoutSecrets('DATABASE_URL: postgres://cms:s3cr3t@db:5432/cms')).toBe(
+      'DATABASE_URL: postgres://cms:***@db:5432/cms',
+    )
+    expect(
+      withoutSecrets('export DATABASE_URL=postgresql://cms:pw@host/cms && npx cms migrate'),
+    ).toBe('export DATABASE_URL=postgresql://cms:***@host/cms && npx cms migrate')
+    expect(withoutSecrets('CMS_SECRET=abc123 npx cms migrate')).toBe(
+      'CMS_SECRET=*** npx cms migrate',
+    )
+    expect(withoutSecrets('password: "hunter2" # cms')).toBe('password: *** # cms')
+    expect(withoutSecrets('API_KEY=xyz GITHUB_TOKEN=t npx cms update')).toBe(
+      'API_KEY=*** GITHUB_TOKEN=*** npx cms update',
+    )
+    expect(withoutSecrets('npx cms migrate --no-backup')).toBe('npx cms migrate --no-backup')
+  })
+
+  it('is so in the report, and an environment file of another name is not read', async () => {
+    await write('docker-compose.yml', 'DATABASE_URL: postgres://cms:s3cr3t@db:5432/cms\n')
+    await write('prod.env', 'DATABASE_URL=postgres://cms:pw-second@db/cms\n')
+    await write('deploy/staging.env.local', 'DATABASE_URL=postgres://cms:pw-third@db/cms\n')
+    const found = await findMentions(root)
+    expect(found.found.map(({ where }) => where)).toEqual(['docker-compose.yml:1'])
+    const report = mentionsReport(found).join('\n')
+    expect(report).toContain('postgres://cms:***@db:5432/cms')
+    expect(report).not.toMatch(/s3cr3t|pw-second|pw-third/)
+  })
+})
+
+describe('a launcher saved with a byte-order mark', () => {
+  it('is still the launcher, and the path it names is read', async () => {
+    await write('cms.mjs', `\uFEFF${[MARKER, ...launcherLines(ABOVE), ''].join('\n')}`)
+    expect(await launcherState(root)).toBe('ours')
+    expect(await launcherNames(root)).toBe(ABOVE)
+  })
+})
+
+describe('the command the new version’s generate is started by', () => {
+  it('is the site’s own install whenever it is there, whatever the launcher names', async () => {
+    // After an update the new version's generate must run: a launcher still naming a folder
+    // above would start that folder's, older, command (round six's k4, finding 8).
+    await write('cms.mjs', [MARKER, ...launcherLines(ABOVE), ''].join('\n'))
+    expect(await commandFile(root)).toBe(join(root, ...ABOVE.split('/')))
+    await write(`${COMMAND_PATH}`, '')
+    expect(await commandFile(root)).toBe(join(root, ...COMMAND_PATH.split('/')))
   })
 })

@@ -114,9 +114,9 @@ export function publicProxy(
   /** Whether the release that answers now is from before 1.26.0: see `forwardedHeaders()`. */
   older: () => boolean = () => false,
 ) {
-  const { outerProxy, addressHeader, notices } = proxyOptionsFromEnv(env)
+  const { outerProxy, trusts, addressHeader, notices } = proxyOptionsFromEnv(env)
   for (const notice of notices) output(notice)
-  return createProxy(target, { outerProxy, addressHeader, older, warn: output })
+  return createProxy(target, { outerProxy, trusts, addressHeader, older, warn: output })
 }
 
 /** What the supervisor is told of where it runs: the database's kind, and its own version. */

@@ -31,7 +31,7 @@ export function bootSite(
   db: Database,
   { env = process.env, onChange, onJobQueued, cacheMemory }: BootOptions = {},
 ): Promise<Kernel> {
-  const { trustProxy, addressHeader, underServe } = proxySettings(env)
+  const { trustProxy, trustedProxies, addressHeader, underServe } = proxySettings(env)
   // Said once for the process: by the site's instrumentation when the server starts, or here,
   // at the first boot, by a script or a site that has no instrumentation file.
   sayProxySettings(env)
@@ -44,6 +44,7 @@ export function bootSite(
     env,
     secret: env.CMS_SECRET || undefined,
     trustProxy,
+    trustedProxies,
     addressHeader,
     addressNoticesSaid: true,
     underServe,

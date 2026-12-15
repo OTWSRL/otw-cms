@@ -59,9 +59,9 @@ test('a rate limit counts each visitor by where their connection comes from', as
   const path = '/api/p/library/twice'
   expect((await request.get(path)).status()).toBe(200)
   // A header saying it's someone else changes nothing: the site trusts no proxy here.
-  const second = await request.get(path, { headers: { 'x-forwarded-for': '198.51.100.7' } })
+  const second = await request.get(path, { headers: { 'x-forwarded-for': '5.6.7.7' } })
   expect(second.status()).toBe(200)
-  const third = await request.get(path, { headers: { 'x-forwarded-for': '198.51.100.8' } })
+  const third = await request.get(path, { headers: { 'x-forwarded-for': '5.6.7.8' } })
   expect(third.status()).toBe(429)
   expect(Number(third.headers()['retry-after'])).toBeGreaterThan(0)
 

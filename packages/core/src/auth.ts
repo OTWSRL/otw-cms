@@ -228,8 +228,9 @@ export function createAuthService(db: DatabaseContext, options: AuthServiceOptio
   }
 
   /**
-   * The user whose password this is, or `null`: throttled per address, and as slow for an
-   * address with no account, or no password yet, as for a real one.
+   * The user whose password this is, or `null`: throttled per email address (never by the
+   * visitor's network address), and as slow for an email with no account, or no password yet,
+   * as for a real one.
    */
   const verified = async (rawEmail: string, password: string) => {
     const email = normalizeEmail(rawEmail)

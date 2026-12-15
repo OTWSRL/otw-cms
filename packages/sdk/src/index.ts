@@ -234,7 +234,9 @@ export interface Settings {
   'site.title': string
   /**
    * The public origin, such as `https://example.com`, for links sent elsewhere (payment return
-   * pages). Empty means the address each request arrives on. `SITE_URL` overrides it.
+   * pages), and one of the words for whether the site is served over https (the session
+   * cookie's `Secure`, the door's refusal of an unmarked signed-in post). Empty means the
+   * address each request arrives on. `SITE_URL` overrides it.
    */
   'site.url': string
   /**

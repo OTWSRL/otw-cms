@@ -2826,10 +2826,10 @@ export interface RequestSummary {
   heapUsed: number
   /**
    * The visitor's address. The connection's own, unless the site says a proxy it trusts is in
-   * front (`CMS_TRUST_PROXY`) and names the header that proxy writes the address in
-   * (`CMS_ADDRESS_HEADER`), or runs on a platform that is one: then what that header says, for
-   * `X-Forwarded-For` its last address. No other header is read, so behind a proxy whose
-   * header isn't named this is the proxy's own address. `null` when it can't be told.
+   * front (`CMS_TRUST_PROXY`), names the header that proxy writes the address in
+   * (`CMS_ADDRESS_HEADER`), and the request connects from that proxy: then what that header
+   * says, for `X-Forwarded-For` its last address. No other header is read, so behind a proxy
+   * whose header isn't named this is the proxy's own address. `null` when it can't be told.
    */
   ip: string | null
   /**

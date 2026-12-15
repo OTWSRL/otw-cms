@@ -18,7 +18,7 @@ describe('a kernel booted where nothing else noted connections', () => {
       started.publish({ request: { headers: {}, socket: { remoteAddress } } })
       return readAddress(new Headers(), false).address
     }
-    expect(arrive('203.0.113.7')).toBeNull()
+    expect(arrive('1.2.3.7')).toBeNull()
     await createKernel({
       db: createDb(),
       logger: memoryLogger(),
@@ -27,6 +27,6 @@ describe('a kernel booted where nothing else noted connections', () => {
       uploads: { dir: tempDir() },
       plugins: [],
     })
-    expect(arrive('203.0.113.8')).toBe('203.0.113.8')
+    expect(arrive('1.2.3.8')).toBe('1.2.3.8')
   })
 })

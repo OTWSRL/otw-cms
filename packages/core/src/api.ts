@@ -194,7 +194,7 @@ export interface ApiDependencies {
    * Told where a browser says its page is `https://` the site's own host while the Site
    * address in Settings says `http://`: the setting was left behind when the site moved.
    */
-  staleScheme?(site: string, origin: string): void
+  staleScheme?(site: string): void
   /** Whose token a connected site's is, presented from `origin`, or `null`. */
   customerFor(token: string, origin: string): Promise<User | null>
 }
@@ -342,7 +342,7 @@ export async function dispatchApi(
   // off it.
   const site = siteOrigin(incoming)
   if (!safe && origin !== null && !foreign && origin !== site && site.startsWith('http://')) {
-    if (reachedOverHttps(incoming, origin, site, site)) staleScheme?.(site, origin)
+    if (reachedOverHttps(incoming, origin, site, site)) staleScheme?.(site)
   }
   return answer(
     handle(

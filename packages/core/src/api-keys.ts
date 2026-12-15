@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { BlockList, isIP } from 'node:net'
 import type { ApiKey, ApiScope, ScopeDefinition, User } from '@otwdesign/sdk'
 import { sql } from 'drizzle-orm'
-import { rangeIsNear } from './near'
+import { parseRange, rangeHasNoPublic, rangeIsAllPublic } from './public-address'
 import type { DatabaseContext } from './database'
 
 /*
@@ -114,27 +114,14 @@ const hashOf = (key: string): string => createHash('sha256').update(key).digest(
 
 const rowsOf = <T>(result: unknown): T[] => (result as { rows?: T[] }).rows ?? []
 
-/** An address or a range (`203.0.113.0/24`) as a key's list may hold it, or `null`. */
-function parseAddress(
-  text: string,
-): { address: string; prefix: number; family: 'ipv4' | 'ipv6' } | null {
-  const [address = '', bits, ...rest] = text.split('/')
-  const version = isIP(address)
-  if (version === 0 || rest.length > 0) return null
-  const most = version === 4 ? 32 : 128
-  if (bits !== undefined && !/^\d{1,3}$/.test(bits)) return null
-  const prefix = bits === undefined ? most : Number(bits)
-  if (prefix > most) return null
-  return { address, prefix, family: version === 4 ? 'ipv4' : 'ipv6' }
-}
-
 /**
- * Whether an entry of a key's list is, or takes in, this machine or a private network. A new
- * key can't have such an entry; a key made before 1.26.0 may, and it matches no caller now.
+ * Whether an entry of a key's list matches nobody: every address it takes in is one no list
+ * is asked about (`isPublicAddress()` says no). A key made before 1.26.0 may have such
+ * entries; an entry that takes in public addresses too still matches those, and is not one.
  */
-export function entryIsNear(entry: string): boolean {
-  const parsed = parseAddress(entry)
-  return parsed !== null && rangeIsNear(parsed.address, parsed.prefix)
+export function entryMatchesNobody(entry: string): boolean {
+  const parsed = parseRange(entry)
+  return parsed !== null && rangeHasNoPublic(parsed.address, parsed.prefix)
 }
 
 /** Whether a request's address is one a key may be used from. */
@@ -143,7 +130,7 @@ function addressAllowed(allowed: readonly string[], address: string | null): boo
   if (address === null || isIP(address) === 0) return false
   const list = new BlockList()
   for (const each of allowed) {
-    const parsed = parseAddress(each)
+    const parsed = parseRange(each)
     if (parsed) list.addSubnet(parsed.address, parsed.prefix, parsed.family)
   }
   return list.check(address, isIP(address) === 4 ? 'ipv4' : 'ipv6')
@@ -176,7 +163,7 @@ export interface ApiKeyServiceOptions {
  * really there.
  */
 export const NEAR_ADDRESS_HELP =
-  'A key’s list takes addresses of the internet only: behind a proxy every visitor comes from such an address, and nothing tells them from a caller that is really there. For a caller on the server itself or on its private network, make a key without a list.'
+  'A key’s list takes addresses of the internet only. A caller on the server or its network uses a key without a list.'
 
 export function createApiKeyService(options: ApiKeyServiceOptions) {
   const { db, scopes } = options
@@ -227,12 +214,12 @@ export function createApiKeyService(options: ApiKeyServiceOptions) {
       ].filter(Boolean)
       if (addresses.length > MAX_ADDRESSES) invalid(`List up to ${MAX_ADDRESSES} addresses.`)
       for (const each of addresses) {
-        const parsed = parseAddress(each)
+        const parsed = parseRange(each)
         if (!parsed) {
-          invalid(`“${each.slice(0, 60)}” isn’t an address or a range such as 203.0.113.0/24.`)
-        } else if (rangeIsNear(parsed.address, parsed.prefix)) {
+          invalid(`“${each.slice(0, 60)}” isn’t an address, or a range written as one and /24.`)
+        } else if (!rangeIsAllPublic(parsed.address, parsed.prefix)) {
           invalid(
-            `“${each.slice(0, 60)}” is, or takes in, this server or a private network. ${NEAR_ADDRESS_HELP}`,
+            `“${each.slice(0, 60)}” is, or takes in, an address that isn’t the internet’s. ${NEAR_ADDRESS_HELP}`,
           )
         }
       }

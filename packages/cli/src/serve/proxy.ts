@@ -4,7 +4,10 @@ import {
   addressSaid,
   cleanAddress,
   isNear,
+  parseRange,
   PROXY_HEADERS,
+  proxyTrust,
+  type ProxyTrust,
   UNKNOWN_VISITOR,
 } from '@otwdesign/core'
 
@@ -73,6 +76,7 @@ function saidBy(incoming: IncomingHttpHeaders, named: string | null): string | u
  * Who is asking, as far as this proxy can know, and what an operator may want to put right.
  *
  * - Told a proxy of theirs is in front (`outerProxy`: `CMS_TRUST_PROXY`), every connection
+ *   that proxy uses (`trusts`: this machine and private networks, or the ranges listed)
  *   is that proxy's, believed in the one header the operator named and in no other, since
  *   nothing can tell which of its headers a proxy wrote (`addressSaid()` in the core says why).
  * - A connection from this machine is believed the same way where a header is named: a proxy
@@ -91,8 +95,9 @@ function reading(
   peer: string,
   outerProxy: boolean,
   named: string | null,
+  trusts: ProxyTrust = proxyTrust(),
 ): { visitor: string | undefined; problem: AddressProblem | null } {
-  if (outerProxy || isLoopback(peer)) {
+  if (fromProxy(peer, outerProxy, trusts)) {
     const visitor = named === null ? undefined : saidBy(incoming, named)
     if (visitor !== undefined) return { visitor, problem: null }
     // From this machine with nothing of a proxy's: the caller is this machine.
@@ -103,6 +108,15 @@ function reading(
   }
   const carries = proxyWords(incoming, named).length > 0
   return { visitor: peer, problem: carries ? (isNear(peer) ? 'undeclared' : 'untrusted') : null }
+}
+
+/**
+ * Whether a connection is a proxy's that cms serve takes the word of: one beside it on this
+ * machine, or, told a proxy of the operator's is in front, one that proxy uses (`trusts`). A
+ * connection from anywhere else is its caller's own, whatever it carries.
+ */
+function fromProxy(peer: string, outerProxy: boolean, trusts: ProxyTrust): boolean {
+  return isLoopback(peer) || (outerProxy && trusts(peer))
 }
 
 /**
@@ -128,9 +142,10 @@ export function forwardedHeaders(
   outerProxy: boolean,
   named: string | null = null,
   older = false,
+  trusts: ProxyTrust = proxyTrust(),
 ): Record<string, string | string[]> {
   // Whose word for the site's own address (X-Forwarded-Host and -Proto) is passed on: a proxy's.
-  const proxied = outerProxy || isLoopback(peer)
+  const proxied = fromProxy(peer, outerProxy, trusts)
   const headers: Record<string, string | string[]> = {}
   for (const [name, value] of Object.entries(incoming)) {
     if (value === undefined || HOP_BY_HOP.has(name)) continue
@@ -143,10 +158,10 @@ export function forwardedHeaders(
     headers[name] = value
   }
   const read = older
-    ? outerProxy || isNear(peer)
+    ? proxied || isNear(peer)
       ? undefined
       : peer
-    : reading(incoming, peer, outerProxy, named).visitor
+    : reading(incoming, peer, outerProxy, named, trusts).visitor
   const visitor = read ?? UNKNOWN_VISITOR
   headers['x-real-ip'] = visitor
   headers['x-forwarded-for'] = visitor
@@ -179,12 +194,15 @@ export function addressProblem(
   peer: string,
   outerProxy: boolean,
   named: string | null,
+  trusts: ProxyTrust = proxyTrust(),
 ): AddressProblem | null {
-  return reading(incoming, peer, outerProxy, named).problem
+  return reading(incoming, peer, outerProxy, named, trusts).problem
 }
 
-/** How long before the same kind of problem is said again. */
+/** How long before the same kind of problem is said again, for the same address. */
 const SAY_AGAIN_MS = 10 * 60_000
+/** How many addresses one kind of problem is said for in that time: a caller has many. */
+const ADDRESSES_SAID = 5
 
 const NAME_IT =
   'Set CMS_ADDRESS_HEADER in the environment of cms serve to the one header that proxy sets on every request: x-forwarded-for where it writes X-Forwarded-For (most proxies and load balancers), x-real-ip where it writes X-Real-IP, or your platform’s own.'
@@ -202,7 +220,7 @@ export function addressProblemNotice(
     case 'missing':
       return `cms: a request from a proxy in front of cms serve (${peer}) came without the header CMS_ADDRESS_HEADER names (${named}). Such requests are counted as one, and an API key that is only good from some addresses is refused for them. If your proxy doesn’t set that header on every request, name the one it does. ${NAME_IT}`
     case 'untrusted':
-      return `cms: a request from ${peer} carried a proxy’s headers, which are not believed from there. If that address is a proxy of yours, set CMS_TRUST_PROXY=1 in the environment of cms serve and name the header it writes with CMS_ADDRESS_HEADER; otherwise nothing needs doing.`
+      return `cms: a request from ${peer} carried a proxy’s headers, which are not believed from there: cms serve takes a proxy’s word from this machine, and, with CMS_TRUST_PROXY=1, from private networks, or from the ranges CMS_TRUST_PROXY lists. If that address is a proxy of yours that connects from the internet, such as a CDN, list its ranges in CMS_TRUST_PROXY in the environment of cms serve and name the header it writes with CMS_ADDRESS_HEADER; otherwise nothing needs doing.`
     case 'undeclared':
       return `cms: a request from ${peer}, a private network, carried a proxy’s headers (${carried.join(', ')}), and cms serve was not told of a proxy. If that is a proxy or load balancer of yours (in another container, on another machine), every visitor behind it is counted as that one address and they share each rate limit: set CMS_TRUST_PROXY=1 in the environment of cms serve and name the header it writes with CMS_ADDRESS_HEADER. If callers on that network reach cms serve directly, nothing needs doing.`
   }
@@ -214,16 +232,29 @@ const NO = ['0', 'false']
 /** How `cms serve` itself reads who is in front of it, from its environment. */
 export function proxyOptionsFromEnv(env: Record<string, string | undefined>): {
   outerProxy: boolean
+  trusts: ProxyTrust
   addressHeader: string | null
   notices: string[]
 } {
   const trust = env.CMS_TRUST_PROXY?.trim() ?? ''
-  const outerProxy = YES.includes(trust)
+  const entries =
+    YES.includes(trust) || NO.includes(trust) ? [] : trust.split(/[\s,]+/).filter(Boolean)
+  const ranges = entries.filter((entry) => parseRange(entry) !== null)
+  const unread = entries.filter((entry) => parseRange(entry) === null)
+  const outerProxy = YES.includes(trust) || ranges.length > 0
   const addressHeader = addressHeaderName(env.CMS_ADDRESS_HEADER)
   const notices: string[] = []
-  if (trust !== '' && !outerProxy && !NO.includes(trust)) {
+  if (unread.length > 0) {
     notices.push(
-      `cms: CMS_TRUST_PROXY holds “${trust.slice(0, 20)}”, which is not read as yes: a proxy on another machine is not believed. Write CMS_TRUST_PROXY=1.`,
+      outerProxy
+        ? `cms: CMS_TRUST_PROXY lists what isn’t an address or a range, and is not read for it: ${unread.join(', ').slice(0, 120)}.`
+        : `cms: CMS_TRUST_PROXY holds “${trust.slice(0, 20)}”, which is not read as yes or as addresses: a proxy on another machine is not believed. Write CMS_TRUST_PROXY=1, or the addresses and ranges it connects from.`,
+    )
+  }
+  if (outerProxy && addressHeader) {
+    // The operator's word, and what it lets in, said back at every start.
+    notices.push(
+      `cms: CMS_TRUST_PROXY: cms serve takes ${addressHeader} from connections from this machine and ${ranges.length > 0 ? `from ${ranges.join(', ').slice(0, 160)}` : 'private networks'}; a connection from anywhere else is its own caller, whatever it carries.`,
     )
   }
   if (env.CMS_ADDRESS_HEADER && !addressHeader) {
@@ -232,7 +263,12 @@ export function proxyOptionsFromEnv(env: Record<string, string | undefined>): {
     )
   }
   if (outerProxy && !addressHeader) notices.push(addressProblemNotice('unnamed', '', null))
-  return { outerProxy, addressHeader, notices }
+  return {
+    outerProxy,
+    trusts: proxyTrust(ranges.length > 0 ? ranges : undefined),
+    addressHeader,
+    notices,
+  }
 }
 
 /** What `createProxy()` is told about where it stands. */
@@ -252,6 +288,8 @@ export interface ProxyOptions {
    * `forwardedHeaders()`.
    */
   older?: () => boolean
+  /** Which connections that proxy uses (`CMS_TRUST_PROXY`): see `fromProxy()`. */
+  trusts?: ProxyTrust
   /** Told of each kind of `AddressProblem` a request shows, ten minutes apart at most. */
   warn?: (message: string) => void
   /** The time, for tests. */
@@ -265,13 +303,32 @@ export interface ProxyOptions {
 export function createProxy(target: () => number | null, options: ProxyOptions = {}): Server {
   const agent = new Agent({ keepAlive: true })
   const outerProxy = options.outerProxy === true
+  const trusts = options.trusts ?? proxyTrust()
   const named = options.addressHeader ?? null
   const now = options.now ?? Date.now
-  // When each kind of problem was last said. `unnamed` was said at start where the operator
-  // named a proxy and no header.
-  const said = new Map<AddressProblem, number>(
-    outerProxy && named === null ? [['unnamed', now()]] : [],
-  )
+  // When each kind of problem was last said for each address, and how many addresses each
+  // kind was said for since it was first said in this window. `unnamed` is no address's: it
+  // was said at start where the operator named a proxy and no header.
+  const said = new Map<string, number>(outerProxy && named === null ? [['unnamed', now()]] : [])
+  const windows = new Map<AddressProblem, { since: number; count: number }>()
+  const sayOf = (problem: AddressProblem, peer: string): boolean => {
+    const at = now()
+    const key = problem === 'unnamed' ? problem : `${problem} ${peer}`
+    if (at - (said.get(key) ?? -Infinity) < SAY_AGAIN_MS) return false
+    const window = windows.get(problem)
+    const open = window !== undefined && at - window.since < SAY_AGAIN_MS
+    if (open && window.count >= ADDRESSES_SAID) return false
+    windows.set(
+      problem,
+      open ? { since: window.since, count: window.count + 1 } : { since: at, count: 1 },
+    )
+    // Kept small: what was said longer ago than the window can be said again anyway.
+    if (said.size > 4 * ADDRESSES_SAID) {
+      for (const [each, when] of said) if (at - when >= SAY_AGAIN_MS) said.delete(each)
+    }
+    said.set(key, at)
+    return true
+  }
   return createServer((incoming, outgoing) => {
     // Without the interface a link-local caller came by (`fe80::1%en0`), and nothing else.
     const peer = cleanAddress(incoming.socket.remoteAddress?.replace(/%.*$/, ''))
@@ -281,11 +338,11 @@ export function createProxy(target: () => number | null, options: ProxyOptions =
       incoming.socket.destroy()
       return
     }
-    // Only the operator can put these right, so each kind is said, and said again while it
-    // lasts: a proxy that stops writing its header a month on is reported like the first.
-    const problem = addressProblem(incoming.headers, peer, outerProxy, named)
-    if (problem && now() - (said.get(problem) ?? -Infinity) >= SAY_AGAIN_MS) {
-      said.set(problem, now())
+    // Only the operator can put these right, so each kind is said for each address it comes
+    // from (a second proxy is not hidden behind the first), and said again while it lasts: a
+    // proxy that stops writing its header a month on is reported like the first.
+    const problem = addressProblem(incoming.headers, peer, outerProxy, named, trusts)
+    if (problem && sayOf(problem, peer)) {
       options.warn?.(
         addressProblemNotice(problem, peer, named, proxyWords(incoming.headers, named)),
       )
@@ -309,7 +366,14 @@ export function createProxy(target: () => number | null, options: ProxyOptions =
         port,
         method: incoming.method,
         path: incoming.url,
-        headers: forwardedHeaders(incoming.headers, peer, outerProxy, named, options.older?.()),
+        headers: forwardedHeaders(
+          incoming.headers,
+          peer,
+          outerProxy,
+          named,
+          options.older?.(),
+          trusts,
+        ),
         agent,
       },
       (response) => {

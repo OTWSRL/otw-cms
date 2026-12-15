@@ -71,7 +71,7 @@ const coreSettings: SettingDefinitions = {
     type: 'text',
     label: 'Site address',
     description:
-      'The site’s public address, such as https://example.com, for links sent elsewhere: emails, payment return pages. Filled in with the address the site was set up at; change it when the site moves.',
+      'The site’s public address, such as https://example.com, for links sent elsewhere: emails, payment return pages. It also tells the site it is served over https, for its cookies and its forms: start it with https:// once it is. Filled in with the address the site was set up at; change it when the site moves.',
     env: 'SITE_URL',
     validate: validateOrigin,
   },

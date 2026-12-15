@@ -8,6 +8,7 @@ import {
   sentFromFrame,
   UNMARKED_MESSAGE,
 } from '../src/api'
+import { fromConnection } from '../src/client-address'
 import { bootKernel, formPost, memoryLogger, ORIGIN, plugin, signIn } from './helpers'
 
 // A click led onto a button inside another site's frame reaches the site as a form posted
@@ -54,6 +55,16 @@ async function site(options: Omit<Parameters<typeof bootKernel>[0], 'plugins' | 
         path: '/who',
         handler: async (_request, context) => {
           ran.push((await context.user()) ? 'someone' : 'nobody')
+          return new Response(null, { status: 201 })
+        },
+      })
+      // Written by a plugin as something that isn't true: not taken for it.
+      cms.routes.api({
+        method: 'POST',
+        path: '/half-said',
+        ...({ embeddable: 'yes' } as object),
+        handler: () => {
+          ran.push('half-said')
           return new Response(null, { status: 201 })
         },
       })
@@ -237,6 +248,16 @@ describe('a request the browser says a frame made', () => {
     // The plugin's other form didn't say so.
     await refused(await kernel.handleApi(formPost('/api/p/shop/actions/subscribe', {}, framed)))
     expect((await kernel.handleApi(formPost('/api/p/shop/actions/subscribe', {}))).status).toBe(303)
+    expect(ran).toEqual(['widget', 'embedded form', 'form'])
+    // `embeddable` is `true` or it is nothing: any other value a plugin writes is refused.
+    await refused(
+      await kernel.handleApi(
+        new Request(`${ORIGIN}/api/p/shop/half-said`, {
+          method: 'POST',
+          headers: { origin: ORIGIN, ...framed },
+        }),
+      ),
+    )
     expect(ran).toEqual(['widget', 'embedded form', 'form'])
   })
 
@@ -584,8 +605,34 @@ describe('a request that says nothing of where it was sent from', () => {
     expect(said).toHaveLength(1)
     expect(said[0]!.level).toBe('error')
     expect(said[0]!.message).toContain(
-      'The Site address in Settings is http://shop.test, and a browser reached the site at https://shop.test. Change the Site address to the https one',
+      'The Site address in Settings is http://shop.test, and browsers reach the site over https. Change it to https://shop.test (Settings › General)',
     )
+  })
+
+  it('takes a trusted proxy’s word that the site is reached over https, whatever the page’s own host', async () => {
+    // The site's admin on another host it allows, posting to the site through its proxy: only
+    // the proxy says the site is https; the Site address is stale and the page is elsewhere.
+    const { kernel, ran } = await site({
+      settings: { 'site.url': 'http://shop.test' },
+      trustProxy: true,
+      allowedOrigins: ['https://admin.shop.test'],
+    })
+    const { cookie } = await signIn(kernel, 'customer')
+    const response = await fromConnection('127.0.0.1', () =>
+      kernel.handleApi(
+        new Request('http://127.0.0.1:3000/api/p/shop/orders', {
+          method: 'POST',
+          headers: {
+            origin: 'https://admin.shop.test',
+            cookie,
+            'x-forwarded-host': 'shop.test',
+            'x-forwarded-proto': 'https',
+          },
+        }),
+      ),
+    )
+    await unmarked(response)
+    expect(ran).toEqual([])
   })
 
   it('goes by the address the browser posts to, not by the page that sent it', async () => {

@@ -132,6 +132,35 @@ describe('proxySettings', () => {
     }
   })
 
+  it('reads the addresses and ranges a proxy connects from, where it is told them instead of yes', () => {
+    expect(
+      proxySettings({
+        CMS_TRUST_PROXY: '173.245.48.0/20, 2400:cb00::/32',
+        CMS_ADDRESS_HEADER: 'cf-connecting-ip',
+      }),
+    ).toEqual({
+      trustProxy: true,
+      trustedProxies: ['173.245.48.0/20', '2400:cb00::/32'],
+      addressHeader: 'cf-connecting-ip',
+      underServe: false,
+      notices: [],
+    })
+    // What isn't one is said and left out; with nothing left, no proxy is trusted.
+    const mixed = proxySettings({
+      CMS_TRUST_PROXY: '10.0.0.5 cdn.example',
+      CMS_ADDRESS_HEADER: 'x-real-ip',
+    })
+    expect(mixed.trustedProxies).toEqual(['10.0.0.5'])
+    expect(mixed.notices).toEqual([
+      expect.stringContaining(
+        'CMS_TRUST_PROXY lists what isn’t an address or a range, and is not read for it: cdn.example',
+      ),
+    ])
+    const none = proxySettings({ CMS_TRUST_PROXY: 'cdn.example', CMS_ADDRESS_HEADER: 'x-real-ip' })
+    expect(none.trustProxy).toBe(false)
+    expect(none.notices[0]).toContain('which is not read as yes or as addresses')
+  })
+
   it('says that every visitor is the proxy where a proxy is trusted and no header named', () => {
     const { trustProxy, addressHeader, notices } = proxySettings({ CMS_TRUST_PROXY: '1' })
     expect({ trustProxy, addressHeader }).toEqual({ trustProxy: true, addressHeader: undefined })

@@ -124,7 +124,7 @@ describe('the site’s launcher', () => {
     expect(ran.stderr).toContain('cms: this site’s command is not installed')
   })
 
-  it('starts the command of a folder above only where its own line names that folder', async () => {
+  it('starts its own install whenever it is there, and the folder its line names only where it isn’t', async () => {
     await install('', 'the workspace’s')
     await install('apps', 'one that is nearer')
     await write('apps/site/cms.mjs', text(ABOVE))
@@ -133,11 +133,16 @@ describe('the site’s launcher', () => {
       who: 'the workspace’s',
       args: ['--root', site, 'migrate'],
     })
-    // And then that one alone: a copy that appears in the site itself is not taken for it.
-    await install('apps/site', 'a copy in the site')
-    expect(run(site, ['migrate']).said!.who).toBe('the workspace’s')
+    // The site's own install comes first: once it is there, a folder above is never started,
+    // whatever the line names (round six's k4 F1 and F2).
+    await install('apps/site', 'the site’s own')
+    expect(run(site, ['migrate']).said!.who).toBe('the site’s own')
     await rm(join(top, 'node_modules'), { recursive: true })
-    expect(run(site, ['migrate']).stderr).toContain('cms: this site’s command is not installed')
+    expect(run(site, ['migrate']).said!.who).toBe('the site’s own')
+    await rm(join(top, 'apps', 'site', 'node_modules'), { recursive: true })
+    const none = run(site, ['migrate'])
+    expect(none.stderr).toContain('cms: this site’s command is not installed')
+    expect(none.stderr).toContain('run the command once by its path from this folder')
   })
 
   it('names nothing but the command’s file, here or in a folder above', () => {
@@ -282,13 +287,21 @@ describe('`cms generate` and the launcher', () => {
     expect(first.stdout).toContain('cms: wrote cms.mjs')
     expect(await readFile(join(folder, LAUNCHER_FILE), 'utf8')).toBe(text(ABOVE))
 
-    // A command that then appears nearer is not the one the file names.
+    // A command that then appears nearer, in a folder between, is not taken.
     await install('apps', 'one that is nearer')
-    await install('apps/site', 'a copy in the site')
     const again = real(join(folder, LAUNCHER_FILE), ['generate'])
     expect(again.stderr).toBe('')
     expect(again.stdout.trim()).toBe('cms: up to date')
     expect(await readFile(join(folder, LAUNCHER_FILE), 'utf8')).toBe(text(ABOVE))
+
+    // Once the site has its own install, the line is put back to it, by the first generate
+    // through the file: the line doesn't confirm itself (round six's k4 F1).
+    await mkdir(join(folder, 'node_modules', '@otwdesign'), { recursive: true })
+    await symlink(CLI, join(folder, 'node_modules', '@otwdesign', 'cli'))
+    const own = real(join(folder, LAUNCHER_FILE), ['generate'])
+    expect(own.stderr).toBe('')
+    expect(own.stdout).toContain('cms: wrote cms.mjs')
+    expect(await readFile(join(folder, LAUNCHER_FILE), 'utf8')).toBe(TEXT)
   }, 60_000)
 
   it('never writes through a link, to a file that is there or to one that isn’t', async () => {
@@ -350,5 +363,23 @@ describe('`cms generate` and the launcher', () => {
     expect(await readFile(here('../../create-otw-cms/template/cms.mjs'), 'utf8')).toBe(TEXT)
     expect(await readFile(here('../../../apps/web/cms.mjs'), 'utf8')).toBe(TEXT)
     expect(CMS_WRITTEN).toBe('node cms.mjs')
+  })
+})
+
+describe('`cms generate` run from a folder above a site that has its own install', () => {
+  it('names the site’s own, never the one that is running it (round six’s k4, finding 1)', async () => {
+    // The workspace's command (this program, linked into the top folder) runs generate for
+    // the member: the member's own install is the one its launcher names, once it has one.
+    await mkdir(join(top, 'node_modules', '@otwdesign'), { recursive: true })
+    await symlink(CLI, join(top, 'node_modules', '@otwdesign', 'cli'))
+    await write('apps/site/cms.config.json', '{"plugins":[]}')
+    await mkdir(join(top, 'apps', 'site', 'src', 'app'), { recursive: true })
+    const folder = join(top, 'apps', 'site')
+    expect(pathToRunning(folder)).toBe(ABOVE)
+    await generate({ root: folder })
+    expect(await readFile(join(folder, LAUNCHER_FILE), 'utf8')).toBe(text(ABOVE))
+    await install('apps/site', 'the site’s own')
+    await generate({ root: folder })
+    expect(await readFile(join(folder, LAUNCHER_FILE), 'utf8')).toBe(TEXT)
   })
 })

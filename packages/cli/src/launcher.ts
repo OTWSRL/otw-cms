@@ -61,6 +61,11 @@ export function namedBy(lines: readonly string[]): string | null {
   return named !== undefined && NAMED.test(named) ? named : null
 }
 
+/** Whether the site at `root` has the command in its own `node_modules`. */
+export function hasOwnInstall(root: string): boolean {
+  return existsSync(join(resolve(root), ...COMMAND_PATH.split('/')))
+}
+
 /** This program's own file, as the disk has it: links followed. */
 function running(): string {
   return realpathSync(fileURLToPath(new URL('../bin/cms.js', import.meta.url)))

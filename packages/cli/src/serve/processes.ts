@@ -81,9 +81,10 @@ export async function startRelease(
 
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
-    if (child.exitCode !== null) {
+    // A release killed by a signal has no exit code, only the signal: ended all the same.
+    if (child.exitCode !== null || child.signalCode !== null) {
       throw new Error(
-        `The release ${release.id} exited (code ${child.exitCode}) before it answered.`,
+        `The release ${release.id} exited (${child.signalCode ?? `code ${child.exitCode}`}) before it answered.`,
       )
     }
     if (await answers(port)) {

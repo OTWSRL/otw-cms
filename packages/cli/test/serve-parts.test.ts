@@ -1,6 +1,7 @@
 import {
   access,
   chmod,
+  link,
   mkdir,
   mkdtemp,
   readdir,
@@ -220,6 +221,17 @@ describe('a release’s launcher', () => {
     await rm(join(dir, 'cms.mjs'))
     await writeBack({ site: dir, manager: 'npm', releasesDir: '' }, release, [])
     expect(await readFile(join(dir, 'cms.mjs'), 'utf8')).toBe(launcher())
+
+    // An older launcher that is a second name of a file elsewhere (a hard link): replaced by
+    // a file of its own, the other name keeping what it held (round six's k4, finding 8).
+    const outside = join(root, 'outside.mjs')
+    const older = `${MARKER}\n// older, linked\nconst COMMAND = '${COMMAND_PATH}'\n`
+    await writeFile(outside, older)
+    await rm(join(dir, 'cms.mjs'))
+    await link(outside, join(dir, 'cms.mjs'))
+    await writeBack({ site: dir, manager: 'npm', releasesDir: '' }, release, [])
+    expect(await readFile(join(dir, 'cms.mjs'), 'utf8')).toBe(launcher())
+    expect(await readFile(outside, 'utf8')).toBe(older)
   })
 })
 
@@ -449,6 +461,17 @@ describe('startRelease', () => {
     await expect(
       startRelease(silent, () => {}, { env: {}, output: () => {}, timeoutMs: 1_000, graceMs: 500 }),
     ).rejects.toThrow('did not answer within 1 seconds')
+  })
+
+  it('is given up on at once when a signal kills the release, not after the whole wait', async () => {
+    // Killed while it starts (out of memory, an operator's kill): it has no exit code, only
+    // the signal, and visitors of the embedded database wait for nothing (round six's K3-11).
+    const killed = await release(`process.kill(process.pid, 'SIGKILL')`)
+    const start = Date.now()
+    await expect(
+      startRelease(killed, () => {}, { env: {}, output: () => {}, timeoutMs: 30_000 }),
+    ).rejects.toThrow('The release r1 exited (SIGKILL) before it answered.')
+    expect(Date.now() - start).toBeLessThan(10_000)
   })
 })
 

@@ -1,7 +1,7 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { createServer, type Server } from 'node:http'
+import { createServer, get, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -65,16 +65,50 @@ describe('what a release is started with', () => {
     // A release started with them reads a visitor from what cms serve writes.
     const read = fromConnection('127.0.0.1', () =>
       readAddress(
-        new Headers({ 'x-real-ip': '203.0.113.7' }),
+        new Headers({ 'x-real-ip': '1.2.3.7' }),
         env.CMS_TRUST_PROXY === '1',
         addressHeaderName(env.CMS_ADDRESS_HEADER),
       ),
     )
-    expect(read).toMatchObject({ address: '203.0.113.7', visitor: true })
+    expect(read).toMatchObject({ address: '1.2.3.7', visitor: true })
   })
 })
 
 describe('the public proxy', () => {
+  it('takes the word of a CDN it was told the ranges of, and of no other connection', async () => {
+    const live = await release()
+    const server = publicProxy(
+      { CMS_TRUST_PROXY: '173.245.48.0/20', CMS_ADDRESS_HEADER: 'cf-connecting-ip' },
+      () => live,
+      () => {},
+    )
+    // Where each connection comes from, as the proxy sees it: this Mac has no other address
+    // to connect from.
+    let from = '173.245.48.9'
+    server.prependListener('connection', (socket) =>
+      Object.defineProperty(socket, 'remoteAddress', { value: from }),
+    )
+    const port = await listen(server)
+    const ask = () =>
+      new Promise<{ realIp: string }>((resolve, reject) => {
+        get(
+          { host: '127.0.0.1', port, agent: false, headers: { 'cf-connecting-ip': '1.2.3.9' } },
+          (response) => {
+            let body = ''
+            response.on('data', (chunk) => (body += chunk))
+            response.on('end', () => resolve(JSON.parse(body)))
+          },
+        ).on('error', reject)
+      })
+    // The CDN: its word.
+    expect((await ask()).realIp).toBe('1.2.3.9')
+    // A private network, once ranges are named, is not the proxy; nor is the internet.
+    from = '10.0.0.5'
+    expect((await ask()).realIp).toBe('10.0.0.5')
+    from = '5.6.7.8'
+    expect((await ask()).realIp).toBe('5.6.7.8')
+  })
+
   it('is handed the header the operator named for cms serve, and believes it', async () => {
     const live = await release()
     const said: string[] = []
@@ -86,10 +120,10 @@ describe('the public proxy', () => {
       ),
     )
     const answer = await fetch(`http://127.0.0.1:${port}/`, {
-      headers: { 'x-forwarded-for': '6.6.6.6, 203.0.113.7' },
+      headers: { 'x-forwarded-for': '6.6.6.6, 1.2.3.7' },
     }).then((response) => response.json())
     // Read from the named header of a proxy on this machine: the last address in it.
-    expect(answer.realIp).toBe('203.0.113.7')
+    expect(answer.realIp).toBe('1.2.3.7')
     expect(said).toEqual([])
   })
 
@@ -146,7 +180,7 @@ describe('the public proxy', () => {
         (line) => said.push(line),
       ),
     )
-    await fetch(`http://127.0.0.1:${port}/`, { headers: { 'x-real-ip': '203.0.113.7' } })
+    await fetch(`http://127.0.0.1:${port}/`, { headers: { 'x-real-ip': '1.2.3.7' } })
     expect(said).toEqual([expect.stringContaining('CMS_ADDRESS_HEADER names no header')])
   })
 })
@@ -207,10 +241,11 @@ http
     }
     await write('fake-next/package.json', '{"name":"next","version":"16.4.6"}')
     await write('fake-next/dist/bin/next', STAND_IN)
-    // The CMS as each site has it installed: of this program's own version, and of one
-    // from before its rules for visitors' addresses.
+    // The CMS as each site has it installed: of a release with today's rules for visitors'
+    // addresses, and of one from before them. (This checkout's own packages still say the
+    // last release's number, and are taken for it.)
     const sites: [site: string, installed: string][] = [
-      ['site', version],
+      ['site', '1.26.0'],
       ['older', '1.24.0'],
     ]
     for (const [site, installed] of sites) {
@@ -277,7 +312,7 @@ http
       // This test's connection is from this machine: itself while it carries nothing of a
       // proxy's, and nobody's once it does, which is said through cms serve's own output.
       expect(who.realIp).toBe('127.0.0.1')
-      expect((await ask('/', { 'x-real-ip': '203.0.113.7' })).realIp).toBe('100::1')
+      expect((await ask('/', { 'x-real-ip': '1.2.3.7' })).realIp).toBe('100::1')
       expect(output()).toContain('CMS_ADDRESS_HEADER names no header')
       expect(output()).not.toContain('from before 1.26.0')
     },
@@ -285,13 +320,13 @@ http
 
   it('reads a proxy in front of it from its environment', { timeout: 150_000 }, async () => {
     const proxied = await serving({ CMS_TRUST_PROXY: '1', CMS_ADDRESS_HEADER: 'x-forwarded-for' })
-    expect(await proxied.ask('/', { 'x-forwarded-for': '6.6.6.6, 203.0.113.7' })).toMatchObject({
-      realIp: '203.0.113.7',
-      forwardedFor: '203.0.113.7',
+    expect(await proxied.ask('/', { 'x-forwarded-for': '6.6.6.6, 1.2.3.7' })).toMatchObject({
+      realIp: '1.2.3.7',
+      forwardedFor: '1.2.3.7',
     })
     // A setting of an earlier draft of this version means nothing, to cms serve or a release.
     const once = await serving({ CMS_DIRECT: '1' })
-    expect(await once.ask('/', { 'x-forwarded-for': '203.0.113.7' })).toMatchObject({
+    expect(await once.ask('/', { 'x-forwarded-for': '1.2.3.7' })).toMatchObject({
       realIp: '100::1',
     })
     expect(once.output()).not.toContain('CMS_DIRECT')
@@ -311,7 +346,7 @@ http
         'cms: This release is from before 1.26.0 and has none of its rules for visitors’ addresses.',
       )
       expect((await older.ask('/')).realIp).toBe('100::1')
-      expect((await older.ask('/', { 'x-real-ip': '203.0.113.7' })).realIp).toBe('100::1')
+      expect((await older.ask('/', { 'x-real-ip': '1.2.3.7' })).realIp).toBe('100::1')
       expect((await older.ask('/', { 'x-real-ip': '127.0.0.1' })).forwardedFor).toBe('100::1')
     },
   )

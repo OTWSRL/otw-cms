@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { copyFile, cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { Env, PackageChange } from '@otwdesign/core'
-import { MARKER, removeRoute, replaceFile } from '../generate.ts'
+import { isManaged, MARKER, removeRoute, replaceFile } from '../generate.ts'
 import { backUp } from '../migrate.ts'
 import { CMS_WRITTEN, COMMAND_PATH, LAUNCHER_FILE, launcherLines } from '../launcher.ts'
 import { launcherNames, launcherState } from '../site-check.ts'
@@ -232,8 +232,7 @@ async function managedFiles(root: string, dir = root): Promise<string[]> {
     if (!isSource(root, path)) continue
     if (entry.isDirectory()) found.push(...(await managedFiles(root, path)))
     else if (/\.tsx?$/.test(entry.name)) {
-      const head = (await readFile(path, 'utf8')).slice(0, MARKER.length)
-      if (head === MARKER) found.push(relative(root, path))
+      if (isManaged(await readFile(path, 'utf8'))) found.push(relative(root, path))
     }
   }
   return found
@@ -267,7 +266,7 @@ export async function writeBack(
   for (const file of released) {
     const target = join(site, file)
     const current = await readFile(target, 'utf8').catch(() => null)
-    if (current !== null && !current.startsWith(MARKER)) continue
+    if (current !== null && !isManaged(current)) continue
     await mkdir(dirname(target), { recursive: true })
     await copyFile(join(release.dir, file), target)
   }
@@ -286,7 +285,7 @@ export async function writeBack(
  */
 async function launcherBack(site: string, dir: string): Promise<void> {
   const released = await readFile(join(dir, LAUNCHER_FILE), 'utf8').catch(() => null)
-  if (!released?.startsWith(MARKER) || (await launcherState(site)) === 'theirs') return
+  if (released === null || !isManaged(released) || (await launcherState(site)) === 'theirs') return
   const named = await launcherNames(site)
   if (named !== null && named !== COMMAND_PATH) return
   if ((await readFile(join(site, LAUNCHER_FILE), 'utf8').catch(() => null)) === released) return

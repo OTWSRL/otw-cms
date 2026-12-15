@@ -1,5 +1,6 @@
 import { subscribe } from 'node:diagnostics_channel'
 import { isIP } from 'node:net'
+import { proxyTrust, type ProxyTrust } from './proxy-trust'
 import {
   context,
   createContextKey,
@@ -210,14 +211,30 @@ export function noteConnection(headers: object, address: string): void {
   connections.set(headers, connectionNote(address, headers))
 }
 
+/** What Node hands over as a request starts, as far as the address of its connection goes. */
+export interface StartedSocket {
+  remoteAddress?: unknown
+  server?: { address?: () => unknown }
+}
+
+/**
+ * The address of the connection a request arrived on, as noted. A unix socket has none, and
+ * only this machine reaches one (a proxy beside the site, through a file): it is noted as this
+ * machine, `::1`.
+ */
+export function socketAddress(socket: StartedSocket | undefined): string | undefined {
+  if (typeof socket?.remoteAddress === 'string' && socket.remoteAddress !== '') {
+    return socket.remoteAddress
+  }
+  return typeof socket?.server?.address?.() === 'string' ? '::1' : undefined
+}
+
 function watchConnections(): void {
   if (watching) return
   watching = true
   subscribe('http.server.request.start', (message) => {
-    const request = (
-      message as { request?: { headers?: object; socket?: { remoteAddress?: string } } }
-    ).request
-    const address = request?.socket?.remoteAddress
+    const request = (message as { request?: { headers?: object; socket?: StartedSocket } }).request
+    const address = socketAddress(request?.socket)
     if (request?.headers && address) noteConnection(request.headers, address)
   })
 }
@@ -342,7 +359,7 @@ function addressOf(incoming: Incoming | undefined, wants: RequestWants): string 
   const { address: connection, forwardedFor } = readConnectionNote(
     typeof carrier === 'object' && carrier !== null ? connections.get(carrier) : undefined,
   )
-  if (wants.proxied) {
+  if (wants.proxied && (wants.trusts ?? proxyTrust())(connection)) {
     const said = addressSaid(
       (name) => wholeHeader(incoming, name),
       wants.addressHeader ?? null,
@@ -361,6 +378,8 @@ export interface RequestWants {
   proxied: boolean
   /** The one header the operator says the proxy writes the address in, when they named one. */
   addressHeader?: string | null
+  /** Which connections that proxy's word is taken from: see `ProxyTrust`. */
+  trusts?: ProxyTrust
 }
 
 /** The header names a listener may be handed, lower-cased; throws for one it may not. */
