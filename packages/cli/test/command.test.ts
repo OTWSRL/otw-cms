@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -64,11 +65,11 @@ describe('what the project ships', () => {
 })
 
 describe('the program itself', () => {
-  const run = (args: string[], cwd: string) =>
+  const run = (args: string[], cwd: string, env: Record<string, string> = {}) =>
     spawnSync(process.execPath, [BIN, ...args], {
       cwd,
       encoding: 'utf8',
-      env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '' },
+      env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', ...env },
     })
 
   it('says how it is started, and warns of the name that is someone else’s', () => {
@@ -131,8 +132,57 @@ describe('the program itself', () => {
       expect(own.stderr.trim().split('\n')).toEqual([
         expect.stringContaining('this folder has a cms.mjs that is not the launcher'),
       ])
+      // With scripts still the scaffolder's, it points them at the command, not at that file.
+      await writeFile(
+        join(site, 'package.json'),
+        JSON.stringify({ name: 'site', scripts: { build: 'cms generate && next build' } }),
+      )
+      const pointed = run(['generate'], site)
+      expect(pointed.stdout).toContain(
+        'Point it at the command yourself: node node_modules/@otwdesign/cli/bin/cms.js generate.',
+      )
+      expect(pointed.stdout).not.toContain('Run `node cms.mjs update`')
     } finally {
       await rm(site, { recursive: true, force: true })
     }
   })
+
+  it('finishes an install an earlier run owes, before anything else it was asked', async () => {
+    const site = await mkdtemp(join(tmpdir(), 'cms-owed-'))
+    try {
+      await writeFile(join(site, 'cms.config.json'), '{"plugins":[]}')
+      await writeFile(
+        join(site, 'package.json'),
+        JSON.stringify({ name: 'site', dependencies: { 'nowhere-to-be-found': '1.0.0' } }),
+      )
+      const owed = join(site, 'node_modules', '.cache', 'otw-cms', 'install-owed')
+      await mkdir(join(owed, '..'), { recursive: true })
+      await writeFile(owed, 'owed\n')
+      // npm reaches nothing: the install that is owed fails again.
+      const offline = {
+        npm_config_registry: 'http://127.0.0.1:9/',
+        npm_config_offline: 'true',
+        npm_config_cache: join(site, '.npm-cache'),
+        npm_config_update_notifier: 'false',
+      }
+      // Asked to change nothing, it says what is owed and what finishes it.
+      const check = run(['update', '--check'], site, offline)
+      expect(check.stdout).toContain(
+        'cms: an earlier update wrote package.json and its install did not finish. `node cms.mjs update` finishes it first, with npm install',
+      )
+      expect(existsSync(owed)).toBe(true)
+      // A plugin's command finishes it before it plans anything.
+      const plugin = run(['plugin', 'remove', '@acme/forum'], site, offline)
+      expect(plugin.stdout).toContain(
+        'cms: an earlier update wrote package.json and its install did not finish. Finishing it first.',
+      )
+      expect(plugin.stdout).toContain('cms: installing with npm')
+      expect(plugin.status).toBe(1)
+      expect(plugin.stderr).toContain('the install for it did not finish')
+      expect(plugin.stderr).not.toContain('is not an installed plugin')
+      expect(existsSync(owed)).toBe(true)
+    } finally {
+      await rm(site, { recursive: true, force: true })
+    }
+  }, 60_000)
 })

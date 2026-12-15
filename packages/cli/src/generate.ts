@@ -392,8 +392,8 @@ async function launcherPath(root: string): Promise<string> {
   if (running) return running
   const target = join(root, LAUNCHER_FILE)
   if (await notAFile(target)) return COMMAND_PATH
-  const lines = ((await readIfExists(target)) ?? '').split('\n')
-  return (lines[0] === MARKER ? namedBy(lines.slice(1, -1)) : null) ?? COMMAND_PATH
+  // An owner's file of that name is kept, whatever it says: only this program's is rewritten.
+  return namedBy(((await readIfExists(target)) ?? '').split('\n')) ?? COMMAND_PATH
 }
 
 async function anyExists(root: string, paths: readonly string[]): Promise<boolean> {

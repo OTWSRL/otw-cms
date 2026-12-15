@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { MARKER } from '../src/generate.ts'
 import { COMMAND_PATH, launcherLines } from '../src/launcher.ts'
@@ -227,6 +228,18 @@ describe('the site’s cms.mjs', () => {
     expect(await commandFile(root)).toBe(join(root, ...COMMAND_PATH.split('/')))
     await write('apps/site/cms.mjs', [MARKER, ...launcherLines(ABOVE), ''].join('\n'))
     const site = join(root, 'apps', 'site')
+    expect(await installFolders(site)).toEqual([site, root])
+    expect(await commandFile(site)).toBe(join(root, ...COMMAND_PATH.split('/')))
+  })
+
+  it('takes the folder of the command that runs it, where the site has no launcher yet', async () => {
+    // The first run by its path, in a workspace that keeps its packages in its root: this
+    // program, installed in the folder above, is the one running.
+    const cli = fileURLToPath(new URL('..', import.meta.url))
+    await mkdir(join(root, 'node_modules', '@otwdesign'), { recursive: true })
+    await symlink(cli, join(root, 'node_modules', '@otwdesign', 'cli'))
+    const site = join(root, 'apps', 'site')
+    await mkdir(site, { recursive: true })
     expect(await installFolders(site)).toEqual([site, root])
     expect(await commandFile(site)).toBe(join(root, ...COMMAND_PATH.split('/')))
   })
@@ -475,6 +488,23 @@ describe('findMentions', () => {
     expect(places).not.toContain('docs/page-200.md:1')
     expect(left).toContain('docs/ (60 files after its first 200)')
     expect(left).toContain('locales/ (60 files after its first 200)')
+  })
+
+  it('stops at a bound for the whole site, and names the folders it did not look into', async () => {
+    // Two thousand folders and more, before the one that holds a line.
+    await Promise.all(
+      Array.from({ length: 2100 }, (_, i) => mkdir(join(root, `f${String(i).padStart(4, '0')}`))),
+    )
+    await write('zz/deploy.sh', 'npx cms migrate\n')
+    const start = performance.now()
+    const { found, left } = await findMentions(root)
+    expect(performance.now() - start).toBeLessThan(5000)
+    expect(found).toEqual([])
+    expect(left).toContain('zz/ (not looked into: this site holds more than is read at once)')
+    expect(left).toContain('f2099/ (not looked into: this site holds more than is read at once)')
+    expect(left).not.toContain(
+      'f0010/ (not looked into: this site holds more than is read at once)',
+    )
   })
 
   it('looks six folders down, and names the folder it stopped at', async () => {

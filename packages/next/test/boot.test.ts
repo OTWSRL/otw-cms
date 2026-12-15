@@ -209,6 +209,11 @@ describe('bootSite', () => {
             expect(await site.ask(office.key, '127.0.0.1', { 'x-real-ip': '100::1' }), told).toBe(
               403,
             )
+            // Why, for the operator: under cms serve, its own log and its environment.
+            const why = said.mock.calls.map(([line]) => String(line)).join('\n')
+            if (env.CMS_SUPERVISOR_URL) {
+              expect(why).toContain('because cms serve did not name the visitor')
+            }
             expect(
               await site.ask(office.key, '127.0.0.1', { 'x-forwarded-for': '203.0.113.9' }),
               told,

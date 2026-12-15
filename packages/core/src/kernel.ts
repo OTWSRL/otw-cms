@@ -784,9 +784,8 @@ async function boot(
    * a key that is good "only from the server" to everyone.
    */
   const addressToAllow = (request: Request): string | null => {
-    const read = addressOf(request)
-    sayUntoldProxy(request, read)
-    const answer = addressForList(read)
+    // A refusal says itself why (`keyRefusedByAddress()`), a proxy nobody named included.
+    const answer = addressForList(addressOf(request))
     return 'address' in answer ? answer.address : null
   }
   /** When each reason was last said: one of them must not keep the other out of the log. */

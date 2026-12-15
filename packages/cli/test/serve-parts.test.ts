@@ -1,6 +1,17 @@
-import { access, chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import {
+  access,
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { MARKER } from '../src/generate.ts'
 import { COMMAND_PATH, launcherLines } from '../src/launcher.ts'
@@ -170,6 +181,13 @@ describe('a release’s launcher', () => {
       const manifest = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8'))
       manifest.scripts.typecheck = 'cms generate && next typegen && tsc --noEmit'
       await writeFile(join(dir, 'package.json'), json(manifest))
+      // As under cms serve: this program is the site's own install, three folders above the
+      // release it builds.
+      await mkdir(join(dir, 'node_modules', '@otwdesign'), { recursive: true })
+      await symlink(
+        fileURLToPath(new URL('..', import.meta.url)),
+        join(dir, 'node_modules', '@otwdesign', 'cli'),
+      )
       const release = await buildRelease(
         { site: dir, manager: 'npm', releasesDir: join(dir, '.cms', 'releases') },
         'r1',

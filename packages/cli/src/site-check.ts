@@ -76,7 +76,7 @@ export function scriptsByName(manifest: ManifestLike): string[] {
   const scripts: unknown = manifest.scripts
   if (typeof scripts !== 'object' || scripts === null) return []
   return Object.entries(scripts)
-    .filter(([name, value]) => SCAFFOLDED.has(name) && value === scaffolded(name, 'cms'))
+    .filter(([name, value]) => value === scaffolded(name, 'cms'))
     .map(([name]) => name)
 }
 
