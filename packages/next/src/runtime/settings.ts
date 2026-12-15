@@ -92,7 +92,7 @@ export function proxySettings(env: Env): ProxySettings {
   // Vercel is told what changed where its start is logged, before a visitor finds out.
   if (env.VERCEL === '1' && !trustProxy) {
     notices.push(
-      'VERCEL=1, and the site was told of no proxy. Since 1.26.0 Vercel is set up like any proxy and is no longer read by that variable: set CMS_TRUST_PROXY=1 and CMS_ADDRESS_HEADER in the project’s environment variables (Hosting › Vercel names the header). Until then every visitor is counted as one and they share each rate limit, sign-in’s included. On a server of your own, take VERCEL out of the environment.',
+      'VERCEL=1, and the site was told of no proxy. Since 1.26.0 Vercel is set up like any proxy and is no longer read by that variable: set CMS_TRUST_PROXY=1 and CMS_ADDRESS_HEADER=x-real-ip in the project’s environment variables: Vercel writes X-Real-IP itself, with the visitor’s address, on every request. Until then every visitor is counted as one and they share each rate limit, sign-in’s included. On a server of your own, take VERCEL out of the environment.',
     )
   }
   const underServe = Boolean(env.CMS_SUPERVISOR_URL && env.CMS_SUPERVISOR_TOKEN)

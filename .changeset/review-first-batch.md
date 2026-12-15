@@ -196,9 +196,12 @@ shared one count.
 - **Vercel is set up like any proxy.** `VERCEL=1` used to switch `X-Forwarded-For` on by
   itself. That variable travels in environment files to servers that are not Vercel, where
   the header is a visitor's to write. It is no longer read. **On Vercel, set
-  `CMS_TRUST_PROXY=1` and `CMS_ADDRESS_HEADER`** (the handbook's Hosting pages name the
-  header) in the project's environment variables: until you do, every visitor is counted as
-  one and they share each rate limit, sign-in's included, and the site says so when it starts.
+  `CMS_TRUST_PROXY=1` and `CMS_ADDRESS_HEADER=x-real-ip`** in the project's environment
+  variables. Vercel writes `X-Real-IP` itself on every request, with the visitor's own
+  address, whatever the visitor sent (read on a real deployment). Not `x-forwarded-for`
+  there: nothing on Vercel notes whether a request arrived with it, so the site never
+  believes it. Until you set both, every visitor is counted as one and they share each rate
+  limit, sign-in's included, and the site says so when it starts.
 - The site says what is wrong with these settings when its server starts: no header named, a
   header named without `CMS_TRUST_PROXY`, a `CMS_TRUST_PROXY` that isn't `1` or `true`, a
   name that isn't one, `VERCEL=1` with no proxy told of. (A site whose own instrumentation

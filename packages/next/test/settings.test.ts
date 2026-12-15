@@ -95,7 +95,7 @@ describe('proxySettings', () => {
     const { notices } = proxySettings({ VERCEL: '1' })
     expect(notices).toEqual([
       expect.stringMatching(
-        /^VERCEL=1, and the site was told of no proxy\. Since 1\.26\.0 Vercel is set up like any proxy.*set CMS_TRUST_PROXY=1 and CMS_ADDRESS_HEADER.*every visitor is counted as one.*On a server of your own, take VERCEL out/,
+        /^VERCEL=1, and the site was told of no proxy\. Since 1\.26\.0 Vercel is set up like any proxy.*set CMS_TRUST_PROXY=1 and CMS_ADDRESS_HEADER=x-real-ip in the project’s environment variables: Vercel writes X-Real-IP itself.*every visitor is counted as one.*On a server of your own, take VERCEL out/,
       ),
     ])
     // Set up, it is a proxy like any other, with nothing more to say.
