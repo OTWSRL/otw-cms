@@ -20,34 +20,42 @@ sites listed `@otwdesign/cli`; and any folder that isn't an installed site.
   has that name beside `cms`, and the package `otw-cms` on npm is the project's own: in a
   folder where no site is installed it says so and runs nothing. The handbook, the admin's
   screens and the command's own messages say `npx otw-cms`.
-- **A file that runs by itself starts the command's file**:
-  `node node_modules/@otwdesign/cli/bin/cms.js …`, in a new site's scripts, Dockerfile and
-  update workflow. A name in `node_modules/.bin` belongs to whichever package put it there
-  last; the file is the CLI's own. (Node still finds what that file imports by name, in the
-  site's folder and then in the folders above: finish an install that was cut short before
-  running anything.)
+- **A file that runs by itself starts `node cms.mjs …`**: a new site's scripts, Dockerfile
+  and update workflow. `cms.mjs` is a small file in the site's root, kept by `cms generate`,
+  that finds the site's own install (its `node_modules`, or the workspace's the site is a
+  member of) and looks nothing up by a name. It works for typing too.
 - New sites list `@otwdesign/cli` under `dependencies`.
-- **A site you have is put right by the program, in two steps.**
+- **What a name still is.** In an installed site a package manager gives a command's name to
+  the package that declared it last, a dependency of a dependency included: a package you add
+  can take `otw-cms`, as one can take `next`. `cms generate`, which every `dev`, `build` and
+  update runs, says so when `otw-cms` or `cms` in the site's `node_modules/.bin` isn't the
+  site's own. `node cms.mjs` is never taken that way. (What the command itself imports, Node
+  still finds by name, in the site's folder and then in the folders above: finish an install
+  that was cut short before running anything.)
+- **A site you have is put right by the program, in steps.**
   1. Update as you always did. The new `cms generate`, which the update runs, then lists every
-     place the site still starts `cms` by its name, by file and line: `package.json`, the
-     Dockerfile, the README, the workflows. It says so again at every `dev` and `build` until
-     none is left.
+     place it finds that still starts `cms` by its name, by file and line: `package.json`,
+     Dockerfiles, compose files, workflows, deploy settings, shell scripts, unit files and
+     READMEs in the site's folder. It says so again at every `dev` and `build` until none is
+     left, and says where it looked: it knows the usual spellings and files, not every one.
   2. Run `npx otw-cms update` once more. With nothing newer to install it still moves
      `@otwdesign/cli` to `dependencies`, installs, and rewrites the four scripts where they are
-     still the ones the site was made with. Under `cms serve`, an update from the admin does
-     the same and says so in the update's log.
-  3. Change the lines it lists and can't change for you: the Dockerfile's
-     `ENTRYPOINT ["node", "node_modules/@otwdesign/cli/bin/cms.js", "migrate"]`, the three
-     lines of `.github/workflows/cms-update.yml`, your README; and what isn't in the site's
-     folder: `ExecStart` in a systemd unit, a deploy script on a server.
+     still the ones the site was made with. (Inside a workspace, run it in the site's folder.)
+     Under `cms serve`, an update from the admin does the same, and its last message on
+     Dashboard › Updates says what it changed and how many lines are left.
+  3. Change the lines it lists and can't change for you (`node cms.mjs migrate` in the
+     Dockerfile's `ENTRYPOINT`, the three lines of `.github/workflows/cms-update.yml`, your
+     README), and what isn't in the site's folder: `ExecStart` in a systemd unit, a deploy
+     script on a server, a host's build settings.
   4. Under `cms serve`: the update from the admin replaces the site, not `cms serve` itself.
      Install in the site's folder and start `cms serve` again, once, so its own half of these
-     fixes runs.
+     fixes runs. Dashboard › Updates says so until you have.
   5. If a bare `npx cms` or `bunx cms` ever ran where the site's command wasn't installed, on a
      server or on your own machine, the other package ran. Remove it: `rm -rf "$(npm config get
-cache)/_npx"` (`npm cache clean` leaves it), `npm uninstall --global cms` if it was
-     installed for the machine, `bun pm cache rm` for bunx. Then change the database password
-     and `CMS_SECRET` that were in that environment.
+cache)/_npx"` (`npm cache clean` leaves it), `bun pm cache rm` for bunx, and wherever it
+     was installed for the whole machine `npm uninstall --global cms`, `pnpm remove --global
+cms`, `yarn global remove cms` or `bun remove --global cms`. Then change the database
+     password and `CMS_SECRET` that were in that environment.
 
 **A form posted inside a frame is refused.** Frame headers alone could not keep a visitor's
 click from being led onto a button inside another site's frame: a site's own `proxy.ts` writes
@@ -86,12 +94,12 @@ document. So the door that acts refuses what it can tell.
   refused; a button that acts by script is not. Free pages only for a site you trust, and
   none that carry such a button.
 
-**Behind a proxy, name the header it writes.** With `CMS_TRUST_PROXY` set and no
-`CMS_ADDRESS_HEADER`, the site used to work out which of `X-Forwarded-For` and `X-Real-IP` its
-proxy wrote. It can't: a proxy writes one and passes the other on as the visitor wrote it,
-Next.js fills `X-Forwarded-For` in itself, a tunnel in front writes neither. Each rule that
-tried (1.24.0, 1.24.1, 1.25.0) ended by believing a header a visitor wrote, or nobody: in 1.25.0
-every visitor behind a proxy that writes only `X-Real-IP` shared one count.
+**Behind a proxy, name the header it writes. With none, say so.** With `CMS_TRUST_PROXY` set
+and no `CMS_ADDRESS_HEADER`, the site used to work out which of `X-Forwarded-For` and
+`X-Real-IP` its proxy wrote. It can't: a proxy writes one and passes the other on as the
+visitor wrote it, Next.js fills `X-Forwarded-For` in itself, a tunnel in front writes neither.
+Each rule that tried (1.24.0, 1.24.1, 1.25.0) ended by believing a header a visitor wrote, or
+nobody: in 1.25.0 every visitor behind a proxy that writes only `X-Real-IP` shared one count.
 
 - **No header is believed unless `CMS_ADDRESS_HEADER` names it.** Without it every visitor is
   counted as the proxy: they share each rate limit (a plugin's routes and forms, wrong API
@@ -100,32 +108,38 @@ every visitor behind a proxy that writes only `X-Real-IP` shared one count.
   `x-forwarded-for` where your proxy writes that (most do; its last address is read),
   `x-real-ip` where it writes that, or your platform's own. Name a header your proxy sets on
   every request: one it only passes on is the visitor's to write.
-- **An API key that is only good from some addresses**, behind a proxy the site was told of,
-  is asked about the caller's address as that proxy reports it and never about the proxy's
-  own: while no header is named, or on a request that came without the named one, such a key
-  is refused. (Taken for the caller's, the proxy's address would have let every visitor use a
-  key that is good "only from the server".) Two things follow, and the key's screen says so: a
-  key for the server itself (`127.0.0.1`) no longer works behind a trusted proxy or under
-  `cms serve`, where a request from the machine can't be told from the proxy's; and behind a
-  proxy the site was **not** told of (only a Site address set), a list is still asked about
-  the proxy's address, as before. Tell the site of its proxy.
 - `x-forwarded-for` is told apart from the framework's own: Next.js writes that header itself,
   with the connection's address, on a request that came without one, so behind a proxy that
   doesn't write it the header named itself as the visitor. Whether a request arrived with the
   header is now noted before the framework touches it.
+- **An API key's "Only from" list is asked about the caller, never about a proxy.**
+  - Behind a proxy the site trusts, that is the address the proxy reports in the named header.
+    While no header is named, or on a request that came without it, a key with a list is
+    refused. (Taken for the caller's, the proxy's address let every visitor use a key that is
+    good "only from the server".)
+  - **A list can name this server (`127.0.0.1`) or a private network (`10.…`, `192.168.…`)
+    only once the site knows what stands in front of it**: `CMS_TRUST_PROXY=1` with
+    `CMS_ADDRESS_HEADER` behind a proxy, or the new **`CMS_DIRECT=1`** where callers reach the
+    site with nothing in front. Until then a proxy nobody told the site of would connect from
+    exactly such an address, with every caller behind it. **A key you have with such a list
+    stops working until you set one of the two**; the site's log says so when it refuses one,
+    and the key's screen won't make another.
+  - A key for the server itself, used by a script on that server, works only with
+    `CMS_DIRECT=1`. Behind a trusted proxy, and under `cms serve`, a request from the machine
+    can't be told from the proxy's.
 - The site says what is wrong with these settings when its server starts, before any request:
   no header named, a header named without `CMS_TRUST_PROXY`, a `CMS_TRUST_PROXY` that isn't
-  `1` or `true`, a name that isn't one, a `VERCEL=1` brought from Vercel in an environment
-  file. Where a rate limit or a key's list is asked: once a minute at most when the named
-  header isn't on a request, and when requests look as if a proxy the site wasn't told of
-  passed them on.
+  `1` or `true`, a name that isn't one, `CMS_DIRECT` beside a proxy, a `VERCEL=1` brought from
+  Vercel in an environment file. Where a rate limit or a key's list is asked: once a minute
+  at most when the named header isn't on a request, and when requests look as if a proxy the
+  site wasn't told of passed them on.
 - **With a proxy in front of `cms serve`**, one on the same machine included: set
   `CMS_ADDRESS_HEADER` in the environment of `cms serve`. Where `cms serve` doesn't know the
   visitor it tells the site "nobody" (an address no visitor has), which also keeps a release
   from before this version shut, and it says what stands in the way, again while it lasts.
-  Its releases need nothing set. **After this update, install in the site's folder and start
-  `cms serve` again**: the update from the admin replaces the site and not `cms serve`, and
-  Dashboard › Updates says so until you have.
+  Its releases need nothing set.
 - On Vercel nothing needs setting.
 - A request log's address is read from the header whole (a visitor's own list of 512 characters
   used to push the proxy's entry out of what was read).
+
+Not verified: Windows.

@@ -62,6 +62,7 @@ describe('proxySettings', () => {
       trustProxy: false,
       addressFromProxy: false,
       addressHeader: undefined,
+      direct: false,
       notices: [],
     })
   })
@@ -72,6 +73,7 @@ describe('proxySettings', () => {
         trustProxy: true,
         addressFromProxy: true,
         addressHeader: 'x-real-ip',
+        direct: false,
         notices: [],
       })
     }
@@ -82,6 +84,7 @@ describe('proxySettings', () => {
       trustProxy: false,
       addressFromProxy: true,
       addressHeader: 'x-forwarded-for',
+      direct: false,
       notices: [],
     })
     // The operator's own name wins there too.
@@ -100,6 +103,7 @@ describe('proxySettings', () => {
       trustProxy: false,
       addressFromProxy: false,
       addressHeader: undefined,
+      direct: false,
       notices: [expect.stringContaining('an environment brought from Vercel, not Vercel')],
     })
   })
@@ -136,6 +140,34 @@ describe('proxySettings', () => {
     ).toEqual([
       expect.stringContaining('isn’t a header’s name, and is ignored'),
       expect.stringContaining('CMS_ADDRESS_HEADER names no header'),
+    ])
+  })
+})
+
+describe('CMS_DIRECT', () => {
+  it('is the operator’s word that nothing stands in front of the site', () => {
+    for (const yes of ['1', 'true', ' 1 ']) {
+      expect(proxySettings({ CMS_DIRECT: yes })).toMatchObject({ direct: true, notices: [] })
+    }
+    for (const no of ['', '0', 'false', 'yes']) {
+      expect(proxySettings({ CMS_DIRECT: no }).direct, no).toBe(false)
+    }
+  })
+
+  it('never stands beside a proxy: the proxy is believed, and the site says to take it out', () => {
+    const beside = proxySettings({
+      CMS_DIRECT: '1',
+      CMS_TRUST_PROXY: '1',
+      CMS_ADDRESS_HEADER: 'x-real-ip',
+    })
+    expect(beside.direct).toBe(false)
+    expect(beside.notices).toEqual([
+      expect.stringContaining('CMS_TRUST_PROXY says a proxy of yours does: the proxy is believed'),
+    ])
+    const onVercel = proxySettings({ CMS_DIRECT: '1', VERCEL: '1' })
+    expect(onVercel.direct).toBe(false)
+    expect(onVercel.notices).toEqual([
+      expect.stringContaining('Vercel does: the proxy is believed'),
     ])
   })
 })

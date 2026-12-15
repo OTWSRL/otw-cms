@@ -90,8 +90,16 @@ function saidBy(incoming: IncomingHttpHeaders, named: string | null): string | u
   return addressSaid((name) => one(incoming[name]), named)
 }
 
-/** What `cms serve` tells each release about who is asking: this proxy, in `X-Real-IP`. */
-export const RELEASE_ADDRESS_ENV = { CMS_TRUST_PROXY: '1', CMS_ADDRESS_HEADER: 'x-real-ip' }
+/**
+ * What `cms serve` tells each release about who is asking: this proxy, in `X-Real-IP`. And not
+ * "nothing is in front" (`CMS_DIRECT`), whatever the site's own environment says for the days
+ * it runs without `cms serve`: this proxy is.
+ */
+export const RELEASE_ADDRESS_ENV = {
+  CMS_TRUST_PROXY: '1',
+  CMS_ADDRESS_HEADER: 'x-real-ip',
+  CMS_DIRECT: '',
+}
 
 /** Why a request's visitor isn't known to this proxy, or `null` when it is. */
 export type AddressProblem = 'unnamed' | 'missing' | 'untrusted'

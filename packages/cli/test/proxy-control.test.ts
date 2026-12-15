@@ -328,7 +328,11 @@ describe('what the proxy tells a release about who is asking', () => {
 
   it('tells each release that this proxy says who is asking, in X-Real-IP', () => {
     // A release that isn't told counts every visitor of the site as one.
-    expect(RELEASE_ADDRESS_ENV).toEqual({ CMS_TRUST_PROXY: '1', CMS_ADDRESS_HEADER: 'x-real-ip' })
+    expect(RELEASE_ADDRESS_ENV).toEqual({
+      CMS_TRUST_PROXY: '1',
+      CMS_ADDRESS_HEADER: 'x-real-ip',
+      CMS_DIRECT: '',
+    })
   })
 
   it('is the one header the operator names, whatever else a request carries', () => {

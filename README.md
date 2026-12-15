@@ -131,7 +131,9 @@ the package named `cms` on npm is someone else's.
   With `CMS_TRUST_PROXY`, name the one header the proxy writes each visitor's address in,
   `CMS_ADDRESS_HEADER` (`x-forwarded-for`, `x-real-ip`): without it every visitor is counted as
   the proxy and they share each rate limit. `cms serve` sets both for its releases, and reads
-  `CMS_ADDRESS_HEADER` itself for a proxy in front of it.
+  `CMS_ADDRESS_HEADER` itself for a proxy in front of it. Where nothing is in front, `CMS_DIRECT=1`
+  says so: until the site is told one or the other, an API key's allowed addresses can't name
+  this server or a private network, where an undeclared proxy would connect from.
 - **Adding and removing plugins.** `cms plugin add @acme/forum` and `cms plugin remove` edit
   `package.json` and `cms.config.json`, install and regenerate. From the admin, Plugins › Add
   Plugin lists the packages tagged `otw-cms-plugin` on npm, or takes a package name, and Delete

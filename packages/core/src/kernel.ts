@@ -75,6 +75,7 @@ import {
   clientAddress,
   clientKey,
   fromUntoldProxy,
+  isNear,
   readAddress,
   watchClientAddresses,
   type AddressRead,
@@ -145,7 +146,7 @@ import { consoleLogger, withContext } from './logger'
 import { pendingMigrations, runMigrations } from './migrations'
 import { isBareOrigin, isLoopback, mailOrigin, publicOrigin, type OriginPolicy } from './origins'
 import { apiKeyActions } from './api-key-actions'
-import { createApiKeyService, ScopeStore, type ApiKeyService } from './api-keys'
+import { createApiKeyService, NEAR_ADDRESS_HELP, ScopeStore, type ApiKeyService } from './api-keys'
 import { connectRoutes } from './connect-routes'
 import { createConnectionService, type ConnectionService } from './connections'
 import { createPrivacyService, PrivacyStore, type PrivacyService } from './privacy'
@@ -238,6 +239,13 @@ export interface KernelOptions {
    * server started: the kernel then doesn't say it again at boot.
    */
   addressNoticesSaid?: boolean
+  /**
+   * The operator's word that nothing stands in front of the site (`CMS_DIRECT`): a request's
+   * connection is then the caller's own, from this machine and from a private network too.
+   * Without it, and without a trusted proxy, such a connection may be a proxy's that nobody
+   * told the site of, and nothing is allowed by its address.
+   */
+  directConnections?: boolean
   logger?: Logger
   /** Throw when a plugin fails to boot instead of booting without it. Use in tests and CI. */
   strict?: boolean
@@ -689,6 +697,8 @@ async function boot(
     addressHeader
       ? `the header CMS_ADDRESS_HEADER names (${addressHeader}) held no address`
       : 'CMS_ADDRESS_HEADER names no header'
+  // Told what stands in front of it: a proxy it trusts, or, by the operator's word, nothing.
+  const knowsItsFront = addressFromProxy || options.directConnections === true
   let saidUntold = 0
   /**
    * Said where an address decides something and the request looks as if a proxy nobody told
@@ -696,10 +706,11 @@ async function boot(
    * key's list alike, and only the operator can say whether one is there.
    */
   const sayUntoldProxy = (read: AddressRead) => {
+    if (knowsItsFront) return
     if (!fromUntoldProxy(read, addressFromProxy) || Date.now() - saidUntold < 600_000) return
     saidUntold = Date.now()
     logger.error(
-      `A request arrived with an X-Forwarded-For from ${read.address}, and the site trusts no proxy. If a proxy of yours is in front (nginx, Caddy, a load balancer), every visitor is counted as that proxy: they share each rate limit, and an API key’s allowed addresses are asked about the proxy’s address, not the caller’s. Set CMS_TRUST_PROXY=1 and name the header it writes with CMS_ADDRESS_HEADER (see Hosting › Reverse proxy). If nothing of yours is in front, nothing needs doing.`,
+      `A request arrived with an X-Forwarded-For from ${read.address}, and the site trusts no proxy. If a proxy of yours is in front (nginx, Caddy, a load balancer), every visitor is counted as that proxy and they share each rate limit: set CMS_TRUST_PROXY=1 and name the header it writes with CMS_ADDRESS_HEADER (see Hosting › Reverse proxy). If nothing of yours is in front, say so with CMS_DIRECT=1.`,
     )
   }
   const limited: LimitCheck = async (request, what, limit, how) => {
@@ -750,14 +761,21 @@ async function boot(
   const addressToAllow = (request: Request): string | null => {
     const read = readAddress(request.headers, addressFromProxy, addressHeader)
     sayUntoldProxy(read)
-    return read.visitor ? read.address : null
+    if (!read.visitor || read.address === null) return null
+    // From this machine or a private network, at a site that was told nothing of what stands
+    // in front of it: that is where a proxy nobody declared connects from, with every caller
+    // behind it. Nobody is let in by such an address until the operator says which it is.
+    return !knowsItsFront && isNear(read.address) ? null : read.address
   }
   const keyRefusedByAddress = (request: Request) => {
-    const { visitor } = readAddress(request.headers, addressFromProxy, addressHeader)
-    if (visitor || Date.now() - saidKeyRefused < 60_000) return
+    const read = readAddress(request.headers, addressFromProxy, addressHeader)
+    const untold = read.visitor && read.address !== null && !knowsItsFront && isNear(read.address)
+    if ((read.visitor && !untold) || Date.now() - saidKeyRefused < 60_000) return
     saidKeyRefused = Date.now()
     logger.error(
-      `An API key that is only good from some addresses was refused: behind the proxy the visitor’s address isn’t known, because ${notTheVisitors()}. ${NAME_THE_HEADER}`,
+      untold
+        ? `An API key that is only good from some addresses was refused: the request came from ${read.address}, this server or a private network, and the site was not told what stands in front of it. ${NEAR_ADDRESS_HELP}`
+        : `An API key that is only good from some addresses was refused: behind the proxy the visitor’s address isn’t known, because ${notTheVisitors()}. ${NAME_THE_HEADER}`,
     )
   }
 
@@ -1491,6 +1509,7 @@ async function boot(
     scopes: scopeStore,
     can: (user, capability) => stores.capabilities.can(user, capability as CapabilityName),
     getUser: (id) => users.get(id),
+    knowsItsFront,
   })
   for (const action of apiKeyActions({
     apiKeys,

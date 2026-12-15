@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { BlockList, isIP } from 'node:net'
 import type { ApiKey, ApiScope, ScopeDefinition, User } from '@otwdesign/sdk'
 import { sql } from 'drizzle-orm'
+import { rangeIsNear } from './client-address'
 import type { DatabaseContext } from './database'
 
 /*
@@ -157,7 +158,17 @@ export interface ApiKeyServiceOptions {
   can(user: User, capability: string): boolean
   getUser(id: string): Promise<User | null>
   now?: () => Date
+  /**
+   * Whether the site was told what stands in front of it: a proxy it trusts, or nothing.
+   * Where it wasn't, a connection from this machine or a private network may be a proxy's,
+   * with every caller behind it: a list of allowed addresses can't name such an address.
+   */
+  knowsItsFront?: boolean
 }
+
+/** What an owner is told when a list names such an address and the site can't take it. */
+export const NEAR_ADDRESS_HELP =
+  'The site doesn’t know what stands in front of it, and behind a proxy every caller would come from such an address. Tell it first: CMS_TRUST_PROXY=1 with CMS_ADDRESS_HEADER behind a proxy of yours, or CMS_DIRECT=1 where callers reach the site directly.'
 
 export function createApiKeyService(options: ApiKeyServiceOptions) {
   const { db, scopes } = options
@@ -208,8 +219,13 @@ export function createApiKeyService(options: ApiKeyServiceOptions) {
       ].filter(Boolean)
       if (addresses.length > MAX_ADDRESSES) invalid(`List up to ${MAX_ADDRESSES} addresses.`)
       for (const each of addresses) {
-        if (!parseAddress(each)) {
+        const parsed = parseAddress(each)
+        if (!parsed) {
           invalid(`“${each.slice(0, 60)}” isn’t an address or a range such as 203.0.113.0/24.`)
+        } else if (!options.knowsItsFront && rangeIsNear(parsed.address, parsed.prefix)) {
+          invalid(
+            `“${each.slice(0, 60)}” is this server or a private network. ${NEAR_ADDRESS_HELP}`,
+          )
         }
       }
 

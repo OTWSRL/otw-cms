@@ -7,6 +7,8 @@ import {
   clientKey,
   fromConnection,
   fromUntoldProxy,
+  isNear,
+  rangeIsNear,
   readAddress,
   watchClientAddresses,
 } from '../src/client-address'
@@ -496,6 +498,75 @@ describe('an API route with a rate limit', () => {
     expect(fromUntoldProxy(read(null, true), false)).toBe(false)
     // A site that was told of its proxy has other things said to it.
     expect(fromUntoldProxy(read('127.0.0.1', true), true)).toBe(false)
+  })
+
+  it('knows the addresses of this machine and of private networks, alone and in a range', () => {
+    for (const near of [
+      '127.0.0.1',
+      '127.8.8.8',
+      '10.0.0.5',
+      '172.16.0.1',
+      '172.31.255.255',
+      '192.168.0.1',
+      '169.254.9.9',
+      '100.64.0.1',
+      '::1',
+      'fd12::1',
+      'fe80::1',
+      '::ffff:10.0.0.5',
+    ]) {
+      expect(isNear(near), near).toBe(true)
+    }
+    for (const far of [
+      '203.0.113.7',
+      '172.32.0.1',
+      '100.128.0.1',
+      '8.8.8.8',
+      '2001:db8::1',
+      'no',
+    ]) {
+      expect(isNear(far), far).toBe(false)
+    }
+    // A range is near where it starts inside one, or where one starts inside it.
+    expect(rangeIsNear('10.0.0.0', 8)).toBe(true)
+    expect(rangeIsNear('10.20.0.0', 16)).toBe(true)
+    // 8.0.0.0 to 15.255.255.255 holds 10.0.0.0/8.
+    expect(rangeIsNear('8.0.0.0', 5)).toBe(true)
+    expect(rangeIsNear('0.0.0.0', 0)).toBe(true)
+    expect(rangeIsNear('::', 0)).toBe(true)
+    expect(rangeIsNear('fc00::', 6)).toBe(true)
+    expect(rangeIsNear('::ffff:192.168.0.0', 112)).toBe(true)
+    expect(rangeIsNear('203.0.113.0', 24)).toBe(false)
+    expect(rangeIsNear('11.0.0.0', 8)).toBe(false)
+    expect(rangeIsNear('2001:db8::', 32)).toBe(false)
+  })
+
+  it('says nothing of a proxy nobody told it of once the operator said none is there', async () => {
+    const logger = memoryLogger()
+    const kernel = await createKernel({
+      db: createDb(),
+      logger,
+      strict: true,
+      directConnections: true,
+      plugins: [
+        plugin('shop', {
+          setup(cms) {
+            cms.routes.api({
+              method: 'GET',
+              path: '/try',
+              rateLimit: { limit: 5, windowSeconds: 60 },
+              handler: () => Response.json({ ok: true }),
+            })
+          },
+        }),
+      ],
+    })
+    await fromConnection('127.0.0.1', () =>
+      kernel.handleApi(
+        new Request(`${ORIGIN}/api/p/shop/try`, { headers: { 'x-forwarded-for': '6.6.6.6' } }),
+      ),
+    )
+    expect(logger.entries.filter((entry) => entry.level === 'error')).toEqual([])
   })
 
   it('counts by what the proxy says in the header the site names', async () => {

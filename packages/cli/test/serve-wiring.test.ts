@@ -47,6 +47,8 @@ describe('what a release is started with', () => {
       // Without these two a release counts every visitor of the site as one.
       CMS_TRUST_PROXY: '1',
       CMS_ADDRESS_HEADER: 'x-real-ip',
+      // And never "nothing is in front", whatever the site's own .env says: cms serve is.
+      CMS_DIRECT: '',
       CMS_DATA_DIR: '/site/.data/pglite',
       CMS_UPLOADS_DIR: '/site/.data/uploads',
     })

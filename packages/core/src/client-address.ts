@@ -126,16 +126,48 @@ export function clientKey(address: string | null): string {
     .join(':')}::/64`
 }
 
-// Where a proxy of the site's own would connect from: this machine, or a private network.
+// Where a proxy of the site's own would connect from: this machine, a private network, the
+// addresses a carrier or an overlay network hands out. No visitor from the internet has one.
+const NEAR_RANGES: readonly (readonly [string, number, 'ipv4' | 'ipv6'])[] = [
+  ['127.0.0.0', 8, 'ipv4'],
+  ['10.0.0.0', 8, 'ipv4'],
+  ['172.16.0.0', 12, 'ipv4'],
+  ['192.168.0.0', 16, 'ipv4'],
+  ['169.254.0.0', 16, 'ipv4'],
+  ['100.64.0.0', 10, 'ipv4'],
+  ['::1', 128, 'ipv6'],
+  ['fc00::', 7, 'ipv6'],
+  ['fe80::', 10, 'ipv6'],
+]
 const NEAR = new BlockList()
-NEAR.addSubnet('127.0.0.0', 8, 'ipv4')
-NEAR.addSubnet('10.0.0.0', 8, 'ipv4')
-NEAR.addSubnet('172.16.0.0', 12, 'ipv4')
-NEAR.addSubnet('192.168.0.0', 16, 'ipv4')
-NEAR.addSubnet('169.254.0.0', 16, 'ipv4')
-NEAR.addAddress('::1', 'ipv6')
-NEAR.addSubnet('fc00::', 7, 'ipv6')
-NEAR.addSubnet('fe80::', 10, 'ipv6')
+for (const [address, prefix, family] of NEAR_RANGES) NEAR.addSubnet(address, prefix, family)
+
+/** An IPv4 address written inside IPv6 (`::ffff:10.0.0.1`), as the IPv4 address it is. */
+const plain = (address: string) =>
+  /^::ffff:\d{1,3}(\.\d{1,3}){3}$/i.test(address) ? address.slice(7) : address
+
+/** Whether an address is this machine's or a private network's: where a proxy connects from. */
+export function isNear(address: string): boolean {
+  const text = plain(address)
+  const version = isIP(text)
+  return version !== 0 && NEAR.check(text, version === 4 ? 'ipv4' : 'ipv6')
+}
+
+/**
+ * Whether a range of addresses (`10.0.0.0/8`, or one address) holds any that is near: it
+ * starts inside a near range, or a near range starts inside it.
+ */
+export function rangeIsNear(address: string, prefix: number): boolean {
+  const mapped = plain(address) !== address
+  const text = plain(address)
+  const version = isIP(text)
+  if (version === 0) return false
+  if (isNear(text)) return true
+  const family = version === 4 ? 'ipv4' : 'ipv6'
+  const range = new BlockList()
+  range.addSubnet(text, mapped ? Math.max(0, prefix - 96) : prefix, family)
+  return NEAR_RANGES.some(([start, , its]) => its === family && range.check(start, family))
+}
 
 /**
  * Whether a request looks as one that a proxy nobody told the site of passed on: it arrived
@@ -145,6 +177,5 @@ NEAR.addSubnet('fe80::', 10, 'ipv6')
  */
 export function fromUntoldProxy(read: AddressRead, proxied: boolean): boolean {
   if (proxied || read.forwardedFor !== true || read.address === null) return false
-  const version = isIP(read.address)
-  return version !== 0 && NEAR.check(read.address, version === 4 ? 'ipv4' : 'ipv6')
+  return isNear(read.address)
 }

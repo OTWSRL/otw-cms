@@ -5,7 +5,16 @@ import { describe, expect, it } from 'vitest'
 import { MAX_KEYS_PER_USER } from '../src/api-keys'
 import { fromConnection } from '../src/client-address'
 import type { Kernel } from '../src/kernel'
-import { bootKernel, formPost, memoryLogger, ORIGIN, plugin, redirectOf, signIn } from './helpers'
+import {
+  bootKernel,
+  createDb,
+  formPost,
+  memoryLogger,
+  ORIGIN,
+  plugin,
+  redirectOf,
+  signIn,
+} from './helpers'
 
 declare module '@otwdesign/sdk' {
   interface Capabilities {
@@ -314,8 +323,8 @@ describe('an API key', () => {
         .status,
     ).toBe(200)
 
-    // With no proxy in front the connection is the visitor's own.
-    const direct = await site()
+    // With nothing in front, by the operator's word, the connection is the caller's own.
+    const direct = await site({ plugins: [shop], directConnections: true })
     const third = await direct.make(direct.admin.user, ['shop.orders:read'], allowed)
     expect((await through(direct.kernel, third.key)).status).toBe(200)
     // And where the site trusts no proxy a named header is not read: the visitor wrote it.
@@ -327,6 +336,104 @@ describe('an API key', () => {
       call(alone.kernel, '/orders', fourth.key, { headers: { 'x-real-ip': '203.0.113.9' } }),
     )
     expect(forged.status).toBe(403)
+  })
+})
+
+describe('a list that names this server or a private network', () => {
+  // Behind a proxy nobody told the site of, every caller's connection is the proxy's: from
+  // this machine, or from the private network the proxy stands on. A key good "only from the
+  // server" would let every one of them in. The site can't know whether such a proxy is
+  // there; it can know whether it was told.
+  const NEAR = ['127.0.0.1', '::1', '10.0.0.0/8', '192.168.1.20', '172.16.0.0/12', 'fd00::/8']
+  const from = (kernel: Kernel, key: string, address: string, headers = {}) =>
+    fromConnection(address, () => call(kernel, '/orders', key, { headers }))
+
+  it('can’t be made where the site was told nothing of what stands in front of it', async () => {
+    const { admin, make } = await site()
+    for (const near of [...NEAR, '169.254.1.1', '100.64.0.0/10', '::ffff:127.0.0.1', '0.0.0.0/0']) {
+      await expect(
+        make(admin.user, ['shop.orders:read'], { allowedAddresses: [near] }),
+        near,
+      ).rejects.toMatchObject({
+        code: 'invalid_input',
+        message: expect.stringContaining('is this server or a private network'),
+      })
+    }
+    // The message says how to tell it, either way.
+    await expect(
+      make(admin.user, ['shop.orders:read'], { allowedAddresses: ['203.0.113.7', '10.1.2.3'] }),
+    ).rejects.toThrow(/“10\.1\.2\.3”.*CMS_TRUST_PROXY=1 with CMS_ADDRESS_HEADER.*CMS_DIRECT=1/)
+    // An address of the internet's is a caller's own whatever stands in front, or nobody's:
+    // such a list lets no proxy's address in.
+    const open = await make(admin.user, ['shop.orders:read'], {
+      allowedAddresses: ['203.0.113.0/24', '2001:db8::1', '172.32.0.1', '100.128.0.1'],
+    })
+    expect(open.record.allowedAddresses).toHaveLength(4)
+  })
+
+  it('can be made once the site was told: a proxy it trusts, or nothing in front', async () => {
+    for (const told of [
+      { addressFromProxy: true, addressHeader: 'x-real-ip' },
+      { directConnections: true },
+    ]) {
+      const { admin, make } = await site({ plugins: [shop], ...told })
+      const { record } = await make(admin.user, ['shop.orders:read'], { allowedAddresses: NEAR })
+      expect(record.allowedAddresses, JSON.stringify(told)).toEqual(NEAR)
+    }
+  })
+
+  it('lets nobody in by such an address where the site was told nothing, a key made before included', async () => {
+    // A key made on 1.25.0, or while the site was told: the rows are there.
+    const db = createDb()
+    const logger = memoryLogger()
+    const told = await site({ plugins: [shop], db, directConnections: true })
+    const { key } = await told.make(told.admin.user, ['shop.orders:read'], {
+      allowedAddresses: ['127.0.0.1', '10.0.0.0/8', '203.0.113.9'],
+    })
+    expect((await from(told.kernel, key, '10.0.0.5')).status).toBe(200)
+
+    // The same site and key, restarted without that word.
+    const untold = await bootKernel({ plugins: [shop], db, logger })
+    for (const near of ['127.0.0.1', '10.0.0.5', '::ffff:10.0.0.5']) {
+      const response = await from(untold, key, near)
+      expect(response.status, near).toBe(403)
+      expect(await response.json()).toEqual({
+        error: 'That API key can’t be used from this address.',
+      })
+    }
+    // An address of the internet's that the list names is the caller's own: let in.
+    expect((await from(untold, key, '203.0.113.9')).status).toBe(200)
+    expect((await from(untold, key, '203.0.113.10')).status).toBe(403)
+    // The owner is told why their key stopped, once, with how to put it right.
+    const said = logger.entries.filter((entry) => entry.message.includes('was refused'))
+    expect(said).toHaveLength(1)
+    expect(said[0]!.message).toContain(
+      'the request came from 127.0.0.1, this server or a private network, and the site was not told what stands in front of it',
+    )
+    expect(said[0]!.message).toContain('CMS_DIRECT=1')
+    // A key with no list was never about addresses.
+    const admin = await signIn(untold)
+    const free = await untold.apiKeys.create(admin.user, {
+      name: 'Free',
+      scopes: ['shop.orders:read'],
+    })
+    expect((await from(untold, free.key, '127.0.0.1')).status).toBe(200)
+  })
+
+  it('goes by the caller the proxy names where the site trusts one, near or far', async () => {
+    const { kernel, admin, make } = await site({
+      plugins: [shop],
+      addressFromProxy: true,
+      addressHeader: 'x-real-ip',
+    })
+    const { key } = await make(admin.user, ['shop.orders:read'], {
+      allowedAddresses: ['10.0.0.0/8'],
+    })
+    // An office on the private network, as the proxy reports it.
+    expect((await from(kernel, key, '127.0.0.1', { 'x-real-ip': '10.3.3.3' })).status).toBe(200)
+    expect((await from(kernel, key, '127.0.0.1', { 'x-real-ip': '203.0.113.9' })).status).toBe(403)
+    // The proxy's own connection, with no word of the caller, is nobody.
+    expect((await from(kernel, key, '10.0.0.1')).status).toBe(403)
   })
 })
 
