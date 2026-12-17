@@ -76,6 +76,7 @@ import {
   clientAddress,
   clientKey,
   currentConnection,
+  arrivedForwarding,
   fromUntoldProxy,
   isLoopback as isThisMachine,
   isNear,
@@ -85,7 +86,7 @@ import {
   watchClientAddresses,
   type AddressRead,
 } from './client-address'
-import { countedNotices, countedWords } from './notice-limit'
+import { countedNotices, countedWords, type Counted } from './notice-limit'
 import { isPrivateNetwork } from './public-address'
 import { addressHeaderName, addressNotices, NAME_THE_HEADER } from './tracing'
 import { imageAddress, imageFile, imageResponse, type ImageFile } from './image-files'
@@ -744,7 +745,7 @@ async function boot(
    * say whether one is there. The headers looked for are the common ones: a proxy that
    * writes another is not seen here, and nothing is decided by this.
    */
-  const sayUntoldProxy = (request: Request, read: AddressRead) => {
+  const sayUntoldProxy = (request: Request, read: AddressRead, refused = false) => {
     // This machine or a private network, as the line says: not 6to4, Teredo or a range kept for
     // another use, which aren't the internet's either and carry its callers.
     const { address } = read
@@ -753,10 +754,16 @@ async function boot(
     if (!isNear(address) || (!isThisMachine(address) && !isPrivateNetwork(address))) return
     const words = proxyWords(request.headers, read.forwardedFor, addressHeader)
     if (!fromUntoldProxy(read, words)) return
-    const said = addressLines.see('untold')
+    // A refused post is a kind of its own: behind such a proxy every form is refused, and
+    // nothing asks a limit there (round nine's n1, finding 1).
+    const said = addressLines.see(refused ? 'untold, refused' : 'untold')
     if (!said) return
+    const setIt =
+      'set CMS_TRUST_PROXY=1 for one on this machine (nginx or Caddy beside the site), or to the addresses it connects from for one elsewhere, and name the header it writes with CMS_ADDRESS_HEADER (see Hosting › Reverse proxy)'
     logger.error(
-      `${countedWords(said, 'A request', 'requests')} came from this machine or a private network carrying a proxy’s headers (${words.join(', ')}), and the site trusts no proxy. If a proxy of yours is in front, every visitor is counted as that proxy and they share each rate limit: set CMS_TRUST_PROXY=1 for one on this machine (nginx or Caddy beside the site), or to the addresses it connects from for one elsewhere, and name the header it writes with CMS_ADDRESS_HEADER (see Hosting › Reverse proxy). If nothing of yours is in front, nothing needs doing.`,
+      refused
+        ? `${countedWords(said, 'A post', 'posts')} ${said.since === null ? 'was' : 'were'} refused as not from one of the site’s own pages: ${said.since === null ? 'it' : 'they'} came from this machine or a private network carrying a proxy’s headers (${words.join(', ')}), and the site trusts no proxy, so the site’s own address was taken from the request itself. If a proxy of yours is in front, every form posted through it is refused until you do one of two things: ${setIt}; or set SITE_URL to the site’s address. If nothing of yours is in front, it was another site’s page.`
+        : `${countedWords(said, 'A request', 'requests')} came from this machine or a private network carrying a proxy’s headers (${words.join(', ')}), and the site trusts no proxy. If a proxy of yours is in front, every visitor is counted as that proxy and they share each rate limit: ${setIt}. If nothing of yours is in front, nothing needs doing.`,
     )
   }
   // A request asked about twice (a key's list, then a limit) is one request in the count.
@@ -790,25 +797,40 @@ async function boot(
    * forms have no rate limit, so nothing else would say it.
    */
   const crossOrigin = (request: Request) => {
-    if (!addressFromProxy) return
     const read = addressOf(request)
+    if (!addressFromProxy) return sayUntoldProxy(request, read, true)
     if (!read.pastProxy && !read.unnoted) return
-    // Only a post that carried a proxy's word, which wasn't taken: one that carried none is
-    // another site's page posted straight, and nothing a proxy could put right.
+    const what = (said: Counted) =>
+      `${countedWords(said, 'A post', 'posts')} ${said.since === null ? 'was' : 'were'} refused as not from one of the site’s own pages`
+    if (read.unnoted) {
+      // Nothing noted which headers it arrived with: said without naming any.
+      const said = addressLines.see('refused, unnoted')
+      if (!said) return
+      logger.error(
+        `${what(said)}: ${UNNOTED}, so the site’s own address was taken from the request itself. Set SITE_URL to the site’s address, or ${RUN_ON_NODE.charAt(0).toLowerCase()}${RUN_ON_NODE.slice(1)}`,
+      )
+      return
+    }
+    // Only a post that arrived with a proxy's word, which wasn't taken: the framework fills
+    // X-Forwarded-Host and -Proto in on every request, so only the note taken as it arrived
+    // tells (round nine's n1, finding 2). One that carried none is another site's page.
+    const arrived = arrivedForwarding()
     const words = [
-      'x-forwarded-host',
-      'x-forwarded-proto',
-      ...(addressHeader ? [addressHeader] : []),
-    ].filter((name) => request.headers.has(name))
+      ...(arrived?.host && request.headers.has('x-forwarded-host') ? ['x-forwarded-host'] : []),
+      ...(arrived?.proto && request.headers.has('x-forwarded-proto') ? ['x-forwarded-proto'] : []),
+      ...(addressHeader &&
+      request.headers.has(addressHeader) &&
+      (addressHeader !== 'x-forwarded-for' || arrived?.for)
+        ? [addressHeader]
+        : []),
+    ]
     if (words.length === 0) return
-    const said = addressLines.see(read.unnoted ? 'refused, unnoted' : 'refused, past proxy')
+    const said = addressLines.see('refused, past proxy')
     if (!said) return
-    const what = countedWords(said, 'A post was', 'posts were')
-    const carrying = `${said.since === null ? 'It' : 'The first'} carried ${words.join(', ')}`
+    // Only the first names headers: a count names none, as it names no address.
+    const carried = said.since === null ? ` It carried ${words.join(', ')},` : ' They came'
     logger.error(
-      read.unnoted
-        ? `${what} refused as not from one of the site’s own pages. ${carrying}, and ${UNNOTED}, so the site’s own address was taken from the request itself. Set SITE_URL to the site’s address, or ${RUN_ON_NODE.charAt(0).toLowerCase()}${RUN_ON_NODE.slice(1)}`
-        : `${what} refused as not from one of the site’s own pages. ${carrying}, from a connection the site takes no proxy’s word from (it takes it from ${trustedWhere} only), so the site’s own address was taken from the request itself. Set SITE_URL to the site’s address, which needs no proxy’s word. ${listItsAddresses}`,
+      `${what(said)}.${carried} from a connection the site takes no proxy’s word from (it takes it from ${trustedWhere} only), so the site’s own address was taken from the request itself. Set SITE_URL to the site’s address, which needs no proxy’s word. ${listItsAddresses}`,
     )
   }
   const limited: LimitCheck = async (request, what, limit, how) => {

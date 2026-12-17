@@ -600,6 +600,70 @@ describe('a site that trusts a proxy', () => {
     expect((await get(kernel, '5.6.7.8', asOffice)).status).toBe(403)
   })
 
+  it('speaks of a refused post only for the proxy headers it arrived with, never the framework’s fill', async () => {
+    // Next.js fills X-Forwarded-Host and -Proto in on every request: a list that counted them
+    // as carried filtered nothing, and named headers a post never sent (round nine's n1, 2).
+    const logger = memoryLogger()
+    const kernel = await bootKernel({
+      plugins: [shop],
+      trustProxy: true,
+      addressHeader: 'x-real-ip',
+      logger,
+    })
+    const post = (arrived: { forwardedHost: boolean; forwardedProto: boolean }) =>
+      fromConnection(
+        '5.6.7.8',
+        () =>
+          kernel.handleApi(
+            new Request('http://10.0.0.9:3000/api/p/shop/note', {
+              method: 'POST',
+              headers: {
+                origin: 'https://evil.example',
+                'x-forwarded-host': '10.0.0.9:3000',
+                'x-forwarded-proto': 'http',
+              },
+            }),
+          ),
+        { forwardedFor: false, ...arrived },
+      )
+    expect((await post({ forwardedHost: false, forwardedProto: false })).status).toBe(403)
+    const refused = () =>
+      logger.entries.filter((entry) =>
+        entry.message.includes('refused as not from one of the site’s own pages'),
+      )
+    expect(refused()).toEqual([])
+    expect((await post({ forwardedHost: true, forwardedProto: false })).status).toBe(403)
+    expect(refused()).toHaveLength(1)
+    expect(refused()[0]!.message).toContain('It carried x-forwarded-host, from a connection')
+  })
+
+  it('says an untold proxy where a post is refused, not only where a limit is asked', async () => {
+    // Behind nginx with no setting and no Site address every form is refused, the first-run
+    // form included, and nothing asked a limit (round nine's n1, finding 1).
+    const logger = memoryLogger()
+    const kernel = await bootKernel({ plugins: [shop], logger })
+    const response = await fromConnection('127.0.0.1', () =>
+      kernel.handleApi(
+        new Request('http://127.0.0.1:3000/api/p/shop/note', {
+          method: 'POST',
+          headers: {
+            origin: 'https://shop.example',
+            'x-forwarded-host': 'shop.example',
+            'x-forwarded-proto': 'https',
+            'x-real-ip': '1.2.3.9',
+          },
+        }),
+      ),
+    )
+    expect(response.status).toBe(403)
+    const said = logger.entries.filter((entry) => entry.message.includes('trusts no proxy'))
+    expect(said).toHaveLength(1)
+    expect(said[0]!.message).toContain(
+      'A post was refused as not from one of the site’s own pages: it came from this machine or a private network carrying a proxy’s headers (x-real-ip)',
+    )
+    expect(said[0]!.message).toContain('every form posted through it is refused until you do')
+  })
+
   it('says why a post from a connection nobody noted is refused, and what puts it right', async () => {
     // A runtime that notes no connection (Bun's), or a site whose instrumentation doesn't
     // call register(): no proxy's word is taken for the site's own address, and every form

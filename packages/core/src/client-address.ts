@@ -57,15 +57,38 @@ export function watchClientAddresses(): void {
 
 /**
  * Runs `fn` as a request that arrived from `address`. For the test kernel. `forwardedFor: false`
- * is a request that came without an `X-Forwarded-For`: whatever its headers hold under that
- * name by then is the framework's fill.
+ * (or `forwardedHost`, `forwardedProto`) is a request that came without that header: whatever
+ * its headers hold under that name by then is the framework's fill.
  */
 export function fromConnection<T>(
   address: string,
   fn: () => T,
-  { forwardedFor = true }: { forwardedFor?: boolean } = {},
+  {
+    forwardedFor = true,
+    forwardedHost = true,
+    forwardedProto = true,
+  }: { forwardedFor?: boolean; forwardedHost?: boolean; forwardedProto?: boolean } = {},
 ): T {
-  return connection.run(connectionNote(address, forwardedFor ? { 'x-forwarded-for': '' } : {}), fn)
+  const arrived = {
+    ...(forwardedFor ? { 'x-forwarded-for': '' } : {}),
+    ...(forwardedHost ? { 'x-forwarded-host': '' } : {}),
+    ...(forwardedProto ? { 'x-forwarded-proto': '' } : {}),
+  }
+  return connection.run(connectionNote(address, arrived), fn)
+}
+
+/**
+ * Which of the forwarding headers this request arrived with, as noted when it started: `null`
+ * where nothing noted it.
+ */
+export function arrivedForwarding(): { host: boolean; proto: boolean; for: boolean } | null {
+  const note = readConnectionNote(connection.getStore())
+  if (note.address === null) return null
+  return {
+    host: note.forwardedHost === true,
+    proto: note.forwardedProto === true,
+    for: note.forwardedFor === true,
+  }
 }
 
 /** A request's address, and whether it is the visitor's own. */

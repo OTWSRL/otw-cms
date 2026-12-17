@@ -171,29 +171,46 @@ let watching = false
 
 /**
  * What is noted of a request as Node hands it over, before the framework touches it: the
- * address its connection came from, and whether it arrived with an `X-Forwarded-For` of its
- * own. Next.js writes that header itself, with the connection's address, on a request that has
- * none; read afterwards, the framework's word can't be told from a proxy's, and a proxy that
- * doesn't write the header would seem to have named itself as the visitor. One string, so
- * noting costs a request nothing more than it did.
+ * address its connection came from, and which of `X-Forwarded-For`, `-Host` and `-Proto` it
+ * arrived with. Next.js writes all three itself on a request that has none; read afterwards,
+ * the framework's word can't be told from a proxy's (round nine's n1: a refused post was said
+ * to carry headers it never sent). One string, so noting costs a request next to nothing.
  */
 export function connectionNote(address: string, headers: object | undefined): string {
-  const arrived = (headers as Record<string, unknown> | undefined)?.['x-forwarded-for']
-  return arrived === undefined ? `${WITHOUT_FORWARDED_FOR}${address}` : address
+  const sent = headers as Record<string, unknown> | undefined
+  const arrived = ARRIVED.filter(([name]) => sent?.[name] !== undefined)
+    .map(([, letter]) => letter)
+    .join('')
+  return `${arrived}${NOTE_SEPARATOR}${address}`
 }
-const WITHOUT_FORWARDED_FOR = '!'
+const ARRIVED: readonly (readonly [string, string])[] = [
+  ['x-forwarded-for', 'f'],
+  ['x-forwarded-host', 'h'],
+  ['x-forwarded-proto', 'p'],
+]
+const NOTE_SEPARATOR = '|'
 
-/** A note read back: `forwardedFor` is `null` where nothing was noted (no server of Node's). */
+/** A note read back: each `forwarded…` is `null` where nothing was noted (no server of Node's). */
 export function readConnectionNote(noted: string | undefined): {
   address: string | null
   forwardedFor: boolean | null
+  forwardedHost: boolean | null
+  forwardedProto: boolean | null
 } {
-  if (noted === undefined) return { address: null, forwardedFor: null }
-  const arrivedWith = !noted.startsWith(WITHOUT_FORWARDED_FOR)
+  if (noted === undefined) {
+    return { address: null, forwardedFor: null, forwardedHost: null, forwardedProto: null }
+  }
+  const at = noted.indexOf(NOTE_SEPARATOR)
+  const arrived = noted.slice(0, at)
   // A link-local caller's address comes with the interface it came by (`fe80::1%en0`). That
   // is the system's word, not a header's: the address without it is the caller's.
-  const address = (arrivedWith ? noted : noted.slice(1)).replace(/%.*$/, '')
-  return { address: cleanAddress(address), forwardedFor: arrivedWith }
+  const address = noted.slice(at + 1).replace(/%.*$/, '')
+  return {
+    address: cleanAddress(address),
+    forwardedFor: arrived.includes('f'),
+    forwardedHost: arrived.includes('h'),
+    forwardedProto: arrived.includes('p'),
+  }
 }
 
 /**
