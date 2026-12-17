@@ -201,6 +201,29 @@ describe('how wide a proxy’s range may be', () => {
       expect(rangeTooWide(wide), wide).toBe(true)
       expect(readTrustSetting(wide).trusted, wide).toBe(false)
     }
+    // 6to4, Teredo and NAT64 carry the IPv4 internet's callers inside them: judged by the IPv4
+    // width they carry, not as "no public address" (round nine's n2).
+    for (const tunnel of [
+      '2002::/16',
+      '2002::/20',
+      '2001::/32',
+      '2001:0:4136:e378::/64',
+      '64:ff9b::/96',
+      '64:ff9b::/100',
+      '64:ff9b:1::/48',
+      '2000::/3',
+    ]) {
+      expect(rangeTooWide(tunnel), tunnel).toBe(true)
+      expect(readTrustSetting(tunnel).trusted, tunnel).toBe(false)
+    }
+    // A narrow one is a proxy's own (an IPv4 proxy reaching an IPv6-only site through NAT64).
+    for (const narrow of ['64:ff9b::c000:200/120', '2002:c000:200::/40', '64:ff9b::a00:0/104']) {
+      expect(rangeTooWide(narrow), narrow).toBe(false)
+    }
+    // Ranges kept for other uses are judged by width like the internet's: only a private
+    // network is exempt.
+    expect(rangeTooWide('240.0.0.0/4')).toBe(true)
+    expect(rangeTooWide('198.18.0.0/15')).toBe(false)
     // A wholly private range is never much of the internet (round eight's m3, finding 6).
     for (const own of [
       'fc00::/7',

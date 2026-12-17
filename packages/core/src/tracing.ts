@@ -343,7 +343,7 @@ export function addressNotices(proxied: boolean, typed: string | undefined): str
   }
   if (!proxied && named) {
     notices.push(
-      `CMS_ADDRESS_HEADER names ${named}, and the site trusts no proxy, so that header is not read: every visitor is counted by the connection’s own address, which behind a proxy is the proxy’s. Behind a proxy you run, set CMS_TRUST_PROXY=1 as well.`,
+      `CMS_ADDRESS_HEADER names ${named}, and the site trusts no proxy, so that header is not read: every visitor is counted by the connection’s own address, which behind a proxy is the proxy’s. Behind a proxy you run, tell the site where it connects from in CMS_TRUST_PROXY: 1 for one on this machine, or its addresses and ranges for one elsewhere.`,
     )
   }
   return notices

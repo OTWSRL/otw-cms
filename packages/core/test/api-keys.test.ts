@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { ApiKey, User } from '@otwdesign/sdk'
 import { sql } from 'drizzle-orm'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { MAX_KEYS_PER_USER } from '../src/api-keys'
 import { fromConnection } from '../src/client-address'
 import type { Kernel } from '../src/kernel'
@@ -270,7 +270,7 @@ describe('an API key', () => {
     }
     // Said, so the holder of an honest key learns why it stopped: once, not at every request.
     const said = logger.entries.filter((entry) =>
-      entry.message.includes('An API key that is only good from some addresses was refused'),
+      entry.message.includes('with an API key that is only good from some addresses was refused'),
     )
     expect(said).toHaveLength(1)
     expect(said[0]!.level).toBe('error')
@@ -400,7 +400,9 @@ describe('a list that names this server or a private network', () => {
   const from = (kernel: Kernel, key: string, address: string, headers = {}) =>
     fromConnection(address, () => call(kernel, '/orders', key, { headers }))
   const refusals = (logger: ReturnType<typeof memoryLogger>) =>
-    logger.entries.filter((entry) => entry.message.includes('was refused')).map((e) => e.message)
+    logger.entries
+      .filter((entry) => / (was|were) refused/.test(entry.message))
+      .map((e) => e.message)
 
   it('can’t be made, whatever the site was told', async () => {
     for (const told of TOLD) {
@@ -504,25 +506,24 @@ describe('a list that names this server or a private network', () => {
     expect((await sent('1.2.3.9, 10.0.0.9')).status).toBe(403)
   })
 
-  it('tells the operator why, by its reason, and one reason doesn’t keep another out of the log', async () => {
-    // No proxy: the address is the connection's own, and the line says what it may be.
+  it('tells the operator why, by its reason, never naming the address, and counts the rest', async () => {
+    // A line that named a stranger's address beside "list the addresses your proxy connects
+    // from" was a door: a stranger with a stolen key, listed as told, named itself as the
+    // key's holder (round nine's n2). What happened, and how often, never from where.
     const untold = memoryLogger()
     const alone = await madeBefore({ logger: untold })
     await from(alone.kernel, alone.key, '127.0.0.1')
     await from(alone.kernel, alone.key, '10.0.0.5')
-    await from(alone.kernel, alone.key, '10.0.0.5')
-    // Each address it came from, once a minute: a second one isn't hidden behind the first.
+    await from(alone.kernel, alone.key, '2002:c000:201::1')
     expect(refusals(untold)).toEqual([
-      expect.stringMatching(
-        /the request came from 127\.0\.0\.1, an address that isn’t the internet’s \(this server, a private network, or a range kept for another use\), and a key’s list takes addresses of the internet only\. If a proxy of yours is in front, that address is the proxy’s and not the visitor’s: set CMS_TRUST_PROXY=1 for one on this machine, or to the addresses it connects from for one elsewhere, and name the header it writes with CMS_ADDRESS_HEADER\. If it is a caller on the server or its network, it uses a key without a list\./,
-      ),
-      expect.stringContaining(
-        'the request came from 10.0.0.5, an address that isn’t the internet’s',
-      ),
+      'A request with an API key that is only good from some addresses was refused: it came from an address that isn’t the internet’s (this server, a private network, or a range kept for another use), and a key’s list takes addresses of the internet only. If a proxy of yours is in front, every visitor arrives from it: list the addresses it connects from in CMS_TRUST_PROXY (1 for one on this machine), from your network’s settings, never an address read from a log, and name the header it writes with CMS_ADDRESS_HEADER. A caller on the server or its network uses a key without a list.',
     ])
+    for (const line of untold.entries) {
+      expect(line.message).not.toMatch(/127\.0\.0\.1|10\.0\.0\.5|2002:c000/)
+    }
 
     // Behind a proxy: the header's word, said as that; and a request without the header is
-    // another reason, said in the same minute.
+    // another reason, said at once.
     const logger = memoryLogger()
     const proxied = await madeBefore({ trustProxy: true, addressHeader: 'x-real-ip', logger })
     await from(proxied.kernel, proxied.key, '127.0.0.1', { 'x-real-ip': '127.0.0.1' })
@@ -530,30 +531,34 @@ describe('a list that names this server or a private network', () => {
     await from(proxied.kernel, proxied.key, '127.0.0.1')
     await from(proxied.kernel, proxied.key, '127.0.0.1')
     expect(refusals(logger)).toEqual([
-      expect.stringMatching(
-        /the request came from 127\.0\.0\.1, an address that isn’t the internet’s \(this server, a private network, or a range kept for another use\), by the proxy’s header \(x-real-ip\), and a key’s list takes addresses of the internet only\. If that is a caller on the server or its network, it uses a key without a list\./,
-      ),
-      expect.stringContaining(
-        'the request came from 10.9.9.9, an address that isn’t the internet’s (this server, a private network, or a range kept for another use), by the proxy’s header',
-      ),
+      'A request with an API key that is only good from some addresses was refused: it came from an address that isn’t the internet’s (this server, a private network, or a range kept for another use), by the proxy’s header (x-real-ip), and a key’s list takes addresses of the internet only. A caller on the server or its network uses a key without a list.',
       expect.stringMatching(
         /behind the proxy the visitor’s address isn’t known, because the header CMS_ADDRESS_HEADER names \(x-real-ip\) held no address\. Set CMS_ADDRESS_HEADER/,
       ),
     ])
-    // Five addresses a minute at most, and the other reason is still said after them.
-    const crowded = memoryLogger()
-    const written = await madeBefore({
-      trustProxy: true,
-      addressHeader: 'x-real-ip',
-      logger: crowded,
-    })
-    for (let n = 1; n <= 12; n++) {
-      await from(written.kernel, written.key, '127.0.0.1', { 'x-real-ip': `10.8.8.${n}` })
+    // Ten minutes on, how many of a reason, from however many addresses.
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() })
+    try {
+      const crowded = memoryLogger()
+      const written = await madeBefore({
+        trustProxy: true,
+        addressHeader: 'x-real-ip',
+        logger: crowded,
+      })
+      for (let n = 1; n <= 12; n++) {
+        await from(written.kernel, written.key, '127.0.0.1', { 'x-real-ip': `10.8.8.${n}` })
+      }
+      expect(refusals(crowded)).toHaveLength(1)
+      vi.setSystemTime(Date.now() + 600_000)
+      await from(written.kernel, written.key, '127.0.0.1', { 'x-real-ip': '10.8.8.13' })
+      expect(refusals(crowded)).toHaveLength(2)
+      expect(refusals(crowded)[1]).toMatch(
+        /^12 requests in the ten minutes from \d\d:\d\d UTC with an API key/,
+      )
+      expect(refusals(crowded).join('\n')).not.toContain('10.8.8.')
+    } finally {
+      vi.useRealTimers()
     }
-    expect(refusals(crowded)).toHaveLength(5)
-    await from(written.kernel, written.key, '127.0.0.1')
-    expect(refusals(crowded)).toHaveLength(6)
-    expect(refusals(crowded).at(-1)).toContain('behind the proxy the visitor’s address isn’t known')
     // Neither line names a setting that no longer exists.
     expect(refusals(logger).join('\n')).not.toContain('CMS_DIRECT')
 

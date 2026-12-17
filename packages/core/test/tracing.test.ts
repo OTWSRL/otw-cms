@@ -604,7 +604,11 @@ describe('what a site is told about its address settings when it starts', () => 
     const lines = addressNotices(false, 'cf-connecting-ip')
     expect(lines).toHaveLength(1)
     expect(lines[0]).toContain('CMS_ADDRESS_HEADER names cf-connecting-ip')
-    expect(lines[0]).toContain('set CMS_TRUST_PROXY=1 as well')
+    // Where CMS_TRUST_PROXY was set and nothing in it was read, `1` would be wrong advice for
+    // a proxy elsewhere: the line names both (round nine's n2).
+    expect(lines[0]).toContain(
+      'tell the site where it connects from in CMS_TRUST_PROXY: 1 for one on this machine, or its addresses and ranges for one elsewhere',
+    )
   })
 })
 

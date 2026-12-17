@@ -85,7 +85,7 @@ import {
   watchClientAddresses,
   type AddressRead,
 } from './client-address'
-import { countedNotices, countedWords, noticesByAddress } from './notice-limit'
+import { countedNotices, countedWords } from './notice-limit'
 import { isPrivateNetwork } from './public-address'
 import { addressHeaderName, addressNotices, NAME_THE_HEADER } from './tracing'
 import { imageAddress, imageFile, imageResponse, type ImageFile } from './image-files'
@@ -871,29 +871,27 @@ async function boot(
     const answer = addressForList(read)
     return 'address' in answer ? answer.address : null
   }
-  // Each reason a minute apart, so one doesn't keep the other out of the log, and the near one
-  // for each address.
-  const keyRefusals = noticesByAddress(60_000)
+  // Each reason counted apart, so one doesn't keep the other out of the log; never by address:
+  // a line that named the caller's beside "list your proxy's addresses" let a stranger with a
+  // stolen key be listed as the proxy (round nine's n2).
+  const keyRefusals = countedNotices(600_000)
   /** Why a key with a list was refused, for the operator. */
   const keyRefusedByAddress = (request: Request) => {
     const read = addressOf(request)
     const answer = addressForList(read)
     // An address that was read and isn't on the key's list is the key's own business.
     if ('address' in answer) return
-    const said =
-      answer.refused === 'unknown'
-        ? keyRefusals.say('unknown')
-        : keyRefusals.say('near', read.address)
+    const said = keyRefusals.see(answer.refused)
     if (!said) return
-    const refused = 'An API key that is only good from some addresses was refused'
+    const refused = `${countedWords(said, 'A request', 'requests')} with an API key that is only good from some addresses ${said.since === null ? 'was' : 'were'} refused`
     const unknown =
       addressFromProxy && !read.unnoted
         ? `${refused}: behind the proxy the visitor’s address isn’t known, because ${notTheVisitors()}. ${whereToName}`
         : `${refused}: ${UNNOTED}. ${RUN_ON_NODE}`
-    const near = `${refused}: the request came from ${read.address}, an address that isn’t the internet’s (this server, a private network, or a range kept for another use)${read.said ? `, by the proxy’s header (${addressHeader})` : ''}, and a key’s list takes addresses of the internet only. ${
+    const near = `${refused}: ${said.since === null ? 'it' : 'they'} came from an address that isn’t the internet’s (this server, a private network, or a range kept for another use)${read.said ? `, by the proxy’s header (${addressHeader})` : ''}, and a key’s list takes addresses of the internet only. ${
       read.said || addressFromProxy
-        ? 'If that is a caller on the server or its network, it uses a key without a list.'
-        : 'If a proxy of yours is in front, that address is the proxy’s and not the visitor’s: set CMS_TRUST_PROXY=1 for one on this machine, or to the addresses it connects from for one elsewhere, and name the header it writes with CMS_ADDRESS_HEADER. If it is a caller on the server or its network, it uses a key without a list.'
+        ? 'A caller on the server or its network uses a key without a list.'
+        : 'If a proxy of yours is in front, every visitor arrives from it: list the addresses it connects from in CMS_TRUST_PROXY (1 for one on this machine), from your network’s settings, never an address read from a log, and name the header it writes with CMS_ADDRESS_HEADER. A caller on the server or its network uses a key without a list.'
     }`
     logger.error(answer.refused === 'unknown' ? unknown : near)
   }

@@ -258,23 +258,44 @@ export function rangeEntry(entry: string): { v4: boolean; bytes: Bytes; prefix: 
 }
 
 /**
- * Whether a range takes in much of the internet: one that holds a public address and is
- * wider than an IPv4 /8 or an IPv6 /16, as the matcher reads it. A wholly private range
- * (`fc00::/7`, `10.0.0.0/8`) never is.
+ * The IPv6 blocks that carry IPv4 addresses inside them, with where the IPv4 address starts:
+ * 6to4 (2002::/16, bits 16 on), Teredo (2001::/32, its client in the last 32 bits) and NAT64
+ * (64:ff9b::/96 and the local 64:ff9b:1::/48, the last 32 bits). None is a public address, and
+ * each carries the internet's callers.
+ */
+const TUNNELS: readonly [block: Bytes, bits: number, carriedFrom: number][] = [
+  [[0x20, 0x02], 16, 16],
+  [[0x20, 0x01, 0, 0], 32, 96],
+  [[0, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0], 96, 96],
+  [[0, 0x64, 0xff, 0x9b, 0, 1], 48, 96],
+]
+
+/**
+ * Whether a range takes in much of the internet, as the matcher reads it: one wider than an
+ * IPv4 /8 or an IPv6 /16, or a tunnel's range that carries more of the IPv4 internet than a
+ * /8 (`2002::/16` is all of it). Only a range wholly within a private network is read
+ * whatever its width (`fc00::/7`, `10.0.0.0/8`); "holds no public address" is not enough, since
+ * the tunnels hold none and carry everyone (round nine's n2).
  */
 export function rangeTooWide(entry: string): boolean {
   const range = rangeEntry(entry)
   if (!range) return false
-  const address = range.v4 ? range.bytes.join('.') : formatV6(range.bytes)
-  if (rangeHasNoPublic(address, range.prefix)) return false
+  if (!range.v4) {
+    for (const [block, bits, carriedFrom] of TUNNELS) {
+      const overlaps =
+        range.prefix <= bits
+          ? within(block, range.bytes, range.prefix)
+          : within(range.bytes, block, bits)
+      if (overlaps) return range.prefix - carriedFrom < 8
+    }
+  }
+  const privateBlocks = range.v4 ? PRIVATE_V4 : PRIVATE_V6
+  if (
+    privateBlocks.some(([block, bits]) => range.prefix >= bits && within(range.bytes, block, bits))
+  ) {
+    return false
+  }
   return range.v4 ? range.prefix < 8 : range.prefix < 16
-}
-
-/** IPv6 bytes written as an address `parseRange()` and the rest read back. */
-function formatV6(bytes: Bytes): string {
-  const groups: string[] = []
-  for (let i = 0; i < 16; i += 2) groups.push(((bytes[i]! << 8) | bytes[i + 1]!).toString(16))
-  return groups.join(':')
 }
 
 /**

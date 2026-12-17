@@ -240,9 +240,11 @@ shared one count.
   server. An IPv4 range matches IPv4 callers, an IPv6 range IPv6 ones (Node's own matcher
   took every IPv4 caller into an IPv6 range as wide as `::/96`), and an IPv4 range written
   the IPv6 way is the IPv4 range it names. Not read, and said at start: a range wider than
-  an IPv4 `/8` or an IPv6 `/16` that holds addresses of the internet (`0.0.0.0/0`,
-  `::ffff:0:0/96`), and an address with an interface (`fe80::1%eth0`); a range wholly of
-  private addresses is read however wide it is. The site and `cms serve` say back at every
+  an IPv4 `/8` or an IPv6 `/16` (`0.0.0.0/0`, `::ffff:0:0/96`) unless it lies wholly within a
+  private network (`10.0.0.0/8`, `fc00::/7` are read); a 6to4, Teredo or NAT64 range that
+  carries more of the IPv4 internet than a `/8` (`2002::/16`, `2001::/32`, `64:ff9b::/96`),
+  since those carry the internet's callers though none is a public address; and an address
+  with an interface (`fe80::1%eth0`). The site and `cms serve` say back at every
   start whose word they take: this machine, and how many ranges, with the first six.
   **Until a CDN in front is listed**, the site doesn't take its word for the site's own
   address either: with no Site address, every form posted through it is refused as from
@@ -269,7 +271,9 @@ shared one count.
   1.25.0 the proxy's own address, taken for the caller's, let every visitor use a key that
   was good "only from the server". **A key you have that is limited to the server or a
   private network stops working there**: Users › API Keys marks each such entry, says a key
-  whose entries are all such works from nowhere, and the log says why when it is refused. An
+  whose entries are all such works from nowhere, and the log says why when it is refused,
+  counted, never naming the caller's address: named beside the advice to list a proxy's
+  addresses, it let a stranger with a stolen key be listed as the proxy. An
   older entry that takes in public addresses as well (`0.0.0.0/0`, `2000::/3`) is not marked
   and still matches those; a new list can't hold it. For a script on the server itself, make
   a key without a list. A list of public addresses works as before where the site is told
