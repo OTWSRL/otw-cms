@@ -854,6 +854,10 @@ describe('a site that trusts a proxy', () => {
       logger: quiet,
     })
     expect((await postFrom(other, '5.6.7.8', headers, {}, url)).status).toBe(403)
+    // An X-Forwarded-Host the framework filled in that names the page's own host: still no
+    // proxy's word (round eleven's removal R4).
+    const plainPage = { origin: 'http://shop.example', 'x-forwarded-host': 'shop.example' }
+    expect((await postFrom(other, '5.6.7.8', plainPage, {}, url)).status).toBe(403)
     expect(refusedLines(quiet)).toEqual([])
   })
 
