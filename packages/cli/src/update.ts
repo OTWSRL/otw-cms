@@ -1,12 +1,12 @@
 import { execFile } from 'node:child_process'
 import { constants } from 'node:fs'
-import { access, lstat, mkdir, open, realpath, rm, writeFile } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { access, lstat, mkdir, open, rm, writeFile } from 'node:fs/promises'
+import { join, relative, sep } from 'node:path'
 import { readBounded, SITE_FILE_MAX } from './read-bounded.ts'
 import { promisify } from 'node:util'
 import { isPackageName, type Brand } from '@otwdesign/core'
 import semver from 'semver'
-import { isManaged, MARKER } from './generate.ts'
+import { MARKER, replaceFile } from './generate.ts'
 import {
   COMMAND_PATH,
   hasOwnInstall,
@@ -608,15 +608,23 @@ async function rewriteJson<T>(file: string, change: (json: T) => void): Promise<
 async function writeInPlace(file: string, text: string): Promise<void> {
   const handle = await open(
     file,
-    constants.O_WRONLY | constants.O_TRUNC | (constants.O_NOFOLLOW ?? 0),
+    // Not truncated at open: a file with another name is judged before anything is written.
+    constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0),
   ).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ELOOP') throw new Error(`${file} is a link, and is not written.`)
     throw error
   })
   try {
+    // A file with another name elsewhere (a hard link) is replaced instead: written in place,
+    // the other name, another project's, would take this site's change (round nine's n4).
+    if ((await handle.stat()).nlink > 1) {
+      await handle.close()
+      return replaceFile(file, text)
+    }
+    await handle.truncate(0)
     await handle.writeFile(text)
   } finally {
-    await handle.close()
+    await handle.close().catch(() => {})
   }
 }
 
@@ -799,6 +807,8 @@ export interface Owed {
   plugin?: { name: string; to: string }
   /** The run was `--commit`, from a clean tree: its changes are to go on a branch of their own. */
   commit: boolean
+  /** The command as it was typed after `cms.mjs`, to name it again. */
+  command?: string
 }
 
 const OWED_LINE = 'owed: '
@@ -866,13 +876,19 @@ export async function installOwed(root: string): Promise<Owed | null> {
     if (owed.kind === 'update' || owed.kind === 'add' || owed.kind === 'remove') {
       return {
         kind: owed.kind,
-        ...(typeof owed.core === 'string' ? { core: owed.core } : {}),
+        ...(typeof owed.core === 'string' && semver.valid(owed.core) ? { core: owed.core } : {}),
         ...(owed.plugin &&
         typeof owed.plugin.name === 'string' &&
+        isPackageName(owed.plugin.name) &&
         typeof owed.plugin.to === 'string'
           ? { plugin: { name: owed.plugin.name, to: owed.plugin.to } }
           : {}),
         commit: owed.commit === true,
+        // Printed back to the owner: only a short line of plain characters, as this program
+        // writes it (a note a repository planted could hold a terminal's control codes).
+        ...(typeof owed.command === 'string' && /^[\x20-\x7e]{1,300}$/.test(owed.command)
+          ? { command: owed.command }
+          : {}),
       }
     }
   } catch {
@@ -890,59 +906,6 @@ export async function settleInstall(root: string): Promise<void> {
 /** `--commit`'s message, which the GitHub workflow makes the pull request's title. */
 export function updateCommitMessage(brand: Brand, coreTarget: string | undefined): string {
   return coreTarget ? `Update ${brand.name} to ${coreTarget}` : `Update ${brand.name} plugins`
-}
-
-/**
- * The update's own files that differ from the last commit, as `git add` takes them from the
- * site (`UpdateIo.changed`): package.json and cms.config.json, the lockfile beside or above
- * the site, and the site's files `cms generate` keeps, those it deleted included. Nothing of
- * the owner's: a file is the update's by its name or by the line that marks it.
- */
-export async function updateFiles(root: string): Promise<string[]> {
-  const git = (...args: string[]) => run('git', args, { cwd: root, maxBuffer: 16 * 1024 * 1024 })
-  const top = await realpath((await git('rev-parse', '--show-toplevel')).stdout.trim())
-  const site = await realpath(root)
-  const { stdout } = await git(
-    'status',
-    '--porcelain=v1',
-    '-z',
-    '--untracked-files=all',
-    '--no-renames',
-  )
-  const lockfiles = new Set(LOCKFILES.map(([file]) => file))
-  const found: string[] = []
-  for (const entry of stdout.split('\0')) {
-    if (entry.length < 4) continue
-    const path = entry.slice(3)
-    const full = join(top, path)
-    const fromSite = relative(site, full)
-    const folder = dirname(full)
-    const own =
-      fromSite === 'package.json' ||
-      fromSite === 'cms.config.json' ||
-      (lockfiles.has(basename(full)) && (site === folder || site.startsWith(folder + sep)))
-    const inSite = !fromSite.startsWith('..') && !isAbsolute(fromSite)
-    if (own || (inSite && (await keptByGenerate(git, full, path, entry.includes('D'))))) {
-      found.push(fromSite.split(sep).join('/'))
-    }
-  }
-  return found
-}
-
-/** Whether a file is one `cms generate` keeps: by its first line, or its last commit's. */
-async function keptByGenerate(
-  git: (...args: string[]) => Promise<{ stdout: string }>,
-  full: string,
-  path: string,
-  deleted: boolean,
-): Promise<boolean> {
-  const text = deleted
-    ? await git('show', `HEAD:${path}`).then(
-        ({ stdout }) => stdout,
-        () => null,
-      )
-    : await readBounded(full).catch(() => null)
-  return isManaged(text)
 }
 
 /** `--commit`: the change on its own branch, for hosts that build from git. */

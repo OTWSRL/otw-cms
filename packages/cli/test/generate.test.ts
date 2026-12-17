@@ -488,6 +488,22 @@ export const dynamic = 'force-dynamic'
     }
   })
 
+  it('removes no proxy it wrote once through a folder that leads outside the site', async () => {
+    // generate's twin guard for its proxy, which no test held (round nine's n4, finding 8: GO6).
+    const outside = await mkdtemp(join(tmpdir(), 'cms-outside-'))
+    try {
+      await rm(join(root, 'src'), { recursive: true })
+      await mkdir(join(outside, 'app'), { recursive: true })
+      await writeFile(join(outside, 'proxy.ts'), `${MARKER}\nold proxy\n`)
+      await symlink(outside, join(root, 'src'))
+      const result = await statuses()
+      expect(result['src/proxy.ts']).toBe('outside')
+      expect(await readFile(join(outside, 'proxy.ts'), 'utf8')).toBe(`${MARKER}\nold proxy\n`)
+    } finally {
+      await rm(outside, { recursive: true, force: true })
+    }
+  })
+
   it('leaves a pipe in a retired file’s place alone, unread', async () => {
     // Read, it would hold every dev and build until something wrote to it.
     const { execFileSync } = await import('node:child_process')
@@ -496,6 +512,20 @@ export const dynamic = 'force-dynamic'
     execFileSync('mkfifo', [old])
     const result = await statuses()
     expect(result['src/app/(site)/[[...slug]]/page.tsx']).toBe('kept')
+  })
+
+  it('treats a managed file or the launcher over a megabyte as the site’s own, and never reads it', async () => {
+    // Read whole at every dev and build, a 400 MB file there took as much memory (round
+    // nine's n4, finding 7). The size is what the lstat already made says.
+    const big = `${MARKER}\n${'x'.repeat(2 * 1024 * 1024)}\n`
+    const layout = join(root, 'src/app/(cms)/layout.tsx')
+    await mkdir(join(layout, '..'), { recursive: true })
+    await writeFile(layout, big)
+    await writeFile(join(root, 'cms.mjs'), big)
+    const result = await statuses()
+    expect(result['src/app/(cms)/layout.tsx']).toBe('kept')
+    expect(result['cms.mjs']).toBe('kept')
+    expect((await stat(layout)).size).toBe(Buffer.byteLength(big))
   })
 
   it('fails on invalid JSON without writing anything', async () => {

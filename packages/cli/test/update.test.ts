@@ -19,7 +19,6 @@ import {
   resolveTargets,
   settleInstall,
   updateCommitMessage,
-  updateFiles,
   writeChanges,
   writeConfig,
   writeManifest,
@@ -739,63 +738,6 @@ describe('writeChanges', () => {
     } finally {
       await rm(outside, { recursive: true, force: true })
     }
-  })
-
-  it('names the update’s own changed files for a commit by hand, those deleted included', async () => {
-    // A workspace: the lockfile is the repository's, above the site.
-    const { execFileSync } = await import('node:child_process')
-    const git = (...args: string[]) =>
-      execFileSync(
-        'git',
-        [
-          '-c',
-          'user.name=t',
-          '-c',
-          'user.email=t@example.com',
-          '-c',
-          'commit.gpgsign=false',
-          ...args,
-        ],
-        { cwd: root, stdio: 'pipe' },
-      )
-    const site = join(root, 'apps', 'site')
-    const put = async (path: string, text: string) => {
-      await mkdir(join(path, '..'), { recursive: true })
-      await writeFile(path, text)
-    }
-    await put(join(site, 'package.json'), '{}\n')
-    await put(join(site, 'cms.config.json'), '{"plugins":["@acme/forum"]}\n')
-    await put(join(site, 'src', 'app', '(cms)', 'layout.tsx'), `${MARKER}\nold\n`)
-    await put(join(site, 'src', 'proxy.ts'), `${MARKER}\nproxy\n`)
-    await put(join(site, 'src', 'mine.ts'), 'mine\n')
-    await put(join(site, 'README.md'), 'readme\n')
-    await put(join(root, 'pnpm-lock.yaml'), 'old\n')
-    await put(join(root, 'apps', 'other', 'route.ts'), `${MARKER}\nother site\n`)
-    await put(join(root, 'apps', 'other', 'package-lock.json'), 'other\n')
-    git('init', '--quiet')
-    git('add', '--all')
-    git('commit', '--quiet', '--message', 'site')
-    // The update's changes, and the owner's own beside them.
-    await writeFile(join(site, 'package.json'), '{"x":1}\n')
-    await writeFile(join(site, 'cms.config.json'), '{"plugins":[]}\n')
-    await writeFile(join(site, 'src', 'app', '(cms)', 'layout.tsx'), `${MARKER}\nnew\n`)
-    await put(join(site, 'src', 'app', '(cms)', 'admin', 'page.tsx'), `${MARKER}\nadded\n`)
-    await rm(join(site, 'src', 'proxy.ts'))
-    await rm(join(site, 'src', 'mine.ts'))
-    await writeFile(join(site, 'README.md'), 'mine\n')
-    await writeFile(join(site, '.npmrc'), '//registry.example/:_authToken=secret\n')
-    await writeFile(join(root, 'pnpm-lock.yaml'), 'new\n')
-    await writeFile(join(root, 'apps', 'other', 'route.ts'), `${MARKER}\nchanged\n`)
-    // Another member's lockfile is that member's, not this site's.
-    await writeFile(join(root, 'apps', 'other', 'package-lock.json'), 'other, changed\n')
-    expect((await updateFiles(site)).sort()).toEqual([
-      '../../pnpm-lock.yaml',
-      'cms.config.json',
-      'package.json',
-      'src/app/(cms)/admin/page.tsx',
-      'src/app/(cms)/layout.tsx',
-      'src/proxy.ts',
-    ])
   })
 
   it('lists and unlists plugins apart from package.json, and touches nothing for an update', async () => {

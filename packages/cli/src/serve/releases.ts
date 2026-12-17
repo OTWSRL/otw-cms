@@ -1,9 +1,19 @@
 import { spawn } from 'node:child_process'
-import { copyFile, cp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import {
+  copyFile,
+  cp,
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { readBounded } from '../read-bounded.ts'
 import type { Env, PackageChange } from '@otwdesign/core'
-import { isManaged, MARKER, removeRoute, replaceFile } from '../generate.ts'
+import { isManaged, MARKER, removeRoute, replaceFile, siteFolders } from '../generate.ts'
 import { backUp } from '../migrate.ts'
 import { CMS_WRITTEN, COMMAND_PATH, LAUNCHER_FILE, launcherLines } from '../launcher.ts'
 import { launcherNames, launcherState } from '../site-check.ts'
@@ -264,6 +274,14 @@ function lockfileCommand(manager: PackageManager, changes: readonly PackageChang
     : install
 }
 
+/** Whether something other than a plain file is at a path: a link, a folder, a pipe. */
+async function notPlainFile(path: string): Promise<boolean> {
+  return lstat(path).then(
+    (entry) => !entry.isFile(),
+    () => false,
+  )
+}
+
 /** Whether a file is there to copy: only its absence is an answer, any other error is thrown. */
 async function present(path: string): Promise<boolean> {
   return stat(path).then(
@@ -304,11 +322,34 @@ export async function writeBack(
       }
       continue
     }
-    await copyFile(from, join(site, lockfile))
+    const to = join(site, lockfile)
+    if (await notPlainFile(to)) {
+      said.push(
+        `The site’s ${lockfile} is a link: it was not written through, since a link can lead outside the site. Make it a file and copy ${from} over it.`,
+      )
+      continue
+    }
+    await copyFile(from, to)
   }
   const released = new Set(await managedFiles(release.dir))
+  // generate's guards: nothing written through a link, nor into a folder that leads outside
+  // the site (round nine's n4, finding 5).
+  const inside = siteFolders(site)
   for (const file of released) {
     const target = join(site, file)
+    const shown = file.split(sep).join('/')
+    if (!(await inside(dirname(target)))) {
+      said.push(
+        `${shown} was not copied back: its folder leads outside the site (a link). Copy it from ${release.dir} yourself, to where it belongs.`,
+      )
+      continue
+    }
+    if (await notPlainFile(target)) {
+      said.push(
+        `${shown} was not copied back: it is a link, or not a file, in the site. Copy it from ${release.dir} yourself, to where it belongs.`,
+      )
+      continue
+    }
     const current = await readFile(target, 'utf8').catch(() => null)
     if (current !== null && !isManaged(current)) continue
     await mkdir(dirname(target), { recursive: true })

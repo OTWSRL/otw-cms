@@ -332,6 +332,46 @@ describe('writeBack', () => {
     }
   })
 
+  it('writes nothing through a link in the site, nor into a folder that leads outside it', async () => {
+    // generate's guards, which the copy back had not (round nine's n4, finding 5): a linked
+    // route folder, a linked route file and a linked lockfile each led outside the site.
+    const outside = await mkdtemp(join(tmpdir(), 'cms-writeback-outside-'))
+    try {
+      const dir = join(root, 'site')
+      const release = { id: 'r2', dir: join(root, 'release'), createdAt: '', versions: {} }
+      await write(join(dir, 'package.json'), json({ dependencies: {} }))
+      await mkdir(join(dir, 'src', 'app'), { recursive: true })
+      await mkdir(join(outside, 'cms-folder'))
+      await symlink(join(outside, 'cms-folder'), join(dir, 'src', 'app', '(cms)'))
+      await write(join(outside, 'page.tsx'), 'theirs\n')
+      await mkdir(join(dir, 'src', 'app', '(site)'), { recursive: true })
+      await symlink(join(outside, 'page.tsx'), join(dir, 'src', 'app', '(site)', 'page.tsx'))
+      await write(join(outside, 'lock'), 'their lock\n')
+      await symlink(join(outside, 'lock'), join(dir, 'package-lock.json'))
+      await write(join(release.dir, 'package.json'), json({ dependencies: {} }))
+      await write(join(release.dir, 'package-lock.json'), 'release lock\n')
+      await write(join(release.dir, 'src', 'app', '(cms)', 'layout.tsx'), `${MARKER}\nnew\n`)
+      await write(join(release.dir, 'src', 'app', '(site)', 'page.tsx'), `${MARKER}\nhome\n`)
+      const said = await writeBack({ site: dir, manager: 'npm', releasesDir: '' }, release, [])
+      expect(await readdir(join(outside, 'cms-folder'))).toEqual([])
+      expect(await readFile(join(outside, 'page.tsx'), 'utf8')).toBe('theirs\n')
+      expect(await readFile(join(outside, 'lock'), 'utf8')).toBe('their lock\n')
+      // In the job's last word, in any order.
+      expect(said).toHaveLength(3)
+      expect(said).toEqual(
+        expect.arrayContaining([
+          expect.stringContaining('package-lock.json is a link: it was not written through'),
+          expect.stringContaining(
+            'src/app/(cms)/layout.tsx was not copied back: its folder leads outside the site',
+          ),
+          expect.stringContaining('src/app/(site)/page.tsx was not copied back: it is a link'),
+        ]),
+      )
+    } finally {
+      await rm(outside, { recursive: true, force: true })
+    }
+  })
+
   it('fails where the site’s lockfile can’t be written, as for any other file', async () => {
     // Swallowed, the job said "Updated" while package.json and the lockfile disagreed, and
     // npm ci refused the site (round eight's m3, finding 4).

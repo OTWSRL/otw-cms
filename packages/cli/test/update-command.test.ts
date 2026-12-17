@@ -13,7 +13,7 @@ import {
 import {
   applyPlugin,
   applyUpdate,
-  finishOwedInstall,
+  owedRun,
   sayMentions,
   type UpdateIo,
 } from '../src/update-command.ts'
@@ -103,7 +103,6 @@ function io(over: Partial<UpdateIo> = {}) {
     install: async () => void did.push('install'),
     generateInstalled: async () => void did.push('generate'),
     cleanTree: async () => true,
-    changed: async () => ['package.json', 'package-lock.json', 'src/app/(cms)/layout.tsx'],
     commit: async (_root, branch, message) => void did.push(`commit ${branch}: ${message}`),
     migratesAtDeploy: () => false,
     now: () => 1_700_000_000_000,
@@ -208,7 +207,7 @@ describe('cms update', () => {
     await olderSite()
     const { io: on, did } = io(failing('npm ERR! postinstall exited 1'))
     await expect(applyUpdate(root, plan(CORE), BRAND, flags(), on)).rejects.toThrow(
-      /npm ERR! postinstall exited 1\ncms: package\.json has the change, and the install for it did not finish[\s\S]*run the same command again: it finishes the install first\./,
+      /npm ERR! postinstall exited 1\ncms: package\.json has the change, and the install for it did not finish[\s\S]*in the site’s folder, `npm install`, `node cms\.mjs generate`, and the same command again\./,
     )
     // Not put back: what npm had installed by then can't be. The files say what was meant.
     expect((await read()).dependencies['@otwdesign/next']).toBe('^1.26.0')
@@ -216,31 +215,34 @@ describe('cms update', () => {
     expect(await installOwed(root)).not.toBeNull()
   })
 
-  it('finishes an owed install before anything is planned, with the new install’s generate', async () => {
+  it('says what an earlier cut run was and how to put the files right, and does nothing else', async () => {
+    // The note records what a run meant to do, never what it did: finishing on its word put
+    // a plugin on the list that wasn't installed and said "updated" over writes that never
+    // happened (round nine's n4). Nothing is finished, installed or generated here.
     await olderSite()
-    await applyUpdate(root, plan(CORE), BRAND, flags(), io(failing('stopped')).io).catch(() => {})
-    expect(await installOwed(root)).not.toBeNull()
-
-    // Any command next: it finishes the update, says what the cut-short run would have said
-    // last, the migrate step included, and stops. What was typed now is not guessed at: it
-    // is asked for again (round eight's m4, findings 1 and 4).
-    const { io: on, did, said } = io()
-    expect(await finishOwedInstall(root, on, { typed: 'update core' })).toEqual({
+    await applyUpdate(
+      root,
+      plan(CORE),
+      BRAND,
+      flags({ typed: 'update core' }),
+      io(failing('stopped')).io,
+    ).catch(() => {})
+    expect(await installOwed(root)).toEqual({
       kind: 'update',
       core: '1.26.0',
       commit: false,
+      command: 'update core',
     })
-    expect(did).toEqual(['install', 'generate', 'settle'])
+    const { io: on, did, said } = io()
+    expect(await owedRun(root, on)).toMatchObject({ kind: 'update', command: 'update core' })
+    expect(did).toEqual(['settle'])
     expect(said).toEqual([
-      'cms: an earlier update to 1.26.0 wrote package.json and its install did not finish. Finishing it first.',
-      'cms: installing with npm',
-      expect.stringContaining('cms: updated. Stop the site, run `node cms.mjs migrate`'),
-      'cms: that finished the earlier run, and nothing else was done: run `node cms.mjs update core` again for what it asks.',
+      'cms: an earlier run, `node cms.mjs update core`, stopped before its last step: package.json and the lockfile may be part-way. Put them right first, in the site’s folder: `npm install`, then `node cms.mjs generate`, then run `node cms.mjs update core` again. Nothing of what you typed now was done: run it after that.',
     ])
     expect(await installOwed(root)).toBeNull()
     // Then it owes nothing, and says nothing.
-    expect(await finishOwedInstall(root, on, { typed: 'update core' })).toBeNull()
-    expect(did).toHaveLength(3)
+    expect(await owedRun(root, on)).toBeNull()
+    expect(did).toEqual(['settle'])
   })
 
   it('still owes what comes after the install when a run is cut there', async () => {
@@ -258,12 +260,6 @@ describe('cms update', () => {
       ),
     ).rejects.toBe(cut)
     expect(await installOwed(root)).toEqual({ kind: 'update', core: '1.26.0', commit: false })
-    const { io: on, did, said } = io()
-    await finishOwedInstall(root, on, { typed: 'update' })
-    expect(did).toEqual(['install', 'generate', 'settle'])
-    expect(said).toContainEqual(
-      expect.stringContaining('run `node cms.mjs migrate` (it backs up first)'),
-    )
     // A commit that was cut before it was made is still owed too.
     await olderSite()
     await expect(
@@ -278,47 +274,34 @@ describe('cms update', () => {
     expect(await installOwed(root)).toMatchObject({ commit: true })
   })
 
-  it('never commits what an earlier --commit run owed, and says which files to commit', async () => {
+  it('never commits what an earlier --commit run owed, and says a clean tree is needed again', async () => {
     // Between the two runs the owner did what the message said, and more: a registry token in
-    // .npmrc, work of their own. A finishing run that committed the tree would put them in
-    // the update's branch and pull request (round seven's l4, finding 1).
+    // .npmrc, work of their own (round seven's l4, finding 1).
     await olderSite()
     await applyUpdate(
       root,
       plan(CORE),
       BRAND,
-      flags({ commit: true }),
+      flags({ commit: true, typed: 'update --commit' }),
       io(failing('stopped')).io,
     ).catch(() => {})
-    expect(await installOwed(root)).toMatchObject({ kind: 'update', commit: true })
-    for (const asked of [{}, { check: false }]) {
-      const again = io({ cleanTree: async () => false })
-      await oweInstall(root, { kind: 'update', core: '1.26.0', commit: true })
-      await finishOwedInstall(root, again.io, asked)
-      expect(again.did).toEqual(['install', 'generate', 'settle'])
-      // By path, deletions included, quoted for the shell (round eight's m4, finding 10).
-      expect(again.said.join('\n')).toContain(
-        "cms: the earlier run had --commit, and this one commits nothing: the tree may hold your own changes since. Commit the update yourself: git add -A -- package.json package-lock.json 'src/app/(cms)/layout.tsx', then git commit. Don’t stash them: those files hold the update.",
-      )
-      // Nothing it says sends the owner to a command that refuses the changed tree.
-      expect(again.said.join('\n')).not.toContain('with --commit')
-    }
+    const again = io({ cleanTree: async () => false })
+    await owedRun(root, again.io)
+    expect(again.did).toEqual(['settle'])
+    expect(again.said.join('\n')).toContain(
+      'It had --commit, which needs a clean tree: commit or put back what it changed (git status shows the files) before you run it again.',
+    )
     // A plugin's: cms.config.json is one of its files.
-    await writeFile(join(root, 'cms.config.json'), '{"plugins":[]}\n')
-    const plugin = io()
     await oweInstall(root, {
       kind: 'add',
       plugin: { name: '@acme/forum', to: '1.2.0' },
-      commit: true,
+      commit: false,
     })
-    await finishOwedInstall(root, plugin.io)
-    expect(plugin.did).not.toContainEqual(expect.stringMatching(/^commit /))
-    expect(plugin.said.join('\n')).toContain('git add -A -- package.json')
-    // Committed already (a run cut after its commit): nothing to tell.
-    const committed = io({ changed: async () => [] })
-    await oweInstall(root, { kind: 'update', core: '1.26.0', commit: true })
-    await finishOwedInstall(root, committed.io)
-    expect(committed.said.join('\n')).not.toContain('--commit')
+    const plugin = io()
+    await owedRun(root, plugin.io)
+    expect(plugin.said[0]).toContain(
+      'an earlier plugin add of @acme/forum stopped before its last step: package.json, the lockfile and cms.config.json may be part-way',
+    )
     // And the refusal of a dirty tree says what stashing would lose.
     await expect(
       applyUpdate(
@@ -331,14 +314,16 @@ describe('cms update', () => {
     ).rejects.toThrow('stashing them loses the update')
   })
 
-  it('still owes the install when finishing it fails too', async () => {
-    await oweInstall(root, { kind: 'update', core: '1.26.0', commit: false })
-    const { io: on, did } = io(failing('still offline'))
-    await expect(finishOwedInstall(root, on, { typed: 'update' })).rejects.toThrow(
-      /still offline[\s\S]*the install for it did not finish/,
+  it('names back only what the note may say: a short plain command, a version, a package name', async () => {
+    // A note a repository planted could hold a terminal's control codes, or anything at all.
+    const { writeFile: write, mkdir: made } = await import('node:fs/promises')
+    const note = join(root, 'node_modules', '.cache', 'otw-cms', 'install-owed')
+    await made(join(note, '..'), { recursive: true })
+    await write(
+      note,
+      `owed: ${JSON.stringify({ kind: 'add', plugin: { name: 'not a name!', to: '1' }, core: 'x', commit: false, command: 'plugin add \u001b]8;;evil\u0007' })}\n`,
     )
-    expect(did).toEqual([])
-    expect(await installOwed(root)).not.toBeNull()
+    expect(await installOwed(root)).toEqual({ kind: 'add', commit: false })
   })
 
   it('is owed after a run that was killed between the note and the install', async () => {
@@ -355,13 +340,15 @@ describe('cms update', () => {
     expect(await installOwed(root)).not.toBeNull()
   })
 
-  it('with --check installs nothing for an owed install, and says what finishes it', async () => {
+  it('with --check does nothing for an owed run, says it, and keeps the note', async () => {
     await oweInstall(root, { kind: 'update', core: '1.26.0', commit: false })
     const { io: on, did, said } = io()
-    expect(await finishOwedInstall(root, on, { check: true })).toBeNull()
+    expect(await owedRun(root, on, { check: true })).toBeNull()
     expect(did).toEqual([])
     expect(said).toEqual([
-      expect.stringContaining('`node cms.mjs update` finishes it first, with npm install'),
+      expect.stringContaining(
+        'then run the same command again. (--check changes nothing; this is said again until a command of yours is run.)',
+      ),
     ])
     expect(await installOwed(root)).not.toBeNull()
   })
@@ -515,33 +502,38 @@ describe('cms plugin add and remove', () => {
     ])
   })
 
-  it('never lists a plugin whose install failed, and the same command then finishes it', async () => {
-    // Listed and not installed, Node would look for it in every folder above the site.
+  it('never lists a plugin whose install failed, nor on the note’s word; the same command again adds it', async () => {
+    // Listed and not installed, Node would look for it in every folder above the site, and
+    // `migrate` and `build:deploy` would import it from there with the site's secrets (round
+    // nine's n4, finding 1).
     await site()
     const { io: on, did } = io(failing('E404 @acme/forum'))
-    await expect(applyPlugin(root, 'add', plan(FORUM), { commit: false }, on)).rejects.toThrow(
-      /E404 @acme\/forum[\s\S]*run the same command again/,
-    )
+    await expect(
+      applyPlugin(root, 'add', plan(FORUM), { commit: false, typed: 'plugin add @acme/forum' }, on),
+    ).rejects.toThrow(/E404 @acme\/forum[\s\S]*and the same command again/)
     expect(did).toEqual(['owe', 'package.json'])
     expect(await listed()).toEqual([])
-    expect((await read()).dependencies['@acme/forum']).toBe('^1.2.0')
     expect(await installOwed(root)).not.toBeNull()
 
-    // Again, by any command: the owed install is finished and the plugin listed, as the run
-    // that was cut short would have done, and said so.
+    // Any command next: says the steps, lists nothing, installs nothing.
+    const next = io()
+    await owedRun(root, next.io)
+    expect(next.did).toEqual(['settle'])
+    expect(await listed()).toEqual([])
+    expect(next.said[0]).toContain('then run `node cms.mjs plugin add @acme/forum` again')
+
+    // The same command again, once the install works: the plugin is added and listed.
     const again = io()
-    expect(await finishOwedInstall(root, again.io)).toEqual({
-      kind: 'add',
-      plugin: { name: '@acme/forum', to: '1.2.0' },
-      commit: false,
-    })
-    expect(again.did).toEqual(['install', 'cms.config.json', 'generate', 'settle'])
+    await applyPlugin(root, 'add', plan(FORUM), { commit: false }, again.io)
     expect(await listed()).toEqual(['@acme/forum'])
-    expect((await read()).dependencies['@acme/forum']).toBe('^1.2.0')
-    expect(await installOwed(root)).toBeNull()
-    expect(again.said.at(-2)).toBe(
-      'cms: added @acme/forum. Run `npm run build` and restart, then activate it on the Plugins screen.',
-    )
+    expect(again.did).toEqual([
+      'owe',
+      'package.json',
+      'install',
+      'cms.config.json',
+      'generate',
+      'settle',
+    ])
   })
 
   it('removes: off the site’s list first, then the package, then the install', async () => {

@@ -36,15 +36,14 @@ export async function readBounded(
     const tooMuch = (size: number) =>
       new Error(`${path} holds ${size} bytes, more than the ${max} read here, and is not read.`)
     if (stats.size > max) throw tooMuch(stats.size)
-    // One byte past its size tells a file that grew while it was read: refused, never cut.
-    const buffer = Buffer.alloc(stats.size + 1)
+    // Exactly the size judged above: a file that grows while it is read is read as it was
+    // judged, never past the bound.
+    const buffer = Buffer.alloc(stats.size)
     let total = 0
-    for (;;) {
+    while (total < buffer.length) {
       const { bytesRead } = await handle.read(buffer, total, buffer.length - total, total)
       if (bytesRead === 0) break
       total += bytesRead
-      if (total === buffer.length)
-        throw new Error(`${path} changed while it was read, and is not read.`)
     }
     return buffer.subarray(0, total).toString('utf8')
   } finally {

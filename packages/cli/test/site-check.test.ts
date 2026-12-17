@@ -206,6 +206,12 @@ describe('the site’s cms.mjs', () => {
     expect(ownLauncherReport('none')).toEqual([])
   })
 
+  it('is read only up to a bound: a launcher past it is not taken for the program’s own', async () => {
+    // Read whole, a file that size was a machine's memory (round nine's n4, finding 8: J6).
+    await write('cms.mjs', `${LAUNCHER}${'/'.repeat(2 * 1024 * 1024)}\n`)
+    expect(await launcherState(root)).toBe('theirs')
+  })
+
   it('is the owner’s where it is their own file, a link or a folder, and the site is told', async () => {
     await write('real.mjs', LAUNCHER)
     for (const make of [

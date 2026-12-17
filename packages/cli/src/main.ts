@@ -198,7 +198,6 @@ async function updateIo(): Promise<UpdateIo> {
     install: update.install,
     generateInstalled: (site) => runInstalledCli(site, ['generate']),
     cleanTree,
-    changed: update.updateFiles,
     commit: update.commitUpdate,
     migratesAtDeploy: (site) => migrationModeFromEnv(loadEnv(site)) === 'deploy',
     now: Date.now,
@@ -210,11 +209,18 @@ async function updateIo(): Promise<UpdateIo> {
  * as a shell takes it whole.
  */
 function typedCommand(word: (each: string) => string): string {
-  return process.argv.slice(2).map(word).join(' ')
+  const typed: string[] = []
+  const args = process.argv.slice(2)
+  for (let i = 0; i < args.length; i++) {
+    // The launcher's own `--root <site>` is no part of what the owner typed.
+    if (args[i] === '--root') i++
+    else if (!args[i]!.startsWith('--root=')) typed.push(word(args[i]!))
+  }
+  return typed.join(' ')
 }
 
 async function runUpdate(root: string, names: readonly string[]): Promise<void> {
-  const [io, { applyUpdate, finishOwedInstall, shellWord }, { planSite }, { DEFAULT_BRAND }] =
+  const [io, { applyUpdate, owedRun, shellWord }, { planSite }, { DEFAULT_BRAND }] =
     await Promise.all([
       updateIo(),
       import('./update-command.ts'),
@@ -225,14 +231,18 @@ async function runUpdate(root: string, names: readonly string[]): Promise<void> 
   // First: a plan is made from what is installed. Whatever it finished, this command stops
   // there and asks for itself again.
   const typed = typedCommand(shellWord)
-  if (await finishOwedInstall(root, io, { check: values.check, typed })) return
+  // A run cut short is said first, with its steps, and nothing else is done.
+  if (await owedRun(root, io, { check: values.check })) {
+    process.exitCode = 1
+    return
+  }
   const plan = await planSite(root, {
     major: values.major,
     pluginsOnly: values['plugins-only'],
     packages: names,
   })
   report(plan, brand)
-  const flags = { check: values.check, force: values.force, commit: values.commit }
+  const flags = { check: values.check, force: values.force, commit: values.commit, typed }
   await applyUpdate(root, plan, brand, flags, io)
 }
 
@@ -243,11 +253,23 @@ async function runPlugin(root: string, action: string | undefined, name: string 
       `Use \`${CMS_WRITTEN} plugin add <package>\` or \`${CMS_WRITTEN} plugin remove <package>\`.`,
     )
   }
-  const [io, { applyPlugin, finishOwedInstall, shellWord }, { planInstall, planRemove }] =
-    await Promise.all([updateIo(), import('./update-command.ts'), import('./update.ts')])
-  if (await finishOwedInstall(root, io, { typed: typedCommand(shellWord) })) return
+  const [io, { applyPlugin, owedRun, shellWord }, { planInstall, planRemove }] = await Promise.all([
+    updateIo(),
+    import('./update-command.ts'),
+    import('./update.ts'),
+  ])
+  if (await owedRun(root, io)) {
+    process.exitCode = 1
+    return
+  }
   const plan = action === 'add' ? await planInstall(root, name) : await planRemove(root, name)
-  await applyPlugin(root, action, plan, { commit: values.commit }, io)
+  await applyPlugin(
+    root,
+    action,
+    plan,
+    { commit: values.commit, typed: typedCommand(shellWord) },
+    io,
+  )
 }
 
 async function main(): Promise<void> {

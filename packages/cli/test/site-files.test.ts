@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { link, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -31,9 +31,34 @@ describe('the site’s own files', () => {
     await writeFile(join(root, 'package.json'), huge(site))
     await expect(readSitePackages(root)).rejects.toThrow('more than the 1048576 read here')
     await expect(writeManifest(root, [])).rejects.toThrow('more than the 1048576 read here')
-    // The list is only shown: a file it can't read is said, and nothing else stops.
-    const mentions = await findMentions(root)
-    expect(mentions.found).toEqual([])
+    // The list is only shown: a file past the bound is not read, and nothing else stops. Its
+    // script would be found in a file within it (round nine's n4, finding 8: J7).
+    const scripted = { ...site, scripts: { build: 'cms generate && next build' } }
+    await writeFile(join(root, 'package.json'), JSON.stringify(scripted))
+    expect((await findMentions(root)).found).toHaveLength(1)
+    await writeFile(join(root, 'package.json'), huge(scripted))
+    expect((await findMentions(root)).found).toEqual([])
+  })
+
+  it('are never written into where they have another name elsewhere (a hard link)', async () => {
+    // O_NOFOLLOW passes a hard link: written in place, another project's package.json took
+    // this site's update (round nine's n4, finding 6). Such a file is replaced, not written.
+    const outside = await mkdtemp(join(tmpdir(), 'cms-outside-'))
+    try {
+      const theirs = JSON.stringify({
+        name: 'theirs',
+        dependencies: { '@otwdesign/next': '^1.26.0' },
+      })
+      await writeFile(join(outside, 'package.json'), theirs)
+      await link(join(outside, 'package.json'), join(root, 'package.json'))
+      await writeManifest(root, [{ name: '@otwdesign/next', from: '1.26.0', to: '1.26.1' }])
+      expect(await readFile(join(outside, 'package.json'), 'utf8')).toBe(theirs)
+      expect(JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).dependencies).toEqual({
+        '@otwdesign/next': '^1.26.1',
+      })
+    } finally {
+      await rm(outside, { recursive: true, force: true })
+    }
   })
 
   it('are never written through a link, which could lead outside the site', async () => {

@@ -24,6 +24,8 @@ export interface UpdateFlags {
   force: boolean
   /** `--commit`: put the update on a branch of its own. */
   commit: boolean
+  /** The command as typed after `cms.mjs`, kept in the note so that a cut run can be named. */
+  typed?: string
 }
 
 /** What the commands touch outside themselves. */
@@ -45,12 +47,6 @@ export interface UpdateIo {
   generateInstalled(root: string): Promise<void>
   /** Whether git has nothing uncommitted there. */
   cleanTree(root: string): Promise<boolean>
-  /**
-   * The update's own files that differ from the last commit, as `git add` takes them from the
-   * site: package.json, the lockfile, cms.config.json and the files `cms generate` keeps,
-   * those it deleted included. For the commit an owner makes by hand.
-   */
-  changed(root: string): Promise<string[]>
   commit(root: string, branch: string, message: string): Promise<void>
   /** Whether migrations run at deploy (`CMS_MIGRATIONS=deploy`) and not when the site starts. */
   migratesAtDeploy(root: string): boolean
@@ -85,7 +81,7 @@ export async function sayMentions(
 /**
  * Installs for what was written. The site's files are not put back if it fails or is
  * stopped: what was installed by then can't be. They stay as written, the note stays, and the
- * next run finishes the install before anything else (`finishOwedInstall()`). The note is
+ * next command says how to put them right (`owedRun()`). The note is
  * settled by the run, after its last step: never here, where a run cut after its install
  * would owe nothing of its generate, its commit and its last words (round eight's m4,
  * finding 3).
@@ -96,58 +92,46 @@ async function installWritten(root: string, manager: PackageManager, io: UpdateI
     await io.install(root, manager)
   } catch (error) {
     throw new Error(
-      `${error instanceof Error ? error.message : String(error)}\ncms: package.json has the change, and the install for it did not finish: what is installed does not match the site’s files yet. Put right what stopped ${manager} install, then run the same command again: it finishes the install first.`,
+      `${error instanceof Error ? error.message : String(error)}\ncms: package.json has the change, and the install for it did not finish: what is installed does not match the site’s files yet. Put right what stopped it, then, in the site’s folder, \`${manager} install\`, \`${CMS_WRITTEN} generate\`, and the same command again.`,
       { cause: error },
     )
   }
 }
 
 /**
- * Finishes what an earlier run started and did not finish (its install failed, or it was
- * stopped: Ctrl-C, a time limit, a closed terminal): the install, the new install's
- * `generate`, and the plugin listed. It says what that run was, and its last words. Then the
- * command typed now stops, whatever it was, and asks for itself again: what it asks is never
- * guessed from what the earlier run did (round eight's m4, findings 1 and 4). Before anything
- * is planned, because a plan is made from what is installed. With `check`, which changes
- * nothing, it only says so. Returns what it finished, or `null`.
+ * Says what an earlier run that was cut short (its install failed, or it was stopped: Ctrl-C,
+ * a time limit, a closed terminal, a write refused) meant to do, and how to put the site's
+ * files right: the package manager's install, the new version's generate, and that command
+ * again. It finishes nothing: the note records what a run meant to do, never what it did, and
+ * three rounds of finishing on its word put a plugin on the list that wasn't installed and
+ * said "updated" over writes that never happened (round nine's n4). Before anything is planned,
+ * since a plan is made from what is installed; nothing of the command typed now is done.
+ * Returns the note, or `null` where nothing is owed or `check` (which changes nothing, and
+ * keeps the note) asked.
  */
-export async function finishOwedInstall(
+export async function owedRun(
   root: string,
   io: UpdateIo,
-  { check = false, typed = 'update' }: { check?: boolean; typed?: string } = {},
+  { check = false }: { check?: boolean } = {},
 ): Promise<Owed | null> {
   const owed = await io.owed(root)
   if (!owed) return null
   const manager = await io.packageManager(root)
+  const again = owed.command ? `\`${CMS_WRITTEN} ${owed.command}\`` : 'the same command'
+  const files =
+    owed.kind === 'update'
+      ? 'package.json and the lockfile'
+      : 'package.json, the lockfile and cms.config.json'
+  const commit = owed.commit
+    ? ' It had --commit, which needs a clean tree: commit or put back what it changed (git status shows the files) before you run it again.'
+    : ''
+  const said = `cms: an earlier ${owed.command ? `run, ${again},` : describeOwed(owed)} stopped before its last step: ${files} may be part-way. Put them right first, in the site’s folder: \`${manager} install\`, then \`${CMS_WRITTEN} generate\`, then run ${again} again.${commit}`
   if (check) {
-    io.log(
-      `cms: an earlier ${describeOwed(owed)} wrote package.json and its install did not finish. \`${CMS_WRITTEN} update\` finishes it first, with ${manager} install; until then, what is installed does not match the site’s files.`,
-    )
+    io.log(`${said} (--check changes nothing; this is said again until a command of yours is run.)`)
     return null
   }
-  io.log(
-    `cms: an earlier ${describeOwed(owed)} wrote package.json and its install did not finish. Finishing it first.`,
-  )
-  await installWritten(root, manager, io)
-  if (owed.kind === 'add' && owed.plugin) {
-    await io.writeConfig(root, [{ name: owed.plugin.name, from: '', to: owed.plugin.to }])
-  }
-  await io.generateInstalled(root)
-  // Never committed here: the tree may hold what the owner changed since the first run (a
-  // registry token in .npmrc, work in progress), and this run never asked it to be clean.
-  // The files to commit are named by path, those deleted included; none where the earlier
-  // run's commit was made before it was cut.
-  const paths = owed.commit ? await io.changed(root) : []
+  io.log(`${said} Nothing of what you typed now was done: run it after that.`)
   await io.settle(root)
-  if (paths.length > 0) {
-    io.log(
-      `cms: the earlier run had --commit, and this one commits nothing: the tree may hold your own changes since. Commit the update yourself: git add -A -- ${paths.map(shellWord).join(' ')}, then git commit. Don’t stash them: those files hold the update.`,
-    )
-  }
-  io.log(finishedWords(owed, manager, io.migratesAtDeploy(root)))
-  io.log(
-    `cms: that finished the earlier run, and nothing else was done: run \`${CMS_WRITTEN} ${typed}\` again for what it asks.`,
-  )
   return owed
 }
 
@@ -156,21 +140,10 @@ export function shellWord(word: string): string {
   return /^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`
 }
 
-/** What an earlier run was, in words. */
+/** What an earlier run was, in words, where its command wasn't noted. */
 function describeOwed(owed: Owed): string {
   if (owed.kind === 'update') return owed.core ? `update to ${owed.core}` : 'update'
   return `plugin ${owed.kind === 'add' ? 'add' : 'remove'}${owed.plugin ? ` of ${owed.plugin.name}` : ''}`
-}
-
-/** The last words of the run that was cut short: what is left to do now that it is done. */
-function finishedWords(owed: Owed, manager: PackageManager, atDeploy: boolean): string {
-  if (owed.kind === 'add') {
-    return `cms: added ${owed.plugin?.name ?? 'the plugin'}. Run \`${manager} run build\` and restart, then activate it on the Plugins screen.`
-  }
-  if (owed.kind === 'remove') {
-    return `cms: removed ${owed.plugin?.name ?? 'the plugin'}. Run \`${manager} run build\` and restart.`
-  }
-  return updatedWords(manager, atDeploy)
 }
 
 /** What a site is told once an update is installed. */
@@ -212,6 +185,7 @@ export async function applyUpdate(
     kind: 'update',
     ...(plan.core ? { core: plan.core.to } : {}),
     commit: flags.commit,
+    ...(flags.typed ? { command: flags.typed } : {}),
   })
   const repairs = await io.writeManifest(root, plan.changes)
   for (const line of repairsSaid(repairs)) io.log(`cms: ${line}`)
@@ -271,7 +245,7 @@ export async function applyPlugin(
   root: string,
   action: 'add' | 'remove',
   plan: UpdatePlan,
-  flags: Pick<UpdateFlags, 'commit'>,
+  flags: Pick<UpdateFlags, 'commit' | 'typed'>,
   io: UpdateIo,
 ): Promise<void> {
   for (const warning of plan.warnings) io.log(`cms: ${warning}`)
@@ -288,6 +262,7 @@ export async function applyPlugin(
     kind: action,
     plugin: { name: change.name, to: change.to },
     commit: flags.commit,
+    ...(flags.typed ? { command: flags.typed } : {}),
   })
   if (action === 'remove') await io.writeConfig(root, plan.changes)
   for (const line of repairsSaid(await io.writeManifest(root, plan.changes))) io.log(`cms: ${line}`)

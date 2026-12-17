@@ -387,11 +387,18 @@ async function exists(path: string): Promise<boolean> {
   )
 }
 
-/** Whether something other than a file of its own stands there: a link, a folder, a pipe. */
-async function notAFile(path: string): Promise<boolean> {
+/** The most a file generate keeps may hold: a larger one at its path is the site's own. */
+const MANAGED_MAX = 1024 * 1024
+
+/**
+ * What stands at a path generate keeps a file at, by one lstat: nothing, a file it may read, a
+ * file too large to be one of its own (read whole at every dev and build, a 400 MB one took as
+ * much memory: round nine's n4, finding 7), or something else: a link, a folder, a pipe.
+ */
+async function standing(path: string): Promise<'none' | 'file' | 'large' | 'other'> {
   return lstat(path).then(
-    (entry) => !entry.isFile(),
-    () => false,
+    (entry) => (!entry.isFile() ? 'other' : entry.size > MANAGED_MAX ? 'large' : 'file'),
+    () => 'none' as const,
   )
 }
 
@@ -418,7 +425,7 @@ async function launcherPath(root: string): Promise<string> {
   const running = pathToRunning(root)
   if (running) return running
   const target = join(root, LAUNCHER_FILE)
-  if (await notAFile(target)) return COMMAND_PATH
+  if ((await standing(target)) !== 'file') return COMMAND_PATH
   // An owner's file of that name is kept, whatever it says: only this program's is rewritten.
   return namedBy(((await readIfExists(target)) ?? '').split('\n')) ?? COMMAND_PATH
 }
@@ -435,7 +442,7 @@ async function anyExists(root: string, paths: readonly string[]): Promise<boolea
  * outside the site (round eight's m4, finding 8). Each part is looked at once, for every
  * folder that shares it; a part that isn't there yet is made a folder of the site's.
  */
-function siteFolders(root: string): (folder: string) => Promise<boolean> {
+export function siteFolders(root: string): (folder: string) => Promise<boolean> {
   // The site's real path, asked only where a part is a link: most sites have none.
   let site: Promise<string> | undefined
   const real = () => (site ??= realpath(root))
@@ -504,7 +511,8 @@ export async function generate({
   for (const retired of retiredList) {
     const target = join(root, ...retired.path.split('/'))
     // A link, a folder or a pipe there is the site's own: never read, never removed.
-    const existing = (await notAFile(target)) ? '' : await readIfExists(target)
+    const state = await standing(target)
+    const existing = state === 'file' ? await readIfExists(target) : state === 'none' ? null : ''
     if (existing === null) continue
     if (isManaged(existing)) {
       if (await outside(target)) {
@@ -522,7 +530,7 @@ export async function generate({
   if (proxy.length === 0) {
     const path = layout.srcDir ? `${layout.srcDir}/${PROXY_FILE}` : PROXY_FILE
     const target = join(root, ...path.split('/'))
-    if (!(await notAFile(target)) && isManaged(await readIfExists(target))) {
+    if ((await standing(target)) === 'file' && isManaged(await readIfExists(target))) {
       if (await outside(target)) {
         files.push({ path, status: 'outside' })
       } else {
@@ -536,7 +544,8 @@ export async function generate({
     const target = join(root, ...managed.path.split('/'))
     // A link in a managed file's place is the site's own, wherever it leads: written
     // through, the file would land outside the site. So is a folder, or anything but a file.
-    if (await notAFile(target)) {
+    const state = await standing(target)
+    if (state === 'other') {
       const status = managed.replaceable
         ? 'own'
         : managed.path === LAUNCHER_FILE
@@ -545,7 +554,11 @@ export async function generate({
       files.push({ path: managed.path, status })
       continue
     }
-    const existing = await readIfExists(target)
+    if (state === 'large') {
+      files.push({ path: managed.path, status: managed.replaceable ? 'own' : 'kept' })
+      continue
+    }
+    const existing = state === 'file' ? await readIfExists(target) : null
     if (await anyExists(root, managed.unless ?? [])) {
       // The site answers there itself. One this wrote before the site's own came goes.
       if (!isManaged(existing)) {
