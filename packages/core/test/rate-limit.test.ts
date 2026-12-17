@@ -265,6 +265,11 @@ describe('who a request is counted as', () => {
     ['2002:2d4d:5066:7:8:9:a:b', '45.77.80.102 by 6to4'],
     // Teredo writes its client's address inverted, in the last 32 bits.
     ['2001:0:4136:e378:8000:63bf:d2b2:af99', '45.77.80.102 by teredo'],
+    // However the address is spelled.
+    ['2001:0000:4136:e378:8000:63bf:d2b2:af99', '45.77.80.102 by teredo'],
+    ['2001::4136:e378:8000:63bf:d2b2:af99', '45.77.80.102 by teredo'],
+    ['0064:FF9B::2d4d:5066', '45.77.80.102 by nat64'],
+    ['2002:2D4D:5066::1', '45.77.80.102 by 6to4'],
   ])('counts the tunnel address %s as %s', (address, key) => {
     expect(clientKey(address)).toBe(key)
   })

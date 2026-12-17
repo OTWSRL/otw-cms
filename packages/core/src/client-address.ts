@@ -179,6 +179,9 @@ export function currentConnection(): string | null {
   return readConnectionNote(connection.getStore()).address
 }
 
+/** How a tunnel's address begins, in any spelling: 6to4, Teredo, NAT64 (`tunnelledIPv4()`). */
+const TUNNEL_START = /^(2002:|2001:(0{1,4})?:|0{0,2}64:ff9b:)/i
+
 /**
  * What a visitor is counted under. An IPv4 address is one visitor's (or one household's). An
  * IPv6 address is one of the 18 quintillion its holder was given, so it is counted by its
@@ -190,7 +193,8 @@ export function currentConnection(): string | null {
 export function clientKey(address: string | null): string {
   if (address === null) return 'unknown'
   if (isIP(address) !== 6) return address
-  const carried = tunnelledIPv4(address)
+  // Read whole only where it can be a tunnel's: the read costs a request half a microsecond.
+  const carried = TUNNEL_START.test(address) ? tunnelledIPv4(address) : null
   if (carried) return `${carried.address} by ${carried.tunnel}`
   const [head = '', tail] = address.split('::')
   const before = head === '' ? [] : head.split(':')
