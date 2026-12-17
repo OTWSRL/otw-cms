@@ -730,7 +730,18 @@ async function boot(
   // The operator's lines about where requests come from say what happened and how often,
   // never from where (`countedNotices()`): an address a line names is one a stranger can
   // make it name, and the advice beside it would lead to trusting the stranger.
-  const addressLines = countedNotices(600_000)
+  /**
+   * Each kind's line as a count, naming nothing of any one request: said where a window ends
+   * with requests not yet said, as well as with the next such request (round ten's o2,
+   * finding 5). Filled in below, beside each line.
+   */
+  const addressTexts = new Map<string, (said: Counted) => string>()
+  const addressLines = countedNotices(600_000, {
+    flush: (kind, said) => {
+      const text = addressTexts.get(kind)
+      if (text) logger.error(text(said))
+    },
+  })
   // Whose word the site takes, as this site was told: said in the lines below.
   const trustedWhere =
     options.trustedProxies && options.trustedProxies.length > 0
@@ -738,6 +749,12 @@ async function boot(
       : 'this machine'
   const listItsAddresses =
     'If a proxy of yours connects from elsewhere (another container, a load balancer, a CDN), list the addresses and ranges it connects from in CMS_TRUST_PROXY, from your network’s settings or as its provider publishes them, never an address read from a log (see Hosting › Reverse proxy).'
+  const setIt =
+    'set CMS_TRUST_PROXY=1 for one on this machine (nginx or Caddy beside the site), or to the addresses it connects from for one elsewhere, and name the header it writes with CMS_ADDRESS_HEADER (see Hosting › Reverse proxy)'
+  /** The line about a proxy nobody told the site of; only the first names the headers seen. */
+  const untoldWords = (said: Counted, words?: readonly string[]) =>
+    `${countedWords(said, 'A request', 'requests')} came from this machine or a private network carrying a proxy’s headers${words ? ` (${words.join(', ')})` : ''}, and the site trusts no proxy. If a proxy of yours is in front, every visitor is counted as that proxy and they share each rate limit: ${setIt}. If nothing of yours is in front, nothing needs doing.`
+  addressTexts.set('untold', (said) => untoldWords(said))
   /**
    * Said where an address decides something and the request looks as if a proxy nobody told
    * the site of had passed it on: it came from this machine or a private network carrying a
@@ -745,7 +762,7 @@ async function boot(
    * say whether one is there. The headers looked for are the common ones: a proxy that
    * writes another is not seen here, and nothing is decided by this.
    */
-  const sayUntoldProxy = (request: Request, read: AddressRead, refused = false) => {
+  const sayUntoldProxy = (request: Request, read: AddressRead) => {
     // This machine or a private network, as the line says: not 6to4, Teredo or a range kept for
     // another use, which aren't the internet's either and carry its callers.
     const { address } = read
@@ -754,20 +771,17 @@ async function boot(
     if (!isNear(address) || (!isThisMachine(address) && !isPrivateNetwork(address))) return
     const words = proxyWords(request.headers, read.forwardedFor, addressHeader, arrivedForwarding())
     if (!fromUntoldProxy(read, words)) return
-    // A refused post is a kind of its own: behind such a proxy every form is refused, and
-    // nothing asks a limit there (round nine's n1, finding 1).
-    const said = addressLines.see(refused ? 'untold, refused' : 'untold')
+    const said = addressLines.see('untold')
     if (!said) return
-    const setIt =
-      'set CMS_TRUST_PROXY=1 for one on this machine (nginx or Caddy beside the site), or to the addresses it connects from for one elsewhere, and name the header it writes with CMS_ADDRESS_HEADER (see Hosting › Reverse proxy)'
-    logger.error(
-      refused
-        ? `${countedWords(said, 'A post', 'posts')} ${said.since === null ? 'was' : 'were'} refused as not from one of the site’s own pages: ${said.since === null ? 'it' : 'they'} came from this machine or a private network carrying a proxy’s headers (${words.join(', ')}), and the site trusts no proxy, so the site’s own address was taken from the request itself. If a proxy of yours is in front, every form posted through it is refused until you do one of two things: ${setIt}; or set SITE_URL to the site’s address. If nothing of yours is in front, it was another site’s page.`
-        : `${countedWords(said, 'A request', 'requests')} came from this machine or a private network carrying a proxy’s headers (${words.join(', ')}), and the site trusts no proxy. If a proxy of yours is in front, every visitor is counted as that proxy and they share each rate limit: ${setIt}. If nothing of yours is in front, nothing needs doing.`,
-    )
+    // Only the first names headers: a count names none, as it names no address (round ten's
+    // o1, finding 2: a count named the last request's).
+    logger.error(said.since === null ? untoldWords(said, words) : untoldWords(said))
   }
   // A request asked about twice (a key's list, then a limit) is one request in the count.
   const counted = new WeakSet<Request>()
+  const pastWords = (said: Counted) =>
+    `${countedWords(said, 'A request', 'requests')} from a connection the site takes no proxy’s word from carried ${addressHeader}, and ${said.since === null ? 'was' : 'were'} counted as that connection: the site takes it from ${trustedWhere} only. ${listItsAddresses}`
+  addressTexts.set('past proxy', pastWords)
   /**
    * Said where a request reached a site that trusts a proxy from a connection that proxy's
    * word isn't taken from, carrying the header that names the visitor: a caller past the
@@ -785,45 +799,66 @@ async function boot(
     counted.add(request)
     const said = addressLines.see('past proxy')
     if (!said) return
-    logger.error(
-      `${countedWords(said, 'A request', 'requests')} from a connection the site takes no proxy’s word from carried ${addressHeader}, and ${said.since === null ? 'was' : 'were'} counted as that connection: the site takes it from ${trustedWhere} only. ${listItsAddresses}`,
-    )
+    logger.error(pastWords(said))
   }
+  /** How a refused post's line begins: what was refused, and why the site's own address was. */
+  const refusedPost = (said: Counted) =>
+    `${countedWords(said, 'A post', 'posts')} from the site’s own address, as the forwarding headers ${said.since === null ? 'it' : 'they'} came with describe it, ${said.since === null ? 'was' : 'were'} refused as not from one of the site’s own pages: the site has no Site address (SITE_URL), so it took its own from the connection`
+  addressTexts.set(
+    'refused, untold',
+    (said) =>
+      `${refusedPost(said)}, and it trusts no proxy, whose word would have said that address. If a proxy of yours is in front, every form posted through it is refused until you do one of two things: ${setIt}; or set SITE_URL to the site’s address.`,
+  )
+  addressTexts.set(
+    'refused, past proxy',
+    (said) =>
+      `${refusedPost(said)}, and ${said.since === null ? 'it' : 'they'} came from a connection it takes no proxy’s word from (it takes it from ${trustedWhere} only). Set SITE_URL to the site’s address, which needs no proxy’s word. ${listItsAddresses}`,
+  )
+  addressTexts.set(
+    'refused, unnoted',
+    (said) =>
+      `${refusedPost(said)}, and ${UNNOTED}. Set SITE_URL to the site’s address, or ${RUN_ON_NODE.charAt(0).toLowerCase()}${RUN_ON_NODE.slice(1)}`,
+  )
+  const firstWord = (value: string | null) => value?.split(',')[0]?.trim() || undefined
   /**
-   * Said where a post is refused as not from one of the site's own pages, and the site
-   * couldn't take a proxy's word for its own address: the request came from a connection the
-   * proxy trust doesn't take, or from one nobody noted. A proxy of the operator's that isn't
-   * listed, or a runtime that notes no connection (Bun's), makes every form fail so; core's
-   * forms have no rate limit, so nothing else would say it.
+   * Said where a post is refused as not from one of the site's own pages, and only for one a
+   * proxy's word would have let through: the site has no Site address, so it took its own
+   * from the connection, and the post's Origin is the address the forwarding headers it
+   * arrived with describe. An honest page behind a proxy whose word wasn't taken. A stranger's
+   * page, a script's post, a site with a Site address are said nothing: the line said its
+   * remedies of every refused post (round ten's o1, finding 1). It names no header (o1, 2).
    */
   const crossOrigin = (request: Request) => {
+    if (values['site.url']) return
+    const origin = request.headers.get('origin')
+    if (!origin || !URL.canParse(origin)) return
     const read = addressOf(request)
-    if (!addressFromProxy) return sayUntoldProxy(request, read, true)
-    if (!read.pastProxy && !read.unnoted) return
-    const what = (said: Counted) =>
-      `${countedWords(said, 'A post', 'posts')} ${said.since === null ? 'was' : 'were'} refused as not from one of the site’s own pages`
-    if (read.unnoted) {
-      // Nothing noted which headers it arrived with: said without naming any.
-      const said = addressLines.see('refused, unnoted')
-      if (!said) return
-      logger.error(
-        `${what(said)}: ${UNNOTED}, so the site’s own address was taken from the request itself. Set SITE_URL to the site’s address, or ${RUN_ON_NODE.charAt(0).toLowerCase()}${RUN_ON_NODE.slice(1)}`,
-      )
-      return
+    // Where nothing noted the request, a header can't be told from the framework's fill.
+    const arrived = arrivedForwarding()
+    const host =
+      arrived === null || arrived.host
+        ? firstWord(request.headers.get('x-forwarded-host'))
+        : undefined
+    const proto =
+      arrived === null || arrived.proto
+        ? firstWord(request.headers.get('x-forwarded-proto'))
+        : undefined
+    if (!host && !proto) return
+    const own = new URL(request.url)
+    const described = `${proto ?? own.protocol.slice(0, -1)}://${host ?? request.headers.get('host') ?? own.host}`
+    if (!URL.canParse(described) || new URL(described).origin !== new URL(origin).origin) return
+    let kind: string
+    if (read.address === null) kind = 'refused, unnoted'
+    else if (addressFromProxy) {
+      if (!read.pastProxy) return
+      kind = 'refused, past proxy'
+    } else {
+      // This machine or a private network, where a proxy beside the site would be.
+      if (!isThisMachine(read.address) && !isPrivateNetwork(read.address)) return
+      kind = 'refused, untold'
     }
-    // Only a post that arrived with a proxy's word, which wasn't taken: the framework fills
-    // X-Forwarded-For, -Host and -Proto in on every request, so only the note taken as it
-    // arrived tells (round nine's n1, finding 2), in the list every such line reads (round
-    // ten's o2, finding 4). One that carried none is another site's page.
-    const words = proxyWords(request.headers, read.forwardedFor, addressHeader, arrivedForwarding())
-    if (words.length === 0) return
-    const said = addressLines.see('refused, past proxy')
-    if (!said) return
-    // Only the first names headers: a count names none, as it names no address.
-    const carried = said.since === null ? ` It carried ${words.join(', ')},` : ' They came'
-    logger.error(
-      `${what(said)}.${carried} from a connection the site takes no proxy’s word from (it takes it from ${trustedWhere} only), so the site’s own address was taken from the request itself. Set SITE_URL to the site’s address, which needs no proxy’s word. ${listItsAddresses}`,
-    )
+    const said = addressLines.see(kind)
+    if (said) logger.error(addressTexts.get(kind)!(said))
   }
   /**
    * The doubt about a request from this machine with nothing of a proxy's (`AddressRead.local`):
@@ -831,6 +866,11 @@ async function boot(
    */
   const proxyHereWritesNothing = (said: Counted) =>
     `If ${said.since === null ? 'it' : 'they'} came through a proxy of yours on this machine, that proxy writes none of the headers it should: make it write ${addressHeader} on every request (see Hosting › Reverse proxy).`
+  addressTexts.set(
+    'local',
+    (said) =>
+      `${countedWords(said, 'A request', 'requests')} from this machine that carried none of a proxy’s headers ${said.since === null ? 'was' : 'were'} counted as this machine’s own (a script or a health check); behind a proxy that writes none, every visitor shares one count. ${proxyHereWritesNothing(said)}`,
+  )
   const limited: LimitCheck = async (request, what, limit, how) => {
     const read = addressOf(request)
     const { address, visitor } = read
@@ -838,12 +878,7 @@ async function boot(
     sayPastProxy(request, read)
     if (read.local && how !== 'give-back') {
       const said = addressLines.see('local')
-      if (said) {
-        logger.error(
-          `${countedWords(said, 'A request', 'requests')} from this machine that carried none of a proxy’s headers ${said.since === null ? 'was' : 'were'} counted as this machine’s own (a script or a health check); behind a proxy that writes none, every visitor shares one count. ${proxyHereWritesNothing(said)}`,
-          { route: what },
-        )
-      }
+      if (said) logger.error(addressTexts.get('local')!(said), { route: what })
     }
     if (how === 'give-back') {
       await rateLimits.giveBack(what, clientKey(address), limit)
@@ -903,32 +938,53 @@ async function boot(
   // Each reason counted apart, so one doesn't keep the other out of the log; never by address:
   // a line that named the caller's beside "list your proxy's addresses" let a stranger with a
   // stolen key be listed as the proxy (round nine's n2).
-  const keyRefusals = countedNotices(600_000)
+  const keyTexts = new Map<string, (said: Counted) => string>()
+  const keyRefusals = countedNotices(600_000, {
+    flush: (kind, said) => {
+      const text = keyTexts.get(kind)
+      if (text) logger.error(text(said))
+    },
+  })
+  const keyRefused = (said: Counted) =>
+    `${countedWords(said, 'A request', 'requests')} with an API key that is only good from some addresses ${said.since === null ? 'was' : 'were'} refused`
+  const theyCame = (said: Counted) => (said.since === null ? 'it' : 'they')
+  // One kind for each text, so that a count says what each of its requests was.
+  keyTexts.set(
+    'local',
+    (said) =>
+      `${keyRefused(said)}: ${theyCame(said)} came from this machine carrying none of a proxy’s headers, taken for this machine’s own (a script or a health check), and a key’s list takes addresses of the internet only: such a caller uses a key without a list. ${proxyHereWritesNothing(said)}`,
+  )
+  keyTexts.set(
+    'unknown',
+    (said) =>
+      `${keyRefused(said)}: behind the proxy the visitor’s address isn’t known, because ${notTheVisitors()}. ${whereToName}`,
+  )
+  keyTexts.set('unknown, unnoted', (said) => `${keyRefused(said)}: ${UNNOTED}. ${RUN_ON_NODE}`)
+  const nearWords = (said: Counted, byHeader: boolean) =>
+    `${keyRefused(said)}: ${theyCame(said)} came from an address that isn’t the internet’s (this server, a private network, or a range kept for another use)${byHeader ? `, by the proxy’s header (${addressHeader})` : ''}, and a key’s list takes addresses of the internet only. ${
+      byHeader || addressFromProxy
+        ? 'A caller on the server or its network uses a key without a list.'
+        : 'If a proxy of yours is in front, every visitor arrives from it: list the addresses it connects from in CMS_TRUST_PROXY (1 for one on this machine), from your network’s settings, never an address read from a log, and name the header it writes with CMS_ADDRESS_HEADER. A caller on the server or its network uses a key without a list.'
+    }`
+  keyTexts.set('near', (said) => nearWords(said, false))
+  keyTexts.set('near, said', (said) => nearWords(said, true))
   /** Why a key with a list was refused, for the operator. */
   const keyRefusedByAddress = (request: Request) => {
     const read = addressOf(request)
     const answer = addressForList(read)
     // An address that was read and isn't on the key's list is the key's own business.
     if ('address' in answer) return
-    const said = keyRefusals.see(read.local ? 'local' : answer.refused)
-    if (!said) return
-    if (read.local) {
-      logger.error(
-        `${countedWords(said, 'A request', 'requests')} with an API key that is only good from some addresses ${said.since === null ? 'was' : 'were'} refused: ${said.since === null ? 'it' : 'they'} came from this machine carrying none of a proxy’s headers, taken for this machine’s own (a script or a health check), and a key’s list takes addresses of the internet only: such a caller uses a key without a list. ${proxyHereWritesNothing(said)}`,
-      )
-      return
-    }
-    const refused = `${countedWords(said, 'A request', 'requests')} with an API key that is only good from some addresses ${said.since === null ? 'was' : 'were'} refused`
-    const unknown =
-      addressFromProxy && !read.unnoted
-        ? `${refused}: behind the proxy the visitor’s address isn’t known, because ${notTheVisitors()}. ${whereToName}`
-        : `${refused}: ${UNNOTED}. ${RUN_ON_NODE}`
-    const near = `${refused}: ${said.since === null ? 'it' : 'they'} came from an address that isn’t the internet’s (this server, a private network, or a range kept for another use)${read.said ? `, by the proxy’s header (${addressHeader})` : ''}, and a key’s list takes addresses of the internet only. ${
-      read.said || addressFromProxy
-        ? 'A caller on the server or its network uses a key without a list.'
-        : 'If a proxy of yours is in front, every visitor arrives from it: list the addresses it connects from in CMS_TRUST_PROXY (1 for one on this machine), from your network’s settings, never an address read from a log, and name the header it writes with CMS_ADDRESS_HEADER. A caller on the server or its network uses a key without a list.'
-    }`
-    logger.error(answer.refused === 'unknown' ? unknown : near)
+    const kind = read.local
+      ? 'local'
+      : answer.refused === 'unknown'
+        ? addressFromProxy && !read.unnoted
+          ? 'unknown'
+          : 'unknown, unnoted'
+        : read.said
+          ? 'near, said'
+          : 'near'
+    const said = keyRefusals.see(kind)
+    if (said) logger.error(keyTexts.get(kind)!(said))
   }
 
   let sealed = false

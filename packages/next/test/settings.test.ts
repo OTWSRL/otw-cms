@@ -1,3 +1,4 @@
+import { trustSaidBack } from '@otwdesign/core'
 import { describe, expect, it } from 'vitest'
 import { resolve } from 'node:path'
 import {
@@ -76,7 +77,7 @@ describe('proxySettings', () => {
         notices: [],
         // Said back at start, as what it is: no problem, and not at the level of one.
         told: [
-          'CMS_TRUST_PROXY: the site takes x-real-ip from connections from this machine only; a connection from anywhere else is its own caller, whatever it carries, and one whose address isn’t known is nobody.',
+          'CMS_TRUST_PROXY: the site takes x-real-ip from connections from this machine only; a connection from anywhere else is its own caller for its address, whatever it writes, and one whose address isn’t known is nobody.',
         ],
       })
     }
@@ -112,7 +113,7 @@ describe('proxySettings', () => {
       underServe: false,
       notices: [],
       told: [
-        'CMS_TRUST_PROXY: the site takes x-real-ip from connections from this machine only; a connection from anywhere else is its own caller, whatever it carries, and one whose address isn’t known is nobody.',
+        'CMS_TRUST_PROXY: the site takes x-real-ip from connections from this machine only; a connection from anywhere else is its own caller for its address, whatever it writes, and one whose address isn’t known is nobody.',
       ],
     })
     // And nothing is said of a site that is not there.
@@ -160,7 +161,7 @@ describe('proxySettings', () => {
       underServe: false,
       notices: [],
       told: [
-        'CMS_TRUST_PROXY: the site takes cf-connecting-ip from connections from this machine and from 2 ranges (173.245.48.0/20, 2400:cb00::/32); a connection from anywhere else is its own caller, whatever it carries, and one whose address isn’t known is nobody.',
+        'CMS_TRUST_PROXY: the site takes cf-connecting-ip from connections from this machine and from 2 ranges (173.245.48.0/20, 2400:cb00::/32); a connection from anywhere else is its own caller for its address, whatever it writes, and one whose address isn’t known is nobody.',
       ],
     })
     // What isn't one is said and left out; with nothing left, no proxy is trusted.
@@ -232,6 +233,29 @@ describe('sayProxySettings', () => {
     )
     expect(said).toEqual([])
     forgetProxySettingsSaid()
+  })
+})
+
+describe('what the start lines name of CMS_TRUST_PROXY', () => {
+  it('names whole entries and counts the rest, and says an interface wherever one is written', () => {
+    // Cut at 120 characters mid-entry, 4 of 13 refused entries were never named, and a lone
+    // entry with an interface got the plain "not read" (round ten's o2, finding 7).
+    const wide = Array.from({ length: 13 }, (_, n) => `${n + 1}.0.0.0/1`).join(' ')
+    const read = proxySettings({ CMS_TRUST_PROXY: wide, CMS_ADDRESS_HEADER: 'x-real-ip' })
+    expect(read.notices[0]).toContain(
+      'not read: 1.0.0.0/1, 2.0.0.0/1, 3.0.0.0/1, 4.0.0.0/1, 5.0.0.0/1, 6.0.0.0/1, and 7 more.',
+    )
+    for (const typed of ['fe80::1%eth0', 'fe80::1%eth0 10.0.0.5']) {
+      const lines = proxySettings({ CMS_TRUST_PROXY: typed, CMS_ADDRESS_HEADER: 'x-real-ip' })
+      expect(lines.notices.join('\n'), typed).toContain(
+        'An address with an interface (%eth0) is never one a connection is noted from: write it without.',
+      )
+    }
+    // Its own caller for its address: what else such a caller writes, such as the scheme, is
+    // not said to be ignored.
+    expect(trustSaidBack('the site', 'x-real-ip')).toContain(
+      'a connection from anywhere else is its own caller for its address, whatever it writes',
+    )
   })
 })
 

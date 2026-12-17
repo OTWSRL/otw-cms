@@ -1,12 +1,13 @@
 import { execFile, spawn } from 'node:child_process'
 import { join, relative, resolve } from 'node:path'
-import { readBounded } from './read-bounded.ts'
+import { lstat } from 'node:fs/promises'
+import { readBounded, SITE_FILE_MAX } from './read-bounded.ts'
 import { parseArgs, promisify } from 'node:util'
 import type { Brand } from '@otwdesign/core'
 import { displayPath, generate, readConfig } from './generate.ts'
 import { CMS_WRITTEN, LAUNCHER_FILE } from './launcher.ts'
 import { commandFile, ownLauncherReport, scriptsReport } from './site-check.ts'
-import type { UpdateIo } from './update-command.ts'
+import type { RunProgress, UpdateIo } from './update-command.ts'
 import type { UpdatePlan } from './update.ts'
 
 // What `generate` needs is all that loads with the program: every `dev` and `build` runs it.
@@ -71,8 +72,16 @@ async function runGenerate(root: string): Promise<void> {
     if (status === 'kept' && path === LAUNCHER_FILE) {
       for (const line of ownLauncherReport('theirs')) console.warn(line)
     } else if (status === 'kept') {
+      // generate reads no file over a megabyte (as large as no file of its own is), so of
+      // such a one it can't say what its first line holds (round ten's o4, finding 7).
+      const large = await lstat(join(root, path)).then(
+        (entry) => entry.size > SITE_FILE_MAX,
+        () => false,
+      )
       console.warn(
-        `cms: kept ${displayPath(root, path)}: it has no "@generated" line, so it is yours. Compare it with a new site from create-otw-cms after updating.`,
+        large
+          ? `cms: kept ${displayPath(root, path)}: it is over a megabyte, more than any file generate writes, so it is taken for yours and not read. Compare it with a new site from create-otw-cms after updating.`
+          : `cms: kept ${displayPath(root, path)}: it has no "@generated" line, so it is yours. Compare it with a new site from create-otw-cms after updating.`,
       )
     } else if (status === 'outside') {
       console.warn(
@@ -181,19 +190,22 @@ async function cleanTree(root: string): Promise<boolean> {
 }
 
 /** What the update and plugin commands touch: the real files, package manager and git. */
-async function updateIo(): Promise<UpdateIo> {
+async function updateIo(): Promise<UpdateIo & { current(): RunProgress | null }> {
   const [update, { migrationModeFromEnv }, { loadEnv }] = await Promise.all([
     import('./update.ts'),
     import('@otwdesign/next/server'),
     import('./site.ts'),
   ])
+  let running: RunProgress | null = null
   return {
     log: (line) => console.log(line),
     writeManifest: update.writeManifest,
     writeConfig: update.writeConfig,
-    owe: update.oweInstall,
-    owed: update.installOwed,
-    settle: update.settleInstall,
+    running: (progress) => {
+      running = progress
+    },
+    current: () => running,
+    behind: update.installBehind,
     packageManager: update.detectPackageManager,
     install: update.install,
     generateInstalled: (site) => runInstalledCli(site, ['generate']),
@@ -205,44 +217,34 @@ async function updateIo(): Promise<UpdateIo> {
 }
 
 /**
- * The command as it was typed after `cms.mjs`, for the line that asks for it again, each word
- * as a shell takes it whole.
+ * Has a signal that stops a run (Ctrl-C, a time limit, a closed terminal) say what is left of
+ * the run first, where one is changing the site's files, and end with the shell's code for it.
  */
-function typedCommand(word: (each: string) => string): string {
-  const typed: string[] = []
-  const args = process.argv.slice(2)
-  for (let i = 0; i < args.length; i++) {
-    // The launcher's own `--root <site>` is no part of what the owner typed.
-    if (args[i] === '--root') i++
-    else if (!args[i]!.startsWith('--root=')) typed.push(word(args[i]!))
+async function sayWhereStopped(io: { current(): RunProgress | null }): Promise<void> {
+  const { sayStopped, STOP_CODES } = await import('./update-command.ts')
+  for (const signal of Object.keys(STOP_CODES) as (keyof typeof STOP_CODES)[]) {
+    process.once(signal, () => {
+      process.exit(sayStopped(io.current(), signal, (line) => process.stderr.write(`${line}\n`)))
+    })
   }
-  return typed.join(' ')
 }
 
 async function runUpdate(root: string, names: readonly string[]): Promise<void> {
-  const [io, { applyUpdate, owedRun, shellWord }, { planSite }, { DEFAULT_BRAND }] =
-    await Promise.all([
-      updateIo(),
-      import('./update-command.ts'),
-      import('./update.ts'),
-      import('@otwdesign/core'),
-    ])
+  const [io, { applyUpdate }, { planSite }, { DEFAULT_BRAND }] = await Promise.all([
+    updateIo(),
+    import('./update-command.ts'),
+    import('./update.ts'),
+    import('@otwdesign/core'),
+  ])
+  await sayWhereStopped(io)
   const brand = (await readConfig(join(root, 'cms.config.json'))).brand ?? DEFAULT_BRAND
-  // First: a plan is made from what is installed. Whatever it finished, this command stops
-  // there and asks for itself again.
-  const typed = typedCommand(shellWord)
-  // A run cut short is said first, with its steps, and nothing else is done.
-  if (await owedRun(root, io, { check: values.check })) {
-    process.exitCode = 1
-    return
-  }
   const plan = await planSite(root, {
     major: values.major,
     pluginsOnly: values['plugins-only'],
     packages: names,
   })
   report(plan, brand)
-  const flags = { check: values.check, force: values.force, commit: values.commit, typed }
+  const flags = { check: values.check, force: values.force, commit: values.commit }
   await applyUpdate(root, plan, brand, flags, io)
 }
 
@@ -253,23 +255,14 @@ async function runPlugin(root: string, action: string | undefined, name: string 
       `Use \`${CMS_WRITTEN} plugin add <package>\` or \`${CMS_WRITTEN} plugin remove <package>\`.`,
     )
   }
-  const [io, { applyPlugin, owedRun, shellWord }, { planInstall, planRemove }] = await Promise.all([
+  const [io, { applyPlugin }, { planInstall, planRemove }] = await Promise.all([
     updateIo(),
     import('./update-command.ts'),
     import('./update.ts'),
   ])
-  if (await owedRun(root, io)) {
-    process.exitCode = 1
-    return
-  }
+  await sayWhereStopped(io)
   const plan = action === 'add' ? await planInstall(root, name) : await planRemove(root, name)
-  await applyPlugin(
-    root,
-    action,
-    plan,
-    { commit: values.commit, typed: typedCommand(shellWord) },
-    io,
-  )
+  await applyPlugin(root, action, plan, { commit: values.commit }, io)
 }
 
 async function main(): Promise<void> {

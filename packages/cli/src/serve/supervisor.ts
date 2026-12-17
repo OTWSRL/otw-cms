@@ -376,7 +376,10 @@ export class Supervisor {
       // Asked of the release that answers now, whatever job last ran: the note lasts exactly
       // as long as an older release is live (round seven's l3, finding 3), and rides only on
       // a check that was made (round eight's m3, finding 2).
-      lastCheck: this.#state.lastCheck,
+      // An older release's own screen reads any check that names no core update as "You have
+      // the latest version", a failed one too: it is shown none, and the failed check's job
+      // says what happened (round ten's o3, finding 3).
+      lastCheck: this.older() && this.#state.lastCheck?.error ? null : this.#state.lastCheck,
       job: this.#job?.job ?? null,
     }
   }

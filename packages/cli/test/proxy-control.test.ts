@@ -522,7 +522,7 @@ describe('what the proxy tells a release about who is asking', () => {
       outerProxy: true,
       addressHeader: 'x-forwarded-for',
       notices: [
-        'cms: CMS_TRUST_PROXY: cms serve takes x-forwarded-for from connections from this machine only; a connection from anywhere else is its own caller, whatever it carries, and one whose address isn’t known is nobody.',
+        'cms: CMS_TRUST_PROXY: cms serve takes x-forwarded-for from connections from this machine only; a connection from anywhere else is its own caller for its address, whatever it writes, and one whose address isn’t known is nobody.',
       ],
     })
     // A proxy vouched for and no header named: said at start, before any request.

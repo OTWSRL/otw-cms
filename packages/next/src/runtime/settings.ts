@@ -2,6 +2,8 @@ import { resolve } from 'node:path'
 import {
   addressHeaderName,
   addressNotices,
+  entriesSaid,
+  INTERFACE_SAID,
   readTrustSetting,
   trustSaidBack,
   type Env,
@@ -96,14 +98,14 @@ export function proxySettings(env: Env): ProxySettings {
   // what it was told: said, not guessed at.
   if (tooWide.length > 0) {
     notices.unshift(
-      `CMS_TRUST_PROXY lists ranges so wide they take in much of the internet, and they are not read: ${tooWide.join(', ').slice(0, 120)}. Every caller there could say who they are. List the addresses and ranges your proxy connects from, as its provider publishes them.`,
+      `CMS_TRUST_PROXY lists ranges so wide they take in much of the internet, and they are not read: ${entriesSaid(tooWide)}. Every caller there could say who they are. List the addresses and ranges your proxy connects from, as its provider publishes them.`,
     )
   }
   if (unread.length > 0) {
     notices.unshift(
       trusted
-        ? `CMS_TRUST_PROXY lists what isn’t an address or a range, and is not read for it: ${unread.join(', ').slice(0, 120)}.${unread.some((entry) => entry.includes('%')) ? ' An address with an interface (%eth0) is never one a connection is noted from: write it without.' : ''}`
-        : `CMS_TRUST_PROXY holds “${typed.slice(0, 20)}”, which is not read as yes or as addresses: the site trusts no proxy. For a proxy on this machine write CMS_TRUST_PROXY=1; for one elsewhere, the addresses and ranges it connects from.`,
+        ? `CMS_TRUST_PROXY lists what isn’t an address or a range, and is not read for it: ${entriesSaid(unread)}.${unread.some((entry) => entry.includes('%')) ? INTERFACE_SAID : ''}`
+        : `CMS_TRUST_PROXY holds “${typed.slice(0, 20)}”, which is not read as yes or as addresses: the site trusts no proxy. For a proxy on this machine write CMS_TRUST_PROXY=1; for one elsewhere, the addresses and ranges it connects from.${typed.includes('%') ? INTERFACE_SAID : ''}`,
     )
   }
   // Read for this one sentence, and for nothing the site does: a site that updated on

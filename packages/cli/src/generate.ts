@@ -605,9 +605,20 @@ async function pluginsWith(
   return found
 }
 
+/**
+ * A listed plugin's package.json, from the site's node_modules or a folder above it. Read only
+ * as a file of at most a megabyte, without waiting on a pipe: read whole, in folders the site
+ * doesn't own, a FIFO held every dev and build and a link to /dev/zero filled the memory
+ * (round ten's o4, finding 5). A package installed through a link (pnpm's) is read through it.
+ */
 async function packageManifest(root: string, name: string): Promise<{ exports?: unknown } | null> {
   for (let dir = resolve(root); ; dir = dirname(dir)) {
-    const text = await readIfExists(join(dir, 'node_modules', ...name.split('/'), 'package.json'))
+    const text = await readBounded(join(dir, 'node_modules', ...name.split('/'), 'package.json'))
+      .then((read): string | null => read)
+      .catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null
+        throw error
+      })
     if (text !== null) return JSON.parse(text) as { exports?: unknown }
     if (dirname(dir) === dir) return null
   }

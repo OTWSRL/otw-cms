@@ -6,9 +6,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { MARKER } from '../src/generate.ts'
 import { COMMAND_PATH, launcherLines } from '../src/launcher.ts'
 import {
-  installOwed,
+  installBehind,
   nextSpec,
-  oweInstall,
   repairsSaid,
   npmView,
   packageName,
@@ -17,7 +16,6 @@ import {
   planUpdate,
   readSitePackages,
   resolveTargets,
-  settleInstall,
   updateCommitMessage,
   writeChanges,
   writeConfig,
@@ -717,74 +715,41 @@ describe('writeChanges', () => {
     expect((await readSitePackages(site)).installed).toEqual({ '@otwdesign/next': '1.25.0' })
   })
 
-  it('notes an install that is owed where no commit and no image carries it, until one finished', async () => {
-    expect(await installOwed(root)).toBeNull()
-    const owed = {
-      kind: 'add',
-      plugin: { name: '@acme/forum', to: '1.2.0' },
-      commit: true,
-    } as const
-    await oweInstall(root, owed)
-    expect(await installOwed(root)).toEqual(owed)
-    const note = join(root, 'node_modules', '.cache', 'otw-cms', 'install-owed')
-    expect(await readFile(note, 'utf8')).toContain('node cms.mjs update finishes it.')
-    // A note cut short, or an older one's, is an update's: it is finished all the same.
-    await writeFile(note, 'cms update wrote this site’s package.json\n')
-    expect(await installOwed(root)).toEqual({ kind: 'update', commit: false })
-    await writeFile(note, 'owed: {"kind":"nonsense"}\n')
-    expect(await installOwed(root)).toEqual({ kind: 'update', commit: false })
-    // Fields that aren't what this program writes are not taken: no plugin to list, no commit.
+  it('says from the files themselves what package.json asks for that isn’t installed', async () => {
+    // What a run cut outright leaves, for `update --check`: never a note of another run's
+    // (round ten's o4). Names npm takes and ranges semver reads only; a linked package is the
+    // owner's, and a package neither core nor listed is no business of this.
     await writeFile(
-      note,
-      'owed: {"kind":"add","plugin":{"name":7,"to":["1.2.0"]},"commit":"yes","core":1}\n',
+      join(root, 'package.json'),
+      JSON.stringify({
+        dependencies: {
+          '@otwdesign/next': '^1.26.1',
+          '@otwdesign/cli': '^1.26.0',
+          '@acme/forum': '^1.2.0',
+          '@acme/linked': 'file:../linked',
+          '@acme/odd': 'latest',
+          'left-pad': '^9.0.0',
+        },
+      }),
     )
-    expect(await installOwed(root)).toEqual({ kind: 'add', commit: false })
-    await writeFile(note, 'owed: {"kind":"remove","plugin":{"name":"@acme/forum"},"commit":1}\n')
-    expect(await installOwed(root)).toEqual({ kind: 'remove', commit: false })
-    // Owed twice is owed once; settled twice is settled.
-    await oweInstall(root, { kind: 'update', commit: false })
-    await settleInstall(root)
-    expect(await installOwed(root)).toBeNull()
-    await settleInstall(root)
-    expect(await installOwed(root)).toBeNull()
-  })
-
-  it('reads the note only as a file of its own, small, and writes it through no link', async () => {
-    // A repository can commit that path (`git add -f`), and an install keeps it (round
-    // eight's m4, finding 2): a link to /dev/zero there brought a machine down.
-    const note = join(root, 'node_modules', '.cache', 'otw-cms', 'install-owed')
-    await mkdir(join(note, '..'), { recursive: true })
-    const outside = await mkdtemp(join(tmpdir(), 'cms-outside-'))
-    try {
-      await writeFile(join(outside, 'any'), 'owed: {"kind":"update","commit":false}\n')
-      await symlink(join(outside, 'any'), note)
-      await expect(installOwed(root)).rejects.toThrow('install-owed is a link, and is not read')
-      await rm(note)
-      await symlink('/dev/zero', note)
-      await expect(installOwed(root)).rejects.toThrow('install-owed is a link, and is not read')
-      await rm(note)
-      await writeFile(note, `owed: ${'x'.repeat(1024)}`)
-      await expect(installOwed(root)).rejects.toThrow('more than the 1024 read here')
-      // Written: a link there is taken away, never written through, a dangling one included.
-      await rm(note)
-      await symlink(join(outside, 'made-by-the-note'), note)
-      await oweInstall(root, { kind: 'update', commit: false })
-      expect(await installOwed(root)).toEqual({ kind: 'update', commit: false })
-      expect(await readdir(outside)).toEqual(['any'])
-      // A folder on the way that is a link: neither written into nor read, nor settled.
-      await rm(join(root, 'node_modules', '.cache'), { recursive: true })
-      await symlink(outside, join(root, 'node_modules', '.cache'))
-      await mkdir(join(outside, 'otw-cms'))
-      await writeFile(join(outside, 'otw-cms', 'install-owed'), 'theirs\n')
-      await expect(oweInstall(root, { kind: 'update', commit: false })).rejects.toThrow(
-        'node_modules/.cache is not a folder (a link, say): the note of an owed install is kept in no other',
+    await writeFile(
+      join(root, 'cms.config.json'),
+      JSON.stringify({ plugins: ['@acme/forum', '@acme/linked', '@acme/odd'] }),
+    )
+    for (const [name, version] of [
+      ['@otwdesign/next', '1.26.0'],
+      ['@otwdesign/cli', '1.26.3'],
+    ] as const) {
+      await mkdir(join(root, 'node_modules', name), { recursive: true })
+      await writeFile(
+        join(root, 'node_modules', name, 'package.json'),
+        JSON.stringify({ name, version }),
       )
-      await expect(installOwed(root)).rejects.toThrow('node_modules/.cache is not a folder')
-      await settleInstall(root)
-      expect(await readFile(join(outside, 'otw-cms', 'install-owed'), 'utf8')).toBe('theirs\n')
-    } finally {
-      await rm(outside, { recursive: true, force: true })
     }
+    expect(await installBehind(root)).toEqual([
+      { name: '@otwdesign/next', spec: '^1.26.1', installed: '1.26.0' },
+      { name: '@acme/forum', spec: '^1.2.0', installed: null },
+    ])
   })
 
   it('lists and unlists plugins apart from package.json, and touches nothing for an update', async () => {

@@ -6,6 +6,8 @@ import {
   cleanAddress,
   countedNotices,
   countedWords,
+  entriesSaid,
+  INTERFACE_SAID,
   isNear,
   isPrivateNetwork,
   noticesByAddress,
@@ -234,11 +236,13 @@ export function addressProblemNotice(
     case 'unnamed':
       return `cms: requests come through a proxy in front of cms serve, and CMS_ADDRESS_HEADER names no header, so none of its headers is believed: its visitors are counted as one and share each rate limit, and an API key that is only good from some addresses is refused. ${NAME_IT}`
     case 'missing':
-      return `cms: ${countedWords(said, 'a request', 'requests')} from a proxy in front of cms serve (${peer}) came without the header CMS_ADDRESS_HEADER names (${named}). Such requests are counted as one, and an API key that is only good from some addresses is refused for them. If your proxy doesn’t set that header on every request, name the one it does. ${NAME_IT}`
+      // Only the first names the proxy's connection: a count names none of its requests.
+      return `cms: ${countedWords(said, 'a request', 'requests')} from a proxy in front of cms serve${said.since === null ? ` (${peer})` : ''} came without the header CMS_ADDRESS_HEADER names (${named}). Such requests are counted as one, and an API key that is only good from some addresses is refused for them. If your proxy doesn’t set that header on every request, name the one it does. ${NAME_IT}`
     case 'untrusted':
       return `cms: ${countedWords(said, 'a request', 'requests')} from a connection cms serve takes no proxy’s word from carried a proxy’s headers, and ${said.since === null ? 'was' : 'were'} counted as that connection: cms serve takes a proxy’s word from this machine, and from the addresses and ranges CMS_TRUST_PROXY lists. If a proxy of yours connects from elsewhere (another container, a load balancer, a CDN), list the addresses and ranges it connects from in CMS_TRUST_PROXY in the environment of cms serve, from your network’s settings or as its provider publishes them, never an address read from a log, and name the header it writes with CMS_ADDRESS_HEADER; otherwise nothing needs doing.`
     case 'undeclared':
-      return `cms: ${countedWords(said, 'a request', 'requests')} from a private network carried a proxy’s headers (${carried.join(', ')}), and cms serve was not told of a proxy. If that is a proxy or load balancer of yours (in another container, on another machine), every visitor behind it is counted as that one address and they share each rate limit: list the addresses it connects from in CMS_TRUST_PROXY in the environment of cms serve, and name the header it writes with CMS_ADDRESS_HEADER. If callers on that network reach cms serve directly, nothing needs doing.`
+      // Only the first names headers: a count named the last request's (round ten's o1, 2).
+      return `cms: ${countedWords(said, 'a request', 'requests')} from a private network carried a proxy’s headers${said.since === null ? ` (${carried.join(', ')})` : ''}, and cms serve was not told of a proxy. If that is a proxy or load balancer of yours (in another container, on another machine), every visitor behind it is counted as that one address and they share each rate limit: list the addresses it connects from in CMS_TRUST_PROXY in the environment of cms serve, and name the header it writes with CMS_ADDRESS_HEADER. If callers on that network reach cms serve directly, nothing needs doing.`
   }
 }
 
@@ -255,14 +259,14 @@ export function proxyOptionsFromEnv(env: Record<string, string | undefined>): {
   const notices: string[] = []
   if (tooWide.length > 0) {
     notices.push(
-      `cms: CMS_TRUST_PROXY lists ranges so wide they take in much of the internet, and they are not read: ${tooWide.join(', ').slice(0, 120)}. List the addresses and ranges your proxy connects from, as its provider publishes them.`,
+      `cms: CMS_TRUST_PROXY lists ranges so wide they take in much of the internet, and they are not read: ${entriesSaid(tooWide)}. List the addresses and ranges your proxy connects from, as its provider publishes them.`,
     )
   }
   if (unread.length > 0) {
     notices.push(
       outerProxy
-        ? `cms: CMS_TRUST_PROXY lists what isn’t an address or a range, and is not read for it: ${unread.join(', ').slice(0, 120)}.${unread.some((entry) => entry.includes('%')) ? ' An address with an interface (%eth0) is never one a connection is noted from: write it without.' : ''}`
-        : `cms: CMS_TRUST_PROXY holds “${trust.slice(0, 20)}”, which is not read as yes or as addresses: a proxy elsewhere is not believed. For one on this machine write CMS_TRUST_PROXY=1; for one elsewhere, the addresses and ranges it connects from.`,
+        ? `cms: CMS_TRUST_PROXY lists what isn’t an address or a range, and is not read for it: ${entriesSaid(unread)}.${unread.some((entry) => entry.includes('%')) ? INTERFACE_SAID : ''}`
+        : `cms: CMS_TRUST_PROXY holds “${trust.slice(0, 20)}”, which is not read as yes or as addresses: a proxy elsewhere is not believed. For one on this machine write CMS_TRUST_PROXY=1; for one elsewhere, the addresses and ranges it connects from.${trust.includes('%') ? INTERFACE_SAID : ''}`,
     )
   }
   if (outerProxy && addressHeader) {

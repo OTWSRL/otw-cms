@@ -581,6 +581,33 @@ describe('a release from before the rules for visitors’ addresses', () => {
     // While the next release was only starting, the one still answering was the answer.
     expect(at).toEqual([false, true])
   })
+  it('shows its own screen no failed check, which it would read as “the latest version”', async () => {
+    // 1.25.0's Updates screen says "You have the latest version" for any check that names no
+    // core update, a failed one included, while 1.26.2 is out (round ten's o3, finding 3). The
+    // failed check's job, which that screen shows, says what happened.
+    const h = harness()
+    h.deps.plan = async () => {
+      throw new Error('registry answered 503')
+    }
+    const supervisor = new Supervisor(
+      state({ releases: [{ ...live('r1'), versions: { '@otwdesign/next': '1.25.0' } }] }),
+      h.deps,
+      { database: 'postgres', ownVersion: '1.26.2' },
+    )
+    await supervisor.start(() => {})
+    await supervisor.check()
+    expect(supervisor.overview().lastCheck).toBeNull()
+    expect(supervisor.overview().job).toMatchObject({
+      status: 'failed',
+      summary: "Couldn't check for updates: registry answered 503",
+    })
+    // A release with the rules shows the failure itself.
+    const today = new Supervisor(state(), h.deps, { database: 'postgres', ownVersion: '1.26.2' })
+    await today.start(() => {})
+    await today.check()
+    expect(today.overview().lastCheck).toMatchObject({ error: 'registry answered 503' })
+  })
+
   it('is said when cms serve starts on one, as after a restart on the release on record', async () => {
     const h = harness()
     const supervisor = new Supervisor(

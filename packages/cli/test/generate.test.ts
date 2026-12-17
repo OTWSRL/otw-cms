@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -388,6 +389,25 @@ export const dynamic = 'force-dynamic'
     expect(await readFile(join(site, 'src/cms/admin.generated.ts'), 'utf8')).toContain(
       '  admin: [admin0],',
     )
+  })
+
+  it('reads a plugin’s package.json only as a file of at most a megabyte, here and above', async () => {
+    // Read whole and through links in every folder above the site: a FIFO there held every dev
+    // and build, a link to /dev/zero filled the memory (round ten's o4, finding 5). A file over
+    // the bound stands for the device here, which is not read in a test.
+    const site = join(root, 'apps', 'web')
+    await mkdir(join(site, 'src', 'app'), { recursive: true })
+    await writeFile(join(site, 'cms.config.json'), JSON.stringify({ plugins: ['@acme/lms'] }))
+    const at = join(root, 'node_modules', '@acme', 'lms')
+    await mkdir(at, { recursive: true })
+    await writeFile(
+      join(at, 'package.json'),
+      `${JSON.stringify({ name: '@acme/lms', exports: { './admin': './a.tsx' } })}${' '.repeat(1024 * 1024)}`,
+    )
+    await expect(generate({ root: site })).rejects.toThrow(/more than the \d+ read here/)
+    await rm(join(at, 'package.json'))
+    execFileSync('mkfifo', [join(at, 'package.json')])
+    await expect(generate({ root: site })).rejects.toThrow(/not a file/)
   })
 
   it('overwrites edits to a managed file, but keeps a file without the marker', async () => {

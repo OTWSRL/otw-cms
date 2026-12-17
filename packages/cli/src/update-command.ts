@@ -1,10 +1,10 @@
-import type { Brand } from '@otwdesign/core'
+import { isPackageName, type Brand } from '@otwdesign/core'
+import semver from 'semver'
 import { CMS_WRITTEN } from './launcher.ts'
 import { findMentions, launcherState, mentionsReport, ownLauncherReport } from './site-check.ts'
 import {
   repairsSaid,
   updateCommitMessage,
-  type Owed,
   type PackageManager,
   type UpdatePlan,
   type Written,
@@ -24,8 +24,6 @@ export interface UpdateFlags {
   force: boolean
   /** `--commit`: put the update on a branch of its own. */
   commit: boolean
-  /** The command as typed after `cms.mjs`, kept in the note so that a cut run can be named. */
-  typed?: string
 }
 
 /** What the commands touch outside themselves. */
@@ -35,12 +33,13 @@ export interface UpdateIo {
   writeManifest(root: string, changes: UpdatePlan['changes']): Promise<Written>
   /** Lists a plugin that was added in cms.config.json, and takes off one that was removed. */
   writeConfig(root: string, changes: UpdatePlan['changes']): Promise<void>
-  /** Notes that an install is owed for what is about to be written. */
-  owe(root: string, owed: Owed): Promise<void>
-  /** What an earlier run left owed, or `null`. */
-  owed(root: string): Promise<Owed | null>
-  /** An install finished: nothing is owed. */
-  settle(root: string): Promise<void>
+  /**
+   * The run that is changing the site's files now, or `null` once it is done: what a signal
+   * that stops it has it say (`sayStopped()`).
+   */
+  running(progress: RunProgress | null): void
+  /** What package.json asks for that isn't installed: an install that didn't finish. */
+  behind(root: string): Promise<InstallBehind[]>
   packageManager(root: string): Promise<PackageManager>
   install(root: string, manager: PackageManager): Promise<void>
   /** Runs the installed command's `generate`: the new version's, after an install. */
@@ -78,72 +77,211 @@ export async function sayMentions(
   for (const line of ownLauncherReport(launcher)) log(line)
 }
 
+/** A package of package.json's that the version installed doesn't satisfy, or none is. */
+export interface InstallBehind {
+  name: string
+  spec: string
+  installed: string | null
+}
+
+/** A step of a run that changes the site's files, in the order a run does them. */
+type Step = 'unlist' | 'manifest' | 'install' | 'list' | 'generate' | 'commit'
+
+/** Each manager's command that takes a package off package.json and installs. */
+const REMOVE: Record<PackageManager, string> = {
+  npm: 'npm uninstall',
+  pnpm: 'pnpm remove',
+  yarn: 'yarn remove',
+  bun: 'bun remove',
+}
+
+/** The file each step writes, where it writes one, for a write that may have been cut. */
+const WRITES: Partial<Record<Step, string>> = {
+  unlist: 'cms.config.json',
+  manifest: 'package.json',
+  list: 'cms.config.json',
+}
+
+/** What a run that changes the site's files is, for what it says where it stops. */
+interface RunShape {
+  kind: 'update' | 'add' | 'remove'
+  manager: PackageManager
+  /** The plugin added or removed; `null` where its name isn't one npm takes (it isn't said). */
+  plugin: string | null
+  /** The branch `--commit` puts the run on, or `null` without it. */
+  branch: string | null
+  /** An update that installs a newer version: its last words are the migrate step's. */
+  newer: boolean
+  atDeploy: boolean
+}
+
 /**
- * Installs for what was written. The site's files are not put back if it fails or is
- * stopped: what was installed by then can't be. They stay as written, the note stays, and the
- * next command says how to put them right (`owedRun()`). The note is
- * settled by the run, after its last step: never here, where a run cut after its install
- * would owe nothing of its generate, its commit and its last words (round eight's m4,
- * finding 3).
+ * What a run that changes the site's files has done so far, and what is left of it as a
+ * person does it in the site's folder, with the run's own last words: said where it stops, an
+ * install that fails or a signal, from the run's own plan. Never from a note another run reads:
+ * five rounds of one failed, finished on its word or named back as advice (round ten's o4).
+ * Only what was checked goes into the words: the manager, a package name npm takes, a branch
+ * made of a version or a slug. Never the commit's message, which is made of the brand.
  */
-async function installWritten(root: string, manager: PackageManager, io: UpdateIo): Promise<void> {
-  io.log(`cms: installing with ${manager}`)
-  try {
-    await io.install(root, manager)
-  } catch (error) {
-    throw new Error(
-      `${error instanceof Error ? error.message : String(error)}\ncms: package.json has the change, and the install for it did not finish: what is installed does not match the site’s files yet. Put right what stopped it, then, in the site’s folder, \`${manager} install\`, \`${CMS_WRITTEN} generate\`, and the same command again.`,
-      { cause: error },
+export class RunProgress {
+  readonly #shape: RunShape
+  #steps: Step[]
+  readonly #done = new Set<Step>()
+  #doing: Step | null = null
+
+  constructor(shape: RunShape, steps: Step[]) {
+    this.#shape = shape
+    this.#steps = steps
+  }
+
+  /** The steps the run is to do, where they are known only once its first is done. */
+  plan(steps: Step[]): void {
+    this.#steps = steps
+  }
+
+  /** Does a step, noting it as started, then as done once it is. */
+  async step<T>(step: Step, work: () => Promise<T>): Promise<T> {
+    this.#doing = step
+    const done = await work()
+    this.#done.add(step)
+    this.#doing = null
+    return done
+  }
+
+  /**
+   * What the run says where it stops: why, then what is left of it, in the site's folder.
+   * `failed`: an error stopped it, which is to be put right first (an install that failed
+   * fails again as it was).
+   */
+  left(why: string, failed = false): string {
+    const say = (what: string) => `cms: ${why}. ${what}`
+    if (this.#done.size === 0 && this.#doing === null) {
+      return say('Nothing of the site’s files was changed: run it again.')
+    }
+    const steps: string[] = []
+    const cut = this.#doing ? WRITES[this.#doing] : undefined
+    if (cut) {
+      steps.push(
+        `if ${cut} isn’t whole, put it back as it was (\`git checkout -- ${cut}\`, where git keeps it)`,
+      )
+    }
+    if (this.#done.size === 0) {
+      // Its first write was cut: nothing of the run's is done, and the run is what is left.
+      steps.push('run it again')
+    } else {
+      for (const step of this.#steps) {
+        const words = this.#done.has(step) ? null : this.#byHand(step)
+        if (words) steps.push(words)
+      }
+      const last = this.#lastWords()
+      if (last) steps.push(last)
+    }
+    const where = failed
+      ? 'Put right what stopped it; what is left of it then, in the site’s folder'
+      : 'What is left of it, in the site’s folder'
+    return say(
+      steps.length > 0 ? `${where}: ${steps.join(', then ')}.` : 'Nothing is left of it to do.',
     )
   }
+
+  /** A step as a person does it in the site's folder, or `null` where another step covers it. */
+  #byHand(step: Step): string | null {
+    const { kind, manager, plugin, branch } = this.#shape
+    switch (step) {
+      case 'unlist':
+        return `take ${plugin ? `"${plugin}"` : 'the plugin'} off the plugins list in cms.config.json`
+      case 'manifest':
+        // Only a removal has a step before it: its package goes off package.json and the
+        // install in one command.
+        return plugin
+          ? `\`${REMOVE[manager]} ${plugin}\``
+          : `take the plugin’s package off with \`${REMOVE[manager]}\``
+      case 'install':
+        return kind === 'remove' && !this.#done.has('manifest') ? null : `\`${manager} install\``
+      case 'list':
+        return `add ${plugin ? `"${plugin}"` : 'the plugin'} to the plugins list in cms.config.json`
+      case 'generate':
+        return `\`${CMS_WRITTEN} generate\``
+      case 'commit': {
+        if (!branch) return null
+        const files =
+          kind === 'update'
+            ? 'package.json and the lockfile'
+            : 'package.json, the lockfile and cms.config.json'
+        return `put ${files} and the files cms generate keeps on a branch of their own and commit them (\`git switch -c ${branch}\`, \`git add -A\`, \`git commit\`)`
+      }
+    }
+  }
+
+  /** The run's own last words, as a step: what it would have said on finishing. */
+  #lastWords(): string | null {
+    const { kind, manager, branch, newer, atDeploy } = this.#shape
+    if (branch) {
+      return kind === 'update' && newer
+        ? `push the branch and open a pull request; your host builds it, and runs \`${CMS_WRITTEN} migrate\` if you deploy with CMS_MIGRATIONS=deploy`
+        : 'push the branch and open a pull request'
+    }
+    if (kind === 'update') {
+      if (!newer) return null
+      return atDeploy
+        ? `run \`${CMS_WRITTEN} migrate\` when you deploy, then \`${manager} run build\` and restart`
+        : `stop the site, run \`${CMS_WRITTEN} migrate\` (it backs up first), then \`${manager} run build\` and start it again (without that, migrations run when the site starts, with no backup)`
+    }
+    return kind === 'add'
+      ? `\`${manager} run build\` and restart, then activate it on the Plugins screen`
+      : `\`${manager} run build\` and restart`
+  }
+}
+
+/** The exit code each signal a run says it stopped by ends it with, as a shell's would. */
+export const STOP_CODES = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 } as const
+
+/**
+ * What a run that is changing the site's files says where a signal stops it (Ctrl-C, a time
+ * limit, a closed terminal), and the code it ends with. A terminal that is gone can't be
+ * written to: that is no reason not to end.
+ */
+export function sayStopped(
+  progress: RunProgress | null,
+  signal: keyof typeof STOP_CODES,
+  write: (line: string) => void,
+): number {
+  if (progress) {
+    try {
+      write(progress.left(`stopped by ${signal} before its last step`))
+    } catch {
+      // Nowhere left to say it.
+    }
+  }
+  return STOP_CODES[signal]
 }
 
 /**
- * Says what an earlier run that was cut short (its install failed, or it was stopped: Ctrl-C,
- * a time limit, a closed terminal, a write refused) meant to do, and how to put the site's
- * files right: the package manager's install, the new version's generate, and that command
- * again. It finishes nothing: the note records what a run meant to do, never what it did, and
- * three rounds of finishing on its word put a plugin on the list that wasn't installed and
- * said "updated" over writes that never happened (round nine's n4). Before anything is planned,
- * since a plan is made from what is installed; nothing of the command typed now is done.
- * Returns the note, or `null` where nothing is owed or `check` (which changes nothing, and
- * keeps the note) asked.
+ * Does the steps that change the site's files, saying what is left of them wherever they
+ * stop: an error is thrown again with the run's own remaining steps after its message.
  */
-export async function owedRun(
-  root: string,
+async function changing(
+  progress: RunProgress,
   io: UpdateIo,
-  { check = false }: { check?: boolean } = {},
-): Promise<Owed | null> {
-  const owed = await io.owed(root)
-  if (!owed) return null
-  const manager = await io.packageManager(root)
-  const again = owed.command ? `\`${CMS_WRITTEN} ${owed.command}\`` : 'the same command'
-  const files =
-    owed.kind === 'update'
-      ? 'package.json and the lockfile'
-      : 'package.json, the lockfile and cms.config.json'
-  const commit = owed.commit
-    ? ' It had --commit, which needs a clean tree: commit or put back what it changed (git status shows the files) before you run it again.'
-    : ''
-  const said = `cms: an earlier ${owed.command ? `run, ${again},` : describeOwed(owed)} stopped before its last step: ${files} may be part-way. Put them right first, in the site’s folder: \`${manager} install\`, then \`${CMS_WRITTEN} generate\`, then run ${again} again.${commit}`
-  if (check) {
-    io.log(`${said} (--check changes nothing; this is said again until a command of yours is run.)`)
-    return null
+  work: () => Promise<void>,
+): Promise<void> {
+  io.running(progress)
+  try {
+    await work()
+  } catch (error) {
+    const said = error instanceof Error ? error.message : String(error)
+    throw new Error(`${said}\n${progress.left('this run stopped before its last step', true)}`, {
+      cause: error,
+    })
+  } finally {
+    io.running(null)
   }
-  io.log(`${said} Nothing of what you typed now was done: run it after that.`)
-  await io.settle(root)
-  return owed
 }
 
-/** A word as a POSIX shell takes it whole: quoted where it holds anything but the plainest. */
-export function shellWord(word: string): string {
-  return /^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`
-}
-
-/** What an earlier run was, in words, where its command wasn't noted. */
-function describeOwed(owed: Owed): string {
-  if (owed.kind === 'update') return owed.core ? `update to ${owed.core}` : 'update'
-  return `plugin ${owed.kind === 'add' ? 'add' : 'remove'}${owed.plugin ? ` of ${owed.plugin.name}` : ''}`
+/** The branch `--commit` puts an update on: made of a version only where it is one. */
+function updateBranch(target: string | undefined, newer: boolean, now: number): string {
+  const what = target && semver.valid(target) ? target : newer ? 'plugins' : 'command'
+  return `cms-update-${what}-${now.toString(36)}`
 }
 
 /** What a site is told once an update is installed. */
@@ -166,6 +304,17 @@ export async function applyUpdate(
   io: UpdateIo,
 ): Promise<void> {
   if (flags.check) {
+    // What a run cut outright (a hard kill, a lost machine) leaves, read from the files
+    // themselves: package.json asks for what isn't installed.
+    const behind = await io.behind(root)
+    if (behind.length > 0) {
+      const manager = await io.packageManager(root)
+      for (const { name, spec, installed } of behind) {
+        io.log(
+          `cms: package.json asks for ${name} ${spec}, and ${installed ?? 'nothing'} is installed: an install didn’t finish. Run \`${manager} install\` in the site’s folder.`,
+        )
+      }
+    }
     await sayMentions(root, io.log, true)
     return
   }
@@ -179,43 +328,48 @@ export async function applyUpdate(
     )
   }
 
-  // Owed before the first byte is written: a run that is killed between the two is finished
-  // by the next.
-  await io.owe(root, {
-    kind: 'update',
-    ...(plan.core ? { core: plan.core.to } : {}),
-    commit: flags.commit,
-    ...(flags.typed ? { command: flags.typed } : {}),
+  const manager = await io.packageManager(root)
+  const atDeploy = io.migratesAtDeploy(root)
+  const target = plan.core?.to
+  const branch = flags.commit ? updateBranch(target, newer, io.now()) : null
+  const progress = new RunProgress(
+    { kind: 'update', manager, plugin: null, branch, newer, atDeploy },
+    ['manifest'],
+  )
+  let repairs: Written = { commandMoved: false, scripts: [] }
+  let changed = false
+  // The files are not put back where a step fails or the run is stopped: what the package
+  // manager installed by then can't be. They stay as written, and the run says what is left.
+  await changing(progress, io, async () => {
+    repairs = await progress.step('manifest', () => io.writeManifest(root, plan.changes))
+    for (const line of repairsSaid(repairs)) io.log(`cms: ${line}`)
+    changed = newer || repairs.commandMoved || repairs.scripts.length > 0
+    if (!changed) return
+    // A package that moved is in the lockfile as a development dependency until an install.
+    const installs = newer || repairs.commandMoved
+    progress.plan([
+      'manifest',
+      ...(installs ? (['install'] as const) : []),
+      ...(newer ? (['generate'] as const) : []),
+      ...(branch ? (['commit'] as const) : []),
+    ])
+    if (installs) {
+      io.log(`cms: installing with ${manager}`)
+      await progress.step('install', () => io.install(root, manager))
+    }
+    if (newer) await progress.step('generate', () => io.generateInstalled(root))
+    if (branch) {
+      const message = newer
+        ? updateCommitMessage(brand, target)
+        : 'Start the cms command through the site’s own file'
+      await progress.step('commit', () => io.commit(root, branch, message))
+    }
   })
-  const repairs = await io.writeManifest(root, plan.changes)
-  for (const line of repairsSaid(repairs)) io.log(`cms: ${line}`)
-  const repaired = repairs.commandMoved || repairs.scripts.length > 0
-  if (!newer && !repaired) {
-    await io.settle(root)
+  if (!changed) {
     io.log('cms: nothing to update')
     await sayMentions(root, io.log, false)
     return
   }
-  const manager = await io.packageManager(root)
-  // A package that moved is in the lockfile as a development dependency until an install.
-  if (newer || repairs.commandMoved) await installWritten(root, manager, io)
-  if (newer) await io.generateInstalled(root)
-
-  const target = plan.core?.to
-  const branch = flags.commit
-    ? `cms-update-${target ?? (newer ? 'plugins' : 'command')}-${io.now().toString(36)}`
-    : null
-  if (branch) {
-    await io.commit(
-      root,
-      branch,
-      newer
-        ? updateCommitMessage(brand, target)
-        : 'Start the cms command through the site’s own file',
-    )
-  }
-  // The run's last step is done: only its words are left.
-  await io.settle(root)
   await sayMentions(root, io.log, repairs.scripts.length > 0)
   if (branch) {
     io.log(
@@ -229,7 +383,7 @@ export async function applyUpdate(
     io.log('cms: nothing newer to install; package.json was put right as said above.')
     return
   }
-  io.log(updatedWords(manager, io.migratesAtDeploy(root)))
+  io.log(updatedWords(manager, atDeploy))
 }
 
 /**
@@ -245,7 +399,7 @@ export async function applyPlugin(
   root: string,
   action: 'add' | 'remove',
   plan: UpdatePlan,
-  flags: Pick<UpdateFlags, 'commit' | 'typed'>,
+  flags: Pick<UpdateFlags, 'commit'>,
   io: UpdateIo,
 ): Promise<void> {
   for (const warning of plan.warnings) io.log(`cms: ${warning}`)
@@ -258,32 +412,42 @@ export async function applyPlugin(
     )
   }
 
-  await io.owe(root, {
-    kind: action,
-    plugin: { name: change.name, to: change.to },
-    commit: flags.commit,
-    ...(flags.typed ? { command: flags.typed } : {}),
-  })
-  if (action === 'remove') await io.writeConfig(root, plan.changes)
-  for (const line of repairsSaid(await io.writeManifest(root, plan.changes))) io.log(`cms: ${line}`)
   const manager = await io.packageManager(root)
-  await installWritten(root, manager, io)
-  if (action === 'add') await io.writeConfig(root, plan.changes)
-  await io.generateInstalled(root)
-
-  if (flags.commit) {
-    const slug = change.name.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
-    const branch = `cms-plugin-${action}-${slug}-${io.now().toString(36)}`
-    await io.commit(
-      root,
+  const slug = change.name.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+  const branch = flags.commit ? `cms-plugin-${action}-${slug}-${io.now().toString(36)}` : null
+  const steps: Step[] =
+    action === 'remove'
+      ? ['unlist', 'manifest', 'install', 'generate']
+      : ['manifest', 'install', 'list', 'generate']
+  const progress = new RunProgress(
+    {
+      kind: action,
+      manager,
+      plugin: isPackageName(change.name) ? change.name : null,
       branch,
-      action === 'add' ? `Add ${change.name} ${change.to}` : `Remove ${change.name}`,
-    )
-    await io.settle(root)
+      newer: true,
+      atDeploy: false,
+    },
+    branch ? [...steps, 'commit'] : steps,
+  )
+  await changing(progress, io, async () => {
+    if (action === 'remove') await progress.step('unlist', () => io.writeConfig(root, plan.changes))
+    const written = await progress.step('manifest', () => io.writeManifest(root, plan.changes))
+    for (const line of repairsSaid(written)) io.log(`cms: ${line}`)
+    io.log(`cms: installing with ${manager}`)
+    await progress.step('install', () => io.install(root, manager))
+    if (action === 'add') await progress.step('list', () => io.writeConfig(root, plan.changes))
+    await progress.step('generate', () => io.generateInstalled(root))
+    if (branch) {
+      const message = action === 'add' ? `Add ${change.name} ${change.to}` : `Remove ${change.name}`
+      await progress.step('commit', () => io.commit(root, branch, message))
+    }
+  })
+
+  if (branch) {
     io.log(`cms: committed on ${branch}. Push it and open a pull request; your host builds it.`)
     return
   }
-  await io.settle(root)
   io.log(
     action === 'add'
       ? `cms: added ${change.name} ${change.to}. Run \`${manager} run build\` and restart, then activate it on the Plugins screen.`

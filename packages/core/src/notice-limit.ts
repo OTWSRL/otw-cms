@@ -62,24 +62,60 @@ export interface CountedNotices {
 
 export function countedNotices(
   windowMs: number,
-  { now = () => Date.now() }: { now?: () => number } = {},
+  {
+    now = () => Date.now(),
+    flush,
+    schedule = (run, ms) => void setTimeout(run, ms).unref(),
+  }: {
+    now?: () => number
+    /**
+     * Says a window's count where the window ends with requests not yet said, which the next
+     * request would otherwise say, however long after: a burst that stops was never said
+     * (round ten's o2, finding 5). Its line can name nothing of any one request.
+     */
+    flush?: (kind: string, said: Counted) => void
+    schedule?: (run: () => void, ms: number) => void
+  } = {},
 ): CountedNotices {
-  const kinds = new Map<string, { said: number; requests: number }>()
+  const kinds = new Map<string, { said: number; requests: number; waiting: boolean }>()
+  const counted = (requests: number, since: number): Counted =>
+    // One alone since the last line is a first again: "1 requests since" says nothing more.
+    requests === 1 ? { requests, since: null } : { requests, since }
+  const wait = (kind: string) => {
+    const counter = kinds.get(kind)
+    if (!flush || !counter || counter.waiting) return
+    counter.waiting = true
+    schedule(
+      () => {
+        const at = kinds.get(kind)
+        if (!at) return
+        at.waiting = false
+        if (at.requests === 0) return
+        // Said by a request meanwhile, and counting again: wait for this window's end.
+        if (now() - at.said < windowMs) return wait(kind)
+        const said = counted(at.requests, at.said)
+        kinds.set(kind, { said: now(), requests: 0, waiting: false })
+        flush(kind, said)
+      },
+      Math.max(0, counter.said + windowMs - now()),
+    )
+  }
   return {
     see(kind) {
       const at = now()
       const counter = kinds.get(kind)
       if (!counter) {
-        kinds.set(kind, { said: at, requests: 0 })
+        kinds.set(kind, { said: at, requests: 0, waiting: false })
         return { requests: 1, since: null }
       }
       counter.requests++
-      if (at - counter.said < windowMs) return null
-      const since = counter.said
-      const requests = counter.requests
-      kinds.set(kind, { said: at, requests: 0 })
-      // One alone since the last line is a first again: "1 requests since" says nothing more.
-      return requests === 1 ? { requests, since: null } : { requests, since }
+      if (at - counter.said < windowMs) {
+        wait(kind)
+        return null
+      }
+      const said = counted(counter.requests, counter.said)
+      kinds.set(kind, { said: at, requests: 0, waiting: counter.waiting })
+      return said
     },
   }
 }

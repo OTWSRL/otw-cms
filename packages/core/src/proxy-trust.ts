@@ -75,5 +75,20 @@ export function trustSaidBack(who: string, header: string, ranges?: readonly str
     ranges && ranges.length > 0
       ? ` and from ${ranges.length === 1 ? 'one range' : `${ranges.length} ranges`} (${ranges.slice(0, 6).join(', ')}${ranges.length > 6 ? `, and ${ranges.length - 6} more` : ''})`
       : ' only'
-  return `${who} takes ${header} from connections from this machine${listed}; a connection from anywhere else is its own caller, whatever it carries, and one whose address isn’t known is nobody.`
+  return `${who} takes ${header} from connections from this machine${listed}; a connection from anywhere else is its own caller for its address, whatever it writes, and one whose address isn’t known is nobody.`
 }
+
+/**
+ * Entries of CMS_TRUST_PROXY for a start line: whole, the first six, and how many more. Cut at
+ * a length, the line named part of an entry and left others unsaid (round ten's o2, 7).
+ */
+export function entriesSaid(entries: readonly string[]): string {
+  const shown = entries
+    .slice(0, 6)
+    .map((entry) => (entry.length > 60 ? `${entry.slice(0, 60)}…` : entry))
+  return `${shown.join(', ')}${entries.length > 6 ? `, and ${entries.length - 6} more` : ''}`
+}
+
+/** Said beside entries that weren't read, where one names an interface (`fe80::1%eth0`). */
+export const INTERFACE_SAID =
+  ' An address with an interface (%eth0) is never one a connection is noted from: write it without.'

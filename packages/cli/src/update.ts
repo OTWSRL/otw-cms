@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { constants } from 'node:fs'
-import { access, lstat, mkdir, open, rm, writeFile } from 'node:fs/promises'
-import { join, relative, sep } from 'node:path'
+import { access, open, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { readBounded, SITE_FILE_MAX } from './read-bounded.ts'
 import { promisify } from 'node:util'
 import { isPackageName, type Brand } from '@otwdesign/core'
@@ -614,20 +614,28 @@ async function rewriteJson<T>(file: string, change: (json: T) => void): Promise<
   return true
 }
 
-/** Writes a file that is there, never through a link put in its place since it was read. */
+/**
+ * Writes a file that is there, never through a link put in its place since it was read, nor
+ * into a pipe: opened without waiting, as `readBounded()` opens, so a pipe swapped in after the
+ * read can't hold the command (round ten's o4, finding 9), and judged through its own handle.
+ */
 async function writeInPlace(file: string, text: string): Promise<void> {
   const handle = await open(
     file,
     // Not truncated at open: a file with another name is judged before anything is written.
-    constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0),
+    constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
   ).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ELOOP') throw new Error(`${file} is a link, and is not written.`)
+    // A pipe nobody reads answers a write-only open without waiting with ENXIO.
+    if (error.code === 'ENXIO') throw new Error(`${file} is not a file, and is not written.`)
     throw error
   })
   try {
+    const found = await handle.stat()
+    if (!found.isFile()) throw new Error(`${file} is not a file, and is not written.`)
     // A file with another name elsewhere (a hard link) is replaced instead: written in place,
     // the other name, another project's, would take this site's change (round nine's n4).
-    if ((await handle.stat()).nlink > 1) {
+    if (found.nlink > 1) {
       await handle.close()
       return replaceFile(file, text)
     }
@@ -783,134 +791,26 @@ export async function install(root: string, manager: PackageManager): Promise<vo
   await run(manager, ['install'], { cwd: root })
 }
 
-/*
- * An install that is owed.
- *
- * An update writes package.json and then installs, and the install can fail or be stopped:
- * by a script of the site's, the network, Ctrl-C, a time limit, a closed terminal. The files
- * are not put back: what the package manager had already installed, and what it wrote into a
- * lockfile above the site, can't be put back with them, and a site whose files say one thing
- * and whose `node_modules` another is told "nothing to update" by the next run. So the files
- * stay as written, and a note says an install is owed until one finished. The next run sees
- * the note before it plans anything, and finishes the install first.
- *
- * The note is in `node_modules`, where tools keep what belongs to one install: it is in no
- * commit and no image, and goes with the folder. It says only that this program started
- * something; whether the install is whole is the package manager's to decide, by installing.
- *
- * A repository can commit that path all the same, and an install keeps it: the note is read
- * only as a small file of its own and written through no link, in folders that are folders
- * (round eight's m4, finding 2).
- */
-const OWED_FOLDERS = ['.cache', 'otw-cms'] as const
-const OWED_FILE = 'install-owed'
-/** The most a note holds: what this program writes is a fifth of it. */
-const OWED_MAX = 1024
-
-/** What an install is owed for, so that the run that finishes it can say and finish all of it. */
-export interface Owed {
-  /** An update, or a plugin's package added or taken off. */
-  kind: 'update' | 'add' | 'remove'
-  /** The version of the CMS the update moves to, where it moves. */
-  core?: string
-  /** The plugin added or removed, with the version added. */
-  plugin?: { name: string; to: string }
-  /** The run was `--commit`, from a clean tree: its changes are to go on a branch of their own. */
-  commit: boolean
-  /** The command as it was typed after `cms.mjs`, to name it again. */
-  command?: string
-}
-
-const OWED_LINE = 'owed: '
-
 /**
- * The folder the note is in, each part of it a folder of its own below `node_modules`, made
- * where `make` says so; `null` where it isn't there. `node_modules` itself is the install's,
- * wherever it is.
+ * What package.json asks for that isn't installed, for `update --check`: each core package or
+ * listed plugin whose range the installed version doesn't satisfy, or that isn't installed.
+ * What a run cut outright (a hard kill, a lost machine) leaves, read from the files themselves,
+ * never from a note. Only names npm takes and ranges semver reads: what a line prints is the
+ * repository's to write. A linked package (`workspace:`, `file:`) is the owner's.
  */
-async function owedFolder(root: string, make: boolean): Promise<string | null> {
-  let folder = join(root, 'node_modules')
-  if (make) await mkdir(folder, { recursive: true })
-  for (const part of OWED_FOLDERS) {
-    folder = join(folder, part)
-    const found = await lstat(folder).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT') return null
-      throw error
-    })
-    if (found === null) {
-      if (!make) return null
-      await mkdir(folder)
-    } else if (!found.isDirectory()) {
-      throw new Error(
-        `${relative(root, folder).split(sep).join('/')} is not a folder (a link, say): the note of an owed install is kept in no other. Delete it, then run the command again.`,
-      )
-    }
+export async function installBehind(
+  root: string,
+): Promise<{ name: string; spec: string; installed: string | null }[]> {
+  const site = await readSitePackages(root)
+  const behind: { name: string; spec: string; installed: string | null }[] = []
+  for (const [name, spec] of Object.entries(site.specs)) {
+    if (!isCore(name) && !site.plugins.includes(name)) continue
+    if (!isPackageName(name) || isLinked(spec) || semver.validRange(spec) === null) continue
+    const installed = site.installed[name] ?? null
+    if (installed !== null && semver.satisfies(installed, spec, INCLUDE_PRERELEASE)) continue
+    behind.push({ name, spec, installed })
   }
-  return folder
-}
-
-/** Notes that the site's files are about to change and an install is owed for them. */
-export async function oweInstall(root: string, owed: Owed): Promise<void> {
-  const note = join((await owedFolder(root, true))!, OWED_FILE)
-  // A link put there is taken away, never written through; a new file is made in its place.
-  await rm(note, { force: true })
-  await writeFile(
-    note,
-    `cms update or cms plugin wrote this site's package.json at ${new Date().toISOString()}, and no install has finished since.\nnode cms.mjs update finishes it.\n${OWED_LINE}${JSON.stringify(owed)}\n`,
-    { flag: 'wx' },
-  )
-}
-
-/**
- * What an earlier run left owed, or `null` where nothing is. A note this program can't read
- * (cut short, or an older one's) is an update's: the install is finished all the same.
- */
-export async function installOwed(root: string): Promise<Owed | null> {
-  const folder = await owedFolder(root, false)
-  if (folder === null) return null
-  const note = join(folder, OWED_FILE)
-  const text = await readBounded(note, OWED_MAX, { follow: false }).catch(
-    (error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT') return null
-      throw new Error(
-        error.message.replace(note, relative(root, note).split(sep).join('/')) +
-          ' Delete it, then run the command again.',
-        { cause: error },
-      )
-    },
-  )
-  if (text === null) return null
-  const line = text.split('\n').find((each) => each.startsWith(OWED_LINE))
-  try {
-    const owed = JSON.parse(line?.slice(OWED_LINE.length) ?? '') as Partial<Owed>
-    if (owed.kind === 'update' || owed.kind === 'add' || owed.kind === 'remove') {
-      return {
-        kind: owed.kind,
-        ...(typeof owed.core === 'string' && semver.valid(owed.core) ? { core: owed.core } : {}),
-        ...(owed.plugin &&
-        typeof owed.plugin.name === 'string' &&
-        isPackageName(owed.plugin.name) &&
-        typeof owed.plugin.to === 'string'
-          ? { plugin: { name: owed.plugin.name, to: owed.plugin.to } }
-          : {}),
-        commit: owed.commit === true,
-        // Printed back to the owner: only a short line of plain characters, as this program
-        // writes it (a note a repository planted could hold a terminal's control codes).
-        ...(typeof owed.command === 'string' && /^[\x20-\x7e]{1,300}$/.test(owed.command)
-          ? { command: owed.command }
-          : {}),
-      }
-    }
-  } catch {
-    // Not one this program wrote whole.
-  }
-  return { kind: 'update', commit: false }
-}
-
-/** An install finished: nothing is owed. Never through a folder that isn't one. */
-export async function settleInstall(root: string): Promise<void> {
-  const folder = await owedFolder(root, false).catch(() => null)
-  if (folder !== null) await rm(join(folder, OWED_FILE), { force: true })
+  return behind
 }
 
 /** `--commit`'s message, which the GitHub workflow makes the pull request's title. */

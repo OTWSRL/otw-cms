@@ -76,4 +76,47 @@ describe('a counted notice', () => {
     clock += 600_000
     expect(notices.see('past proxy')).toEqual({ requests: 1, since: null })
   })
+
+  it('says a burst that stops when its window ends, not only with the next request', async () => {
+    // 500 requests in 499 seconds were said three days later, with the next one (round nine's
+    // n3, 8b; round ten's o2, finding 5).
+    const { countedNotices } = await import('../src/notice-limit')
+    let clock = Date.UTC(2026, 11, 17, 10, 0)
+    const timers: { run: () => void; at: number }[] = []
+    const flushed: [string, unknown][] = []
+    const notices = countedNotices(600_000, {
+      now: () => clock,
+      flush: (kind, said) => void flushed.push([kind, said]),
+      schedule: (run, ms) => void timers.push({ run, at: clock + ms }),
+    })
+    expect(notices.see('past proxy')).toEqual({ requests: 1, since: null })
+    // The first is said at once: nothing is waiting, so nothing is scheduled.
+    expect(timers).toEqual([])
+    for (let n = 0; n < 499; n++) {
+      clock += 1_000
+      expect(notices.see('past proxy')).toBeNull()
+    }
+    // One timer for the window, however many requests it holds.
+    expect(timers).toHaveLength(1)
+    expect(timers[0]!.at).toBe(Date.UTC(2026, 11, 17, 10, 10))
+    clock = timers[0]!.at
+    timers[0]!.run()
+    expect(flushed).toEqual([
+      ['past proxy', { requests: 499, since: Date.UTC(2026, 11, 17, 10, 0) }],
+    ])
+    // Said: the next request begins a new window, counted from the flush.
+    clock += 3 * 24 * 3_600_000
+    expect(notices.see('past proxy')).toEqual({ requests: 1, since: null })
+    // A window with nothing waiting at its end says nothing.
+    timers.length = 0
+    flushed.length = 0
+    clock += 1_000
+    expect(notices.see('past proxy')).toBeNull()
+    expect(timers).toHaveLength(1)
+    clock += 600_000
+    // The next request said it first; the timer then finds nothing to say.
+    expect(notices.see('past proxy')).toMatchObject({ requests: 2 })
+    timers[0]!.run()
+    expect(flushed).toEqual([])
+  })
 })

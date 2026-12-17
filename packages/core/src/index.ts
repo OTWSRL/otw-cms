@@ -49,7 +49,13 @@ export {
   rangeHasNoPublic,
   rangeIsAllPublic,
 } from './public-address'
-export { readTrustSetting, trustSaidBack, type TrustSetting } from './proxy-trust'
+export {
+  entriesSaid,
+  INTERFACE_SAID,
+  readTrustSetting,
+  trustSaidBack,
+  type TrustSetting,
+} from './proxy-trust'
 export type { WebhookStatus } from './core-schema'
 export { ACCOUNT_PATH, signInUrl, type AccountService } from './accounts'
 export type { UsersService } from './users'
