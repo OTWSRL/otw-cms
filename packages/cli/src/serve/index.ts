@@ -135,6 +135,28 @@ export function supervisorOptions(database: 'embedded' | 'postgres') {
  * `cms serve`: runs the site from built releases behind a proxy on the public port, and applies
  * updates from the admin. Resolves once it is serving; stops on SIGINT or SIGTERM.
  */
+/**
+ * What cms serve does as it stops, before the process ends: an npm lookup in flight is ended
+ * with it, never left running after it (round nine's n3, F8a); the servers close and the
+ * release stops.
+ */
+export async function stopServing({
+  output,
+  stopping,
+  servers,
+  supervisor,
+}: {
+  output: (line: string) => void
+  stopping: AbortController
+  servers: readonly { close(): unknown }[]
+  supervisor: { stop(): Promise<void> }
+}): Promise<void> {
+  output('cms: stopping')
+  stopping.abort()
+  for (const server of servers) server.close()
+  await supervisor.stop()
+}
+
 export async function serve(options: ServeOptions): Promise<void> {
   const root = resolve(options.root)
   await standaloneSite(root)
@@ -232,12 +254,7 @@ export async function serve(options: ServeOptions): Promise<void> {
 
   const shutdown = async () => {
     clearInterval(timer)
-    output('cms: stopping')
-    // A lookup in flight is ended with cms serve, never left running after it.
-    stopping.abort()
-    proxy.close()
-    control.close()
-    await supervisor.stop()
+    await stopServing({ output, stopping, servers: [proxy, control], supervisor })
     process.exit(0)
   }
   process.once('SIGINT', () => void shutdown())

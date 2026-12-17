@@ -451,6 +451,23 @@ describe('writeBack', () => {
     ])
   })
 
+  it('writes no lockfile over a pipe or a folder of the site’s, and says so', async () => {
+    // Only the link half of that guard was held by a test (round ten's o4, finding 8: WB4).
+    for (const make of ['pipe', 'folder'] as const) {
+      const dir = join(root, `site-${make}`)
+      const release = { id: 'r2', dir: join(root, `release-${make}`), createdAt: '', versions: {} }
+      await write(join(dir, 'package.json'), json({ dependencies: {} }))
+      await write(join(release.dir, 'package.json'), json({ dependencies: {} }))
+      await write(join(release.dir, 'package-lock.json'), 'release lock\n')
+      if (make === 'pipe') execFileSync('mkfifo', [join(dir, 'package-lock.json')])
+      else await mkdir(join(dir, 'package-lock.json'))
+      const said = await writeBack({ site: dir, manager: 'npm', releasesDir: '' }, release, [])
+      expect(said, make).toEqual([
+        expect.stringContaining('package-lock.json is a link, or not a file (a folder, a pipe)'),
+      ])
+    }
+  })
+
   it('fails where the site’s lockfile can’t be written, as for any other file', async () => {
     // Swallowed, the job said "Updated" while package.json and the lockfile disagreed, and
     // npm ci refused the site (round eight's m3, finding 4).
@@ -689,5 +706,25 @@ describe('what an administrator is told when cms serve itself is behind the rele
     expect(staleServe('1.26.1', { '@otwdesign/cli': '1.26.0' })).toBeNull()
     expect(staleServe('1.26.0', { '@otwdesign/cli': 'workspace:*' })).toBeNull()
     expect(staleServe('1.26.0', { '@otwdesign/cli': '1.26.1' })).toContain('still version 1.26.0')
+  })
+})
+
+describe('cms serve as it stops', () => {
+  it('ends the lookups in flight, closes its servers and stops the release', async () => {
+    // Removable with no test failing (round ten's o3, finding 9: o23).
+    const { stopServing } = await import('../src/serve/index.ts')
+    const stopping = new AbortController()
+    const did: string[] = []
+    await stopServing({
+      output: (line) => void did.push(line),
+      stopping,
+      servers: [
+        { close: () => void did.push('proxy closed') },
+        { close: () => void did.push('control closed') },
+      ],
+      supervisor: { stop: async () => void did.push('release stopped') },
+    })
+    expect(stopping.signal.aborted).toBe(true)
+    expect(did).toEqual(['cms: stopping', 'proxy closed', 'control closed', 'release stopped'])
   })
 })

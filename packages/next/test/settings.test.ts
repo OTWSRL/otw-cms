@@ -259,6 +259,17 @@ describe('what the start lines name of CMS_TRUST_PROXY', () => {
   })
 })
 
+describe('the trust said back at start', () => {
+  it('is said only where a header is named, never as taking a header nobody named', () => {
+    // Removable with no test failing (round ten's o2, finding 6).
+    expect(proxySettings({ CMS_TRUST_PROXY: '1' }).told).toEqual([])
+    expect(proxySettings({ CMS_TRUST_PROXY: '1', CMS_ADDRESS_HEADER: 'host' }).told).toEqual([])
+    expect(proxySettings({ CMS_TRUST_PROXY: '1', CMS_ADDRESS_HEADER: 'x-real-ip' }).told).toEqual([
+      expect.stringContaining('CMS_TRUST_PROXY: the site takes x-real-ip from connections'),
+    ])
+  })
+})
+
 describe('how wide a proxy’s ranges may be', () => {
   it('reads no range that takes in much of the internet, and says so', () => {
     // `0.0.0.0/0` would make every connection the proxy's, and every visitor whoever they

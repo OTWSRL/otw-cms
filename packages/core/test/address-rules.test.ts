@@ -723,6 +723,41 @@ describe('a site that trusts a proxy', () => {
     expect(refusedLines(known)).toEqual([])
   })
 
+  it('counts a limit’s untold-proxy line and a refused post’s apart, and a count names no header', async () => {
+    // One kind for both kept the second out for ten minutes (round ten's o1, N02); a count named
+    // the headers of whichever request came last (o1, finding 2: N08).
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.UTC(2026, 11, 17, 10, 0) })
+    try {
+      const logger = memoryLogger()
+      const kernel = await bootKernel({ plugins: [shop], logger })
+      const limited = (headers: Record<string, string>) =>
+        fromConnection(
+          '127.0.0.1',
+          () => kernel.handleApi(new Request(`${ORIGIN}/api/p/shop/limited`, { headers })),
+          { forwardedFor: false, forwardedHost: false, forwardedProto: false },
+        )
+      await limited({ 'x-real-ip': '1.2.3.9' })
+      const honest = { origin: 'https://shop.example', 'x-forwarded-proto': 'https' }
+      await postFrom(kernel, '127.0.0.1', honest, { forwardedProto: true })
+      const lines = () => logger.entries.map((entry) => entry.message)
+      expect(lines().filter((line) => line.includes('the site trusts no proxy'))).toHaveLength(1)
+      expect(refusedLines(logger)).toHaveLength(1)
+      expect(lines().find((line) => line.includes('the site trusts no proxy'))).toContain(
+        'carrying a proxy’s headers (x-real-ip)',
+      )
+      await limited({ via: '1.1 nginx' })
+      await limited({ 'cf-connecting-ip': '1.2.3.9' })
+      vi.setSystemTime(Date.UTC(2026, 11, 17, 10, 10))
+      await limited({ forwarded: 'for=1.2.3.9' })
+      const counted = lines().filter((line) => line.startsWith('3 requests since'))
+      expect(counted).toHaveLength(1)
+      expect(counted[0]).toContain('carrying a proxy’s headers, and the site trusts no proxy')
+      expect(counted[0]).not.toMatch(/via|cf-connecting-ip|forwarded\)/)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('speaks of a refused post past the proxy only for the address its headers describe', async () => {
     // A proxy of the operator's that connects from elsewhere and isn't listed: its word for the
     // site's address isn't taken, so the site's own page is refused.
