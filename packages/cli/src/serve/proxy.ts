@@ -3,13 +3,16 @@ import {
   addressHeaderName,
   addressSaid,
   cleanAddress,
-  addressTally,
+  countedNotices,
+  countedWords,
   isNear,
+  isPrivateNetwork,
   noticesByAddress,
   PROXY_HEADERS,
   proxyTrust,
   readTrustSetting,
   trustSaidBack,
+  type Counted,
   type ProxyTrust,
   UNKNOWN_VISITOR,
 } from '@otwdesign/core'
@@ -79,13 +82,13 @@ function saidBy(incoming: IncomingHttpHeaders, named: string | null): string | u
  * Who is asking, as far as this proxy can know, and what an operator may want to put right.
  *
  * - Told a proxy of theirs is in front (`outerProxy`: `CMS_TRUST_PROXY`), every connection
- *   that proxy uses (`trusts`: this machine and private networks, or the ranges listed)
- *   is that proxy's, believed in the one header the operator named and in no other, since
- *   nothing can tell which of its headers a proxy wrote (`addressSaid()` in the core says why).
+ *   that proxy uses (`trusts`: this machine, and the addresses and ranges listed) is that
+ *   proxy's, believed in the one header the operator named and in no other, since nothing
+ *   can tell which of its headers a proxy wrote (`addressSaid()` in the core says why).
  * - A connection from this machine is believed the same way where a header is named: a proxy
  *   beside the site. Carrying nothing of a proxy's, it is a script's own or a health check.
  * - Any other connection is its caller's own, from the internet or from a private network.
- *   One from a private network may be a proxy's that nobody named; then every visitor behind
+ *   One from a private network may be a proxy's that nobody listed; then every visitor behind
  *   it is counted as that proxy, which is the safe side for a limit.
  *
  * Nothing here decides what an address is let into. A release lets no address of this
@@ -110,7 +113,11 @@ function reading(
     return { visitor: undefined, problem: named === null ? 'unnamed' : 'missing' }
   }
   const carries = proxyWords(incoming, named).length > 0
-  return { visitor: peer, problem: carries ? (isNear(peer) ? 'undeclared' : 'untrusted') : null }
+  if (!carries) return { visitor: peer, problem: null }
+  // A private network with no proxy said: perhaps one nobody declared. Anything else, or with
+  // a proxy said, is a caller whose word isn't taken (6to4 and Teredo carry the internet's).
+  const undeclared = !outerProxy && isPrivateNetwork(peer)
+  return { visitor: peer, problem: undeclared ? 'undeclared' : 'untrusted' }
 }
 
 /**
@@ -208,40 +215,28 @@ const SAY_AGAIN_MS = 10 * 60_000
 const NAME_IT =
   'Set CMS_ADDRESS_HEADER in the environment of cms serve to the one header that proxy sets on every request: x-forwarded-for where it writes X-Forwarded-For (most proxies and load balancers), x-real-ip where it writes X-Real-IP, or your platform’s own.'
 
-/** What the operator is told, once for each kind of problem. `carried` names a proxy's headers. */
+/**
+ * What the operator is told of a kind of problem: the first at once, then how many there
+ * were in ten minutes (`said`). It names no address a stranger could make it name (one past
+ * the proxy, one on a network): its advice would lead to trusting the stranger. `missing`
+ * names the trusted proxy's own connection.
+ */
 export function addressProblemNotice(
   problem: AddressProblem,
   peer: string,
   named: string | null,
   carried: readonly string[] = [],
+  said: Counted = { requests: 1, since: null },
 ): string {
   switch (problem) {
     case 'unnamed':
       return `cms: requests come through a proxy in front of cms serve, and CMS_ADDRESS_HEADER names no header, so none of its headers is believed: its visitors are counted as one and share each rate limit, and an API key that is only good from some addresses is refused. ${NAME_IT}`
     case 'missing':
-      return `cms: a request from a proxy in front of cms serve (${peer}) came without the header CMS_ADDRESS_HEADER names (${named}). Such requests are counted as one, and an API key that is only good from some addresses is refused for them. If your proxy doesn’t set that header on every request, name the one it does. ${NAME_IT}`
+      return `cms: ${countedWords(said, 'a request', 'requests')} from a proxy in front of cms serve (${peer}) came without the header CMS_ADDRESS_HEADER names (${named}). Such requests are counted as one, and an API key that is only good from some addresses is refused for them. If your proxy doesn’t set that header on every request, name the one it does. ${NAME_IT}`
     case 'untrusted':
-      return `cms: a request from ${peer} carried a proxy’s headers, which are not believed from there: cms serve takes a proxy’s word from this machine, and, with CMS_TRUST_PROXY=1, from private networks, or from the ranges CMS_TRUST_PROXY lists. If that address is a proxy of yours that connects from the internet, such as a CDN, list its ranges in CMS_TRUST_PROXY in the environment of cms serve and name the header it writes with CMS_ADDRESS_HEADER; otherwise nothing needs doing.`
+      return `cms: ${countedWords(said, 'a request', 'requests')} from a connection cms serve takes no proxy’s word from carried a proxy’s headers, and ${said.since === null ? 'was' : 'were'} counted as that connection: cms serve takes a proxy’s word from this machine, and from the addresses and ranges CMS_TRUST_PROXY lists. If a proxy of yours connects from elsewhere (another container, a load balancer, a CDN), list the addresses and ranges it connects from in CMS_TRUST_PROXY in the environment of cms serve, from your network’s settings or as its provider publishes them, never an address read from a log, and name the header it writes with CMS_ADDRESS_HEADER; otherwise nothing needs doing.`
     case 'undeclared':
-      return `cms: a request from ${peer}, a private network, carried a proxy’s headers (${carried.join(', ')}), and cms serve was not told of a proxy. If that is a proxy or load balancer of yours (in another container, on another machine), every visitor behind it is counted as that one address and they share each rate limit: set CMS_TRUST_PROXY=1 in the environment of cms serve and name the header it writes with CMS_ADDRESS_HEADER. If callers on that network reach cms serve directly, nothing needs doing.`
-  }
-}
-
-/** A window's line for one kind of problem: how many requests, and who sent the most. */
-export function addressProblemSummary(
-  problem: Exclude<AddressProblem, 'unnamed'>,
-  { since, requests, most }: { since: number; requests: number; most: [string, number][] },
-  named: string | null,
-): string {
-  const when = `In the ten minutes from ${new Date(since).toISOString().slice(11, 16)} UTC`
-  const busiest = most.map(([address, sent]) => `${address} (${sent})`).join(', ')
-  switch (problem) {
-    case 'missing':
-      return `cms: ${when}, ${requests} requests from a proxy in front of cms serve came without the header CMS_ADDRESS_HEADER names (${named}), the most from ${busiest}. Such requests are counted as one. ${NAME_IT}`
-    case 'untrusted':
-      return `cms: ${when}, ${requests} requests carried a proxy’s headers from addresses cms serve takes no proxy’s word from, the most from ${busiest}. If one of them is a proxy of yours that connects from the internet, such as a CDN, list its ranges in CMS_TRUST_PROXY in the environment of cms serve; otherwise nothing needs doing.`
-    case 'undeclared':
-      return `cms: ${when}, ${requests} requests from private networks carried a proxy’s headers, and cms serve was not told of a proxy, the most from ${busiest}. If one of them is a proxy or load balancer of yours, set CMS_TRUST_PROXY=1 in the environment of cms serve and name the header it writes with CMS_ADDRESS_HEADER; if callers on that network reach cms serve directly, nothing needs doing.`
+      return `cms: ${countedWords(said, 'a request', 'requests')} from a private network carried a proxy’s headers (${carried.join(', ')}), and cms serve was not told of a proxy. If that is a proxy or load balancer of yours (in another container, on another machine), every visitor behind it is counted as that one address and they share each rate limit: list the addresses it connects from in CMS_TRUST_PROXY in the environment of cms serve, and name the header it writes with CMS_ADDRESS_HEADER. If callers on that network reach cms serve directly, nothing needs doing.`
   }
 }
 
@@ -264,8 +259,8 @@ export function proxyOptionsFromEnv(env: Record<string, string | undefined>): {
   if (unread.length > 0) {
     notices.push(
       outerProxy
-        ? `cms: CMS_TRUST_PROXY lists what isn’t an address or a range, and is not read for it: ${unread.join(', ').slice(0, 120)}.`
-        : `cms: CMS_TRUST_PROXY holds “${trust.slice(0, 20)}”, which is not read as yes or as addresses: a proxy on another machine is not believed. Write CMS_TRUST_PROXY=1, or the addresses and ranges it connects from.`,
+        ? `cms: CMS_TRUST_PROXY lists what isn’t an address or a range, and is not read for it: ${unread.join(', ').slice(0, 120)}.${unread.some((entry) => entry.includes('%')) ? ' An address with an interface (%eth0) is never one a connection is noted from: write it without.' : ''}`
+        : `cms: CMS_TRUST_PROXY holds “${trust.slice(0, 20)}”, which is not read as yes or as addresses: a proxy elsewhere is not believed. For one on this machine write CMS_TRUST_PROXY=1; for one elsewhere, the addresses and ranges it connects from.`,
     )
   }
   if (outerProxy && addressHeader) {
@@ -331,10 +326,8 @@ export function createProxy(target: () => number | null, options: ProxyOptions =
   // start where the operator named a proxy and no header.
   const notices = noticesByAddress(SAY_AGAIN_MS, { now })
   if (outerProxy && named === null) notices.mark('unnamed')
-  // A problem of a request's address is named by how many requests each address sent: a
-  // proxy of the operator's, which sends most of them, is named however many strangers came
-  // first (round seven's l3, finding 4).
-  const tally = addressTally(SAY_AGAIN_MS, { now })
+  // The other problems are counted, never named by an address (`countedNotices()`).
+  const counts = countedNotices(SAY_AGAIN_MS, { now })
   return createServer((incoming, outgoing) => {
     // Without the interface a link-local caller came by (`fe80::1%en0`), and nothing else.
     const peer = cleanAddress(incoming.socket.remoteAddress?.replace(/%.*$/, ''))
@@ -351,12 +344,10 @@ export function createProxy(target: () => number | null, options: ProxyOptions =
     if (problem === 'unnamed') {
       if (notices.say(problem)) options.warn?.(addressProblemNotice(problem, peer, named))
     } else if (problem) {
-      const said = tally.see(problem, peer)
+      const said = counts.see(problem)
       if (said) {
         options.warn?.(
-          'first' in said
-            ? addressProblemNotice(problem, said.first, named, proxyWords(incoming.headers, named))
-            : addressProblemSummary(problem, said.summary, named),
+          addressProblemNotice(problem, peer, named, proxyWords(incoming.headers, named), said),
         )
       }
     }

@@ -168,8 +168,67 @@ describe('the answers a proxy trust keeps', () => {
       expect(trusts('5.6.7.8')).toBe(false)
       expect(trusts(null)).toBe(false)
     }
-    expect(proxyTrust()('10.0.0.5')).toBe(true)
+    // `1` is this machine only: a private network is listed, never taken whole (round eight's
+    // m2, finding 1: an engine's gateway hands every caller of a published port to the site).
+    expect(proxyTrust()('10.0.0.5')).toBe(false)
+    expect(proxyTrust()('172.17.0.1')).toBe(false)
+    expect(proxyTrust()('::ffff:127.0.0.1')).toBe(true)
+    expect(proxyTrust(['10.0.0.0/8'])('10.0.0.5')).toBe(true)
     expect(proxyTrust(['173.245.48.0/20'])('10.0.0.5')).toBe(false)
     expect(proxyTrust(['173.245.48.0/20'])('173.245.48.9')).toBe(true)
+  })
+})
+
+describe('how wide a proxy’s range may be', () => {
+  it('is judged on what the matcher builds, in any spelling, and only where it holds a public address', async () => {
+    const { rangeTooWide, rangeEntry } = await import('../src/public-address')
+    const { readTrustSetting } = await import('../src/proxy-trust')
+    // Every IPv4 caller, written as IPv6 in any spelling, is too wide (round eight's m2,
+    // finding 2: the old check read the text `::ffff:`).
+    for (const wide of [
+      '::ffff:0:0/96',
+      '0:0:0:0:0:ffff:0:0/96',
+      '::0:ffff:0:0/96',
+      '0:0:0:0:0:FFFF:0:0/96',
+      '::ffff:0.0.0.0/97',
+      '::ffff:0:0/103',
+      '0.0.0.0/0',
+      '0.0.0.0/7',
+      '::/0',
+      '2000::/3',
+      '2400::/15',
+    ]) {
+      expect(rangeTooWide(wide), wide).toBe(true)
+      expect(readTrustSetting(wide).trusted, wide).toBe(false)
+    }
+    // A wholly private range is never much of the internet (round eight's m3, finding 6).
+    for (const own of [
+      'fc00::/7',
+      'fd00::/8',
+      'fe80::/10',
+      '10.0.0.0/8',
+      '::ffff:10.0.0.0/104',
+      '172.16.0.0/12',
+    ]) {
+      expect(rangeTooWide(own), own).toBe(false)
+      expect(readTrustSetting(own).ranges, own).toEqual([own])
+    }
+    // A CDN's ranges, and a /8 or a /16 of the internet's, are read.
+    for (const cdn of ['173.245.48.0/20', '1.0.0.0/8', '2400:cb00::/32', '2400::/16']) {
+      expect(rangeTooWide(cdn), cdn).toBe(false)
+    }
+    // The matcher takes a mapped range in any spelling as the IPv4 range it is.
+    expect(rangeEntry('0:0:0:0:0:ffff:ad00:0/108')).toEqual({
+      v4: true,
+      bytes: [173, 0, 0, 0],
+      prefix: 12,
+    })
+    // An entry naming an interface matches no noted connection: not read, and said.
+    expect(rangeEntry('fe80::1%eth0')).toBeNull()
+    expect(readTrustSetting('173.245.48.0/20 fe80::1%eth0')).toMatchObject({
+      trusted: true,
+      ranges: ['173.245.48.0/20'],
+      unread: ['fe80::1%eth0'],
+    })
   })
 })

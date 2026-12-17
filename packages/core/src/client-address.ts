@@ -13,7 +13,7 @@ import {
 } from './tracing'
 
 export { isNear, rangeIsNear } from './near'
-export { proxyTrust, type ProxyTrust } from './proxy-trust'
+export { isLoopback, proxyTrust, type ProxyTrust } from './proxy-trust'
 
 /*
  * Who a request comes from, for what limits how often one visitor may do something.

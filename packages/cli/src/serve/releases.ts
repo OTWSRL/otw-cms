@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
-import { copyFile, cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { copyFile, cp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { readBounded } from '../read-bounded.ts'
 import type { Env, PackageChange } from '@otwdesign/core'
 import { isManaged, MARKER, removeRoute, replaceFile } from '../generate.ts'
 import { backUp } from '../migrate.ts'
@@ -50,7 +51,7 @@ interface PackageJson {
  */
 async function anchorLocalSpecs(site: string, dir: string): Promise<boolean> {
   const file = join(dir, 'package.json')
-  const manifest = JSON.parse(await readFile(file, 'utf8')) as PackageJson
+  const manifest = JSON.parse(await readBounded(file)) as PackageJson
   let changed = false
   for (const deps of [manifest.dependencies, manifest.devDependencies]) {
     for (const [name, spec] of Object.entries(deps ?? {})) {
@@ -238,29 +239,64 @@ async function managedFiles(root: string, dir = root): Promise<string[]> {
   return found
 }
 
+/** Each manager's command that installs exact versions, and the one that installs what is listed. */
+const ADD: Record<PackageManager, [add: string, install: string]> = {
+  npm: ['npm install', 'npm install'],
+  pnpm: ['pnpm add', 'pnpm install'],
+  yarn: ['yarn add', 'yarn install'],
+  bun: ['bun add', 'bun install'],
+}
+
+/** What brings a site's lockfile to the versions a switch put live: they are in package.json already. */
+function lockfileCommand(manager: PackageManager, changes: readonly PackageChange[]): string {
+  const [add, install] = ADD[manager]
+  const exact = changes.filter((change) => change.to !== '')
+  return exact.length > 0
+    ? `${add} ${exact.map((change) => `${change.name}@${change.to}`).join(' ')}`
+    : install
+}
+
+/** Whether a file is there to copy: only its absence is an answer, any other error is thrown. */
+async function present(path: string): Promise<boolean> {
+  return stat(path).then(
+    () => true,
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return false
+      throw error
+    },
+  )
+}
+
 /**
  * After a switch, the site's own copy should say what runs: the new versions in package.json,
  * the lockfile, and the route files the new CLI wrote, without the ones it retired. Files the
- * site owns (no marker) stay. Returns what it couldn't copy, to tell the administrator.
+ * site owns (no marker) stay. A file that can't be copied fails it, the lockfile too. Returns
+ * what the administrator must do that it couldn't, in words.
  */
 export async function writeBack(
   { site, manager }: ReleaseBuilder,
   release: BuiltRelease,
   changes: readonly PackageChange[],
 ): Promise<string[]> {
-  const skipped: string[] = []
+  const said: string[] = []
   if (changes.length > 0) await writeChanges(site, changes)
-  const anchored = await readFile(join(release.dir, 'package.json'), 'utf8').then((raw) =>
+  const anchored = await readBounded(join(release.dir, 'package.json')).then((raw) =>
     /"(link|file):\//.test(raw),
   )
   for (const lockfile of LOCKFILES[manager]) {
     const from = join(release.dir, lockfile)
-    // A lockfile with the release's absolute local paths would be wrong in the site.
+    if (!(await present(from))) continue
+    // A lockfile with the release's own local paths would be wrong in the site; the site's,
+    // left as it was, would build the next release from the versions before.
     if (anchored) {
-      skipped.push(lockfile)
+      if (changes.length > 0) {
+        said.push(
+          `The site’s ${lockfile} was left as it was: the release names its local packages (file: or link:) by its own folder, which would be wrong in the site. So that the next update or install builds from what runs now, run in the site’s folder: ${lockfileCommand(manager, changes)}`,
+        )
+      }
       continue
     }
-    await copyFile(from, join(site, lockfile)).catch(() => {})
+    await copyFile(from, join(site, lockfile))
   }
   const released = new Set(await managedFiles(release.dir))
   for (const file of released) {
@@ -274,7 +310,7 @@ export async function writeBack(
     if (!released.has(file)) await removeRoute(join(site, file))
   }
   await launcherBack(site, release.dir)
-  return skipped
+  return said
 }
 
 /**

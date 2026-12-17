@@ -286,16 +286,71 @@ describe('writeBack', () => {
     expect(await exists(join(dir, 'src', 'app', '(site)', 'page.tsx'))).toBe(true)
   })
 
-  it('keeps the site’s lockfile when the release anchored local packages', async () => {
+  it('keeps the site’s lockfile when the release anchored local packages, and says what to run', async () => {
+    // Its lockfile names them by the release's own folder. Left unsaid, the site's lockfile
+    // builds the next update or install from the versions before, undoing a Roll back
+    // without a word (round eight's m3, finding 8).
+    const dir = join(root, 'site')
+    const release = { id: 'r2', dir: join(root, 'release'), createdAt: '', versions: {} }
+    await write(join(dir, 'package.json'), json({ dependencies: {} }))
+    await write(join(dir, 'cms.config.json'), json({ plugins: [] }))
+    await write(join(dir, 'package-lock.json'), 'site lock\n')
+    await write(join(release.dir, 'package.json'), json({ dependencies: { a: 'file:/abs/a' } }))
+    await write(join(release.dir, 'package-lock.json'), 'release lock\n')
+    expect(await writeBack({ site: dir, manager: 'npm', releasesDir: '' }, release, [])).toEqual([])
+    const back = [
+      { name: '@otwdesign/next', from: '1.26.3', to: '1.26.2' },
+      { name: '@acme/forum', from: '', to: '1.1.0' },
+      { name: '@acme/gone', from: '2.0.0', to: '' },
+    ]
+    const said = await writeBack({ site: dir, manager: 'npm', releasesDir: '' }, release, back)
+    expect(said).toEqual([
+      'The site’s package-lock.json was left as it was: the release names its local packages (file: or link:) by its own folder, which would be wrong in the site. So that the next update or install builds from what runs now, run in the site’s folder: npm install @otwdesign/next@1.26.2 @acme/forum@1.1.0',
+    ])
+    expect(await readFile(join(dir, 'package-lock.json'), 'utf8')).toBe('site lock\n')
+    // Each manager's own command; one that only removes reinstalls.
+    const only = [{ name: '@acme/gone', from: '2.0.0', to: '' }]
+    for (const [manager, lockfile, command] of [
+      ['pnpm', 'pnpm-lock.yaml', 'pnpm add @otwdesign/next@1.26.2'],
+      ['yarn', 'yarn.lock', 'yarn add @otwdesign/next@1.26.2'],
+      ['bun', 'bun.lock', 'bun add @otwdesign/next@1.26.2'],
+    ] as const) {
+      await write(join(release.dir, lockfile), 'release lock\n')
+      const [line] = await writeBack(
+        { site: dir, manager, releasesDir: '' },
+        release,
+        back.slice(0, 1),
+      )
+      expect(line, manager).toContain(`The site’s ${lockfile} was left as it was`)
+      expect(line, manager).toMatch(new RegExp(`: ${command.replace(/[.@/]/g, '\\$&')}$`))
+      expect(await writeBack({ site: dir, manager, releasesDir: '' }, release, only)).toEqual([
+        expect.stringMatching(new RegExp(`: ${manager} install$`)),
+      ])
+    }
+  })
+
+  it('fails where the site’s lockfile can’t be written, as for any other file', async () => {
+    // Swallowed, the job said "Updated" while package.json and the lockfile disagreed, and
+    // npm ci refused the site (round eight's m3, finding 4).
     const dir = join(root, 'site')
     const release = { id: 'r2', dir: join(root, 'release'), createdAt: '', versions: {} }
     await write(join(dir, 'package.json'), json({ dependencies: {} }))
     await write(join(dir, 'package-lock.json'), 'site lock\n')
-    await write(join(release.dir, 'package.json'), json({ dependencies: { a: 'file:/abs/a' } }))
+    await chmod(join(dir, 'package-lock.json'), 0o444)
+    await write(join(release.dir, 'package.json'), json({ dependencies: {} }))
     await write(join(release.dir, 'package-lock.json'), 'release lock\n')
-    expect(await writeBack({ site: dir, manager: 'npm', releasesDir: '' }, release, [])).toEqual([
-      'package-lock.json',
-    ])
+    try {
+      await expect(
+        writeBack({ site: dir, manager: 'npm', releasesDir: '' }, release, []),
+      ).rejects.toThrow(/EACCES/)
+    } finally {
+      await chmod(join(dir, 'package-lock.json'), 0o644)
+    }
+    // A manager's lockfile the release doesn't have is nothing to copy: no failure.
+    await rm(join(release.dir, 'package-lock.json'))
+    await expect(
+      writeBack({ site: dir, manager: 'npm', releasesDir: '' }, release, []),
+    ).resolves.toEqual([])
     expect(await readFile(join(dir, 'package-lock.json'), 'utf8')).toBe('site lock\n')
   })
 })

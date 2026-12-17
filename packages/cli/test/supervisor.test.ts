@@ -608,6 +608,60 @@ describe('a release from before the rules for visitors’ addresses', () => {
     expect(h.said).toEqual([`cms: ${OLDER_RELEASE_NOTE}`])
   })
 
+  it('checks for real after a Roll back to one, and keeps the Roll back’s word on the screen', async () => {
+    const h = harness()
+    const supervisor = new Supervisor(
+      state({
+        releases: [
+          { ...live('r0'), status: 'previous', versions: { '@otwdesign/next': '1.25.0' } },
+          live('r1'),
+        ],
+        lastCheck: {
+          at: '2026-11-01T09:00:00.000Z',
+          core: null,
+          plugins: [],
+          warnings: [],
+          blockers: [],
+        },
+      }),
+      h.deps,
+      { database: 'postgres', ownVersion: '1.26.0' },
+    )
+    await supervisor.start(() => {})
+    h.events.length = 0
+    supervisor.rollback('r0')
+    await supervisor.idle()
+    // The check before described the release left behind: not shown for this one.
+    expect(h.events.filter((event) => event.startsWith('plan '))).toEqual(['plan r0 {}'])
+    const { job, lastCheck } = supervisor.overview()
+    expect(job).toMatchObject({ kind: 'rollback', summary: `Rolled back. ${OLDER_RELEASE_NOTE}` })
+    expect(lastCheck!.at).not.toBe('2026-11-01T09:00:00.000Z')
+    expect(lastCheck!.warnings).toEqual([OLDER_RELEASE_NOTE])
+    expect(lastCheck!.plugins).toEqual(UPDATE.plugins)
+  })
+
+  it('keeps no background check for a release that is no longer live when it answers', async () => {
+    const h = harness()
+    let answer: (plan: UpdatePlan) => void = () => {}
+    const supervisor = new Supervisor(
+      state({ releases: [{ ...live('r1'), versions: { '@otwdesign/next': '1.25.0' } }] }),
+      h.deps,
+      { database: 'postgres', ownVersion: '1.26.0' },
+    )
+    const planned = h.deps.plan
+    h.deps.plan = (release, scope) =>
+      scope.patchOnly === undefined && Object.keys(scope).length === 0 && release.id === 'r1'
+        ? new Promise((resolve) => (answer = resolve))
+        : planned(release, scope)
+    await supervisor.start(() => {})
+    supervisor.update({ packages: [FORUM] })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    answer(UPDATE)
+    await supervisor.idle()
+    expect(supervisor.overview().current!.id).not.toBe('r1')
+    expect(supervisor.overview().lastCheck).toBeNull()
+  })
+
   it('says only "Rolled back." where the release gone back to has the rules', async () => {
     const h = harness()
     const supervisor = new Supervisor(
@@ -651,27 +705,79 @@ describe('a job that fails after the switch', () => {
     await supervisor.idle()
   })
 
-  it('ends a job whatever it throws, and lets the next one start', async () => {
+  it('says that a restart would start the release before, where the switch can’t be recorded', async () => {
+    // A .cms folder a sudo run left, a full disk: the new release answers and state.json
+    // still names the one before, which an honest restart starts again, an update undone
+    // without a word (round eight's m3, finding 3).
     const h = harness()
     const supervisor = new Supervisor(state(), h.deps, {
       database: 'postgres',
       ownVersion: '1.26.0',
     })
     await supervisor.start(() => {})
-    let saves = 0
     const save = h.deps.save
+    let failing = true
     h.deps.save = async (each) => {
-      // The save after the switch fails, outside every step.
-      if (++saves === 1) throw new Error('disk full')
+      if (failing) throw new Error('EACCES: permission denied, open .cms/state.json.1.tmp')
       return save(each)
+    }
+    supervisor.update({ packages: [FORUM] })
+    await supervisor.idle()
+    const { job, current } = supervisor.overview()
+    expect(job!.status).toBe('failed')
+    expect(job!.summary).toBe(
+      `The new release (${current!.id}) is live, but cms serve couldn’t record that it is: EACCES: permission denied, open .cms/state.json.1.tmp. Started again now, cms serve would start the release before (r1). Put right what stopped it (a .cms folder cms serve can’t write, a full disk), then press Check again on Dashboard › Updates, which records it, and copy package.json, the lockfile and the route files cms generate keeps from /site/.cms/releases/${current!.id} into the site’s folder.`,
+    )
+    expect(h.said).toEqual([`cms: ${job!.summary}`])
+    // Nothing of the site's was copied, and no release removed, while the record is behind.
+    expect(h.events.filter((event) => /^(write back|remove)/.test(event))).toEqual([])
+    // Put right: Check again records the release that answers.
+    failing = false
+    await supervisor.check()
+    expect(h.saved.at(-1)!.current).toBe(current!.id)
+  })
+
+  it('says the same after a Roll back whose switch can’t be recorded', async () => {
+    const h = harness()
+    const supervisor = new Supervisor(
+      state({ releases: [{ ...live('r0'), status: 'previous' }, live('r1')] }),
+      h.deps,
+      { database: 'postgres', ownVersion: '1.26.0' },
+    )
+    await supervisor.start(() => {})
+    h.deps.save = async () => {
+      throw new Error('ENOSPC: no space left on device')
+    }
+    supervisor.rollback('r0')
+    await supervisor.idle()
+    const { job } = supervisor.overview()
+    expect(job!.status).toBe('failed')
+    expect(job!.summary).toContain(
+      'Rolled back: the release gone back to (r0) is live, but cms serve couldn’t record that it is: ENOSPC',
+    )
+    expect(job!.summary).toContain(
+      'Started again now, cms serve would start the release before (r1).',
+    )
+    expect(job!.summary).not.toContain('copying its files back')
+  })
+
+  it('ends a failed update as failed where its record can’t be saved either, and lets the next start', async () => {
+    const h = harness({ fail: { migrate: 'migration 0042 failed' } })
+    const supervisor = new Supervisor(state(), h.deps, {
+      database: 'postgres',
+      ownVersion: '1.26.0',
+    })
+    await supervisor.start(() => {})
+    h.deps.save = async () => {
+      throw new Error('disk full')
     }
     supervisor.update({ packages: [FORUM] })
     await supervisor.idle()
     expect(supervisor.overview().job).toMatchObject({
       status: 'failed',
-      summary: 'Stopped by an error: disk full',
+      summary: 'migration 0042 failed The site is back on the release it was running.',
     })
-    expect(h.said).toContain('cms: Stopped by an error: disk full')
+    expect(h.said).toEqual(['cms: The failed update’s record couldn’t be saved: disk full'])
     expect(() => supervisor.update({ packages: [FORUM] })).not.toThrow()
     await supervisor.idle()
   })
@@ -686,9 +792,31 @@ describe('the note that an older release answers', () => {
       database: 'postgres',
       ownVersion: '1.26.0',
     })
+    // A restart on such a release starts a real check of its own: until it answers there is
+    // no check to show, and none is made up (round eight's m3, finding 2).
+    const stalled = harness()
+    stalled.deps.plan = () => new Promise(() => {})
+    const waiting = new Supervisor(state({ releases: [older()] }), stalled.deps, {
+      database: 'postgres',
+      ownVersion: '1.26.0',
+    })
+    await waiting.start(() => {})
+    expect(waiting.overview().lastCheck).toBeNull()
+    expect(waiting.overview().job).toBeNull()
+    // Nor does it hold up an administrator's job, or cms serve's stop.
+    expect(() => waiting.rollback('none')).toThrow('There is no earlier release')
+    await waiting.stop()
     await supervisor.start(() => {})
-    // A restart on such a release leaves no job: the note is in the check from the start.
+    await supervisor.idle()
+    expect(h.events.filter((event) => event.startsWith('plan '))).toEqual(['plan r1 {}'])
     expect(supervisor.overview().lastCheck!.warnings).toEqual([OLDER_RELEASE_NOTE])
+    // What the registry said, an update included: never "the latest version".
+    expect(supervisor.overview().lastCheck!.plugins).toEqual(UPDATE.plugins)
+    // The same check however often the screen is read.
+    const at = supervisor.overview().lastCheck!.at
+    expect(supervisor.overview().lastCheck!.at).toBe(at)
+    // It holds no job: an administrator's Update or Roll back is never refused for it.
+    expect(supervisor.overview().job).toBeNull()
     await supervisor.check()
     await supervisor.check()
     expect(supervisor.overview().lastCheck!.warnings).toEqual([OLDER_RELEASE_NOTE])
@@ -733,10 +861,11 @@ describe('the note that an older release answers', () => {
   })
 })
 
-describe('a check that fails', () => {
-  it('ends as failed and lets the next job start, whatever stops its result being saved', async () => {
-    // A state file cms serve can't write: the check was left running for good, every later
-    // update, Roll back and check refused (round seven's l3, finding 2).
+describe('a check whose result can’t be saved', () => {
+  it('shows what the registry said, says it wasn’t saved, and lets the next job start', async () => {
+    // A state file cms serve can't write. It was left running for good (round seven's l3,
+    // finding 2), then said "Couldn't check" of a check that had run (round eight's m3,
+    // finding 2).
     const h = harness()
     const supervisor = new Supervisor(state(), h.deps, {
       database: 'postgres',
@@ -747,9 +876,58 @@ describe('a check that fails', () => {
       throw new Error('EACCES: permission denied, open .cms/state.json')
     }
     const said = await supervisor.check()
-    expect(said).toContain("Couldn't check for updates: EACCES")
+    expect(said).toBe(
+      '1 update(s) available. Its result couldn’t be saved (EACCES: permission denied, open .cms/state.json): started again, cms serve shows the check before.',
+    )
+    const { job, lastCheck } = supervisor.overview()
+    expect(job).toMatchObject({ kind: 'check', status: 'succeeded' })
+    expect(lastCheck).not.toHaveProperty('error')
+    expect(lastCheck!.plugins).toEqual(UPDATE.plugins)
+    expect(h.said).toEqual([`cms: ${said}`])
+    await expect(supervisor.check()).resolves.toContain('update(s) available')
+  })
+
+  it('says a check that failed as failed, and its own save’s failure beside it', async () => {
+    const h = harness()
+    const supervisor = new Supervisor(state(), h.deps, {
+      database: 'postgres',
+      ownVersion: '1.26.0',
+    })
+    await supervisor.start(() => {})
+    h.deps.plan = async () => {
+      throw new Error('npm didn’t answer in 60 seconds')
+    }
+    h.deps.save = async () => {
+      throw new Error('EACCES')
+    }
+    expect(await supervisor.check()).toBe(
+      "Couldn't check for updates: npm didn’t answer in 60 seconds",
+    )
     expect(supervisor.overview().job).toMatchObject({ kind: 'check', status: 'failed' })
-    expect(h.said).toContainEqual(expect.stringContaining('its result could not be saved'))
-    await expect(supervisor.check()).resolves.toContain("Couldn't check")
+    expect(h.said).toContainEqual(expect.stringContaining('and its result could not be saved'))
+  })
+})
+
+describe('what copying back leaves to the administrator', () => {
+  it('is said in an update’s and a Roll back’s last word', async () => {
+    const h = harness()
+    const left = 'The site’s package-lock.json was left as it was: run npm install x@1'
+    h.deps.writeBack = async () => [left]
+    const supervisor = new Supervisor(
+      state({ releases: [{ ...live('r0'), status: 'previous' }, live('r1')] }),
+      h.deps,
+      { database: 'postgres', ownVersion: '1.26.0' },
+    )
+    await supervisor.start(() => {})
+    supervisor.rollback('r0')
+    await supervisor.idle()
+    expect(supervisor.overview().job).toMatchObject({
+      status: 'succeeded',
+      summary: `Rolled back. ${left}`,
+    })
+    supervisor.update({ packages: [FORUM] })
+    await supervisor.idle()
+    expect(supervisor.overview().job!.summary).toBe(`Updated: ${FORUM} 1.0.0 → 1.1.0. ${left}`)
+    expect(h.said).toContain(`cms: Updated: ${FORUM} 1.0.0 → 1.1.0. ${left}`)
   })
 })

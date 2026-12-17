@@ -93,6 +93,9 @@ export function ManualUpdates({ kernel }: { kernel: Kernel }) {
 /** The Updates screen of a site under `cms serve`. */
 export function ServeUpdates({ kernel, overview }: { kernel: Kernel; overview: Serve }) {
   const { lastCheck, job, current } = overview
+  // A check that failed found nothing: no version is "the latest" by it (round eight's m3,
+  // finding 2), though its warnings still stand.
+  const found = lastCheck && !lastCheck.error ? lastCheck : null
   const action = (name: string) => kernel.actionUrl('core', name)
   return (
     <>
@@ -126,16 +129,23 @@ export function ServeUpdates({ kernel, overview }: { kernel: Kernel; overview: S
         </>
       ) : (
         <p>
-          You have {lastCheck ? 'the latest version of ' : ''}
+          You have {found ? 'the latest version of ' : ''}
           {kernel.brand.name} {current?.versions[CORE_PACKAGE] ?? kernel.coreVersion}.
         </p>
       )}
 
       <h2>Plugins</h2>
-      {lastCheck ? (
-        <PluginUpdates kernel={kernel} check={lastCheck} busy={job?.status === 'running'} />
+      {found ? (
+        <PluginUpdates kernel={kernel} check={found} busy={job?.status === 'running'} />
       ) : (
-        <p>Check again to see which plugins have updates.</p>
+        <>
+          <p>Check again to see which plugins have updates.</p>
+          {lastCheck?.warnings.map((warning) => (
+            <Notice key={warning} type="info">
+              <p>{warning}</p>
+            </Notice>
+          ))}
+        </>
       )}
 
       <h2>Automatic updates</h2>

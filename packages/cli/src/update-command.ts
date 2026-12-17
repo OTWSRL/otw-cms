@@ -45,6 +45,12 @@ export interface UpdateIo {
   generateInstalled(root: string): Promise<void>
   /** Whether git has nothing uncommitted there. */
   cleanTree(root: string): Promise<boolean>
+  /**
+   * The update's own files that differ from the last commit, as `git add` takes them from the
+   * site: package.json, the lockfile, cms.config.json and the files `cms generate` keeps,
+   * those it deleted included. For the commit an owner makes by hand.
+   */
+  changed(root: string): Promise<string[]>
   commit(root: string, branch: string, message: string): Promise<void>
   /** Whether migrations run at deploy (`CMS_MIGRATIONS=deploy`) and not when the site starts. */
   migratesAtDeploy(root: string): boolean
@@ -77,10 +83,12 @@ export async function sayMentions(
 }
 
 /**
- * Installs for what was written, and says nothing is owed once it finished. The site's files
- * are not put back if it fails or is stopped: what was installed by then can't be. They stay
- * as written, the note stays, and the next run finishes the install before anything else
- * (`finishOwedInstall()`).
+ * Installs for what was written. The site's files are not put back if it fails or is
+ * stopped: what was installed by then can't be. They stay as written, the note stays, and the
+ * next run finishes the install before anything else (`finishOwedInstall()`). The note is
+ * settled by the run, after its last step: never here, where a run cut after its install
+ * would owe nothing of its generate, its commit and its last words (round eight's m4,
+ * finding 3).
  */
 async function installWritten(root: string, manager: PackageManager, io: UpdateIo): Promise<void> {
   io.log(`cms: installing with ${manager}`)
@@ -92,21 +100,21 @@ async function installWritten(root: string, manager: PackageManager, io: UpdateI
       { cause: error },
     )
   }
-  await io.settle(root)
 }
 
 /**
  * Finishes what an earlier run started and did not finish (its install failed, or it was
  * stopped: Ctrl-C, a time limit, a closed terminal): the install, the new install's
- * `generate`, and what that run would have done after them. It says what that was, as that
- * run would have said it: an update's last steps, a plugin listed. Before anything is
- * planned, because a plan is made from what is installed. With `check`, which changes
+ * `generate`, and the plugin listed. It says what that run was, and its last words. Then the
+ * command typed now stops, whatever it was, and asks for itself again: what it asks is never
+ * guessed from what the earlier run did (round eight's m4, findings 1 and 4). Before anything
+ * is planned, because a plan is made from what is installed. With `check`, which changes
  * nothing, it only says so. Returns what it finished, or `null`.
  */
 export async function finishOwedInstall(
   root: string,
   io: UpdateIo,
-  { check = false }: { check?: boolean } = {},
+  { check = false, typed = 'update' }: { check?: boolean; typed?: string } = {},
 ): Promise<Owed | null> {
   const owed = await io.owed(root)
   if (!owed) return null
@@ -127,13 +135,25 @@ export async function finishOwedInstall(
   await io.generateInstalled(root)
   // Never committed here: the tree may hold what the owner changed since the first run (a
   // registry token in .npmrc, work in progress), and this run never asked it to be clean.
-  if (owed.commit) {
+  // The files to commit are named by path, those deleted included; none where the earlier
+  // run's commit was made before it was cut.
+  const paths = owed.commit ? await io.changed(root) : []
+  await io.settle(root)
+  if (paths.length > 0) {
     io.log(
-      `cms: the earlier run had --commit, and this one commits nothing: the tree may hold your own changes since. Commit the update yourself, by name: package.json, the lockfile${owed.kind === 'update' ? '' : ', cms.config.json'} and the files \`cms generate\` keeps (their first line says @generated). Don’t stash them: those files hold the update.`,
+      `cms: the earlier run had --commit, and this one commits nothing: the tree may hold your own changes since. Commit the update yourself: git add -A -- ${paths.map(shellWord).join(' ')}, then git commit. Don’t stash them: those files hold the update.`,
     )
   }
   io.log(finishedWords(owed, manager, io.migratesAtDeploy(root)))
+  io.log(
+    `cms: that finished the earlier run, and nothing else was done: run \`${CMS_WRITTEN} ${typed}\` again for what it asks.`,
+  )
   return owed
+}
+
+/** A word as a POSIX shell takes it whole: quoted where it holds anything but the plainest. */
+export function shellWord(word: string): string {
+  return /^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`
 }
 
 /** What an earlier run was, in words. */
@@ -205,13 +225,13 @@ export async function applyUpdate(
   const manager = await io.packageManager(root)
   // A package that moved is in the lockfile as a development dependency until an install.
   if (newer || repairs.commandMoved) await installWritten(root, manager, io)
-  else await io.settle(root)
   if (newer) await io.generateInstalled(root)
-  await sayMentions(root, io.log, repairs.scripts.length > 0)
 
   const target = plan.core?.to
-  if (flags.commit) {
-    const branch = `cms-update-${target ?? (newer ? 'plugins' : 'command')}-${io.now().toString(36)}`
+  const branch = flags.commit
+    ? `cms-update-${target ?? (newer ? 'plugins' : 'command')}-${io.now().toString(36)}`
+    : null
+  if (branch) {
     await io.commit(
       root,
       branch,
@@ -219,6 +239,11 @@ export async function applyUpdate(
         ? updateCommitMessage(brand, target)
         : 'Start the cms command through the site’s own file',
     )
+  }
+  // The run's last step is done: only its words are left.
+  await io.settle(root)
+  await sayMentions(root, io.log, repairs.scripts.length > 0)
+  if (branch) {
     io.log(
       newer
         ? `cms: committed on ${branch}. Push it and open a pull request; your host builds it, and runs \`${CMS_WRITTEN} migrate\` if you deploy with CMS_MIGRATIONS=deploy.`
@@ -254,7 +279,9 @@ export async function applyPlugin(
   const [change] = plan.changes
   if (!change) throw new Error(`Nothing to ${action}.`)
   if (flags.commit && !(await io.cleanTree(root))) {
-    throw new Error('Commit or stash your changes first, so this is a commit of its own')
+    throw new Error(
+      'Commit or stash your changes first, so this is a commit of its own. If package.json, the lockfile and cms.config.json hold a plugin this program added or removed, commit them yourself: stashing them loses it.',
+    )
   }
 
   await io.owe(root, {
@@ -277,9 +304,11 @@ export async function applyPlugin(
       branch,
       action === 'add' ? `Add ${change.name} ${change.to}` : `Remove ${change.name}`,
     )
+    await io.settle(root)
     io.log(`cms: committed on ${branch}. Push it and open a pull request; your host builds it.`)
     return
   }
+  await io.settle(root)
   io.log(
     action === 'add'
       ? `cms: added ${change.name} ${change.to}. Run \`${manager} run build\` and restart, then activate it on the Plugins screen.`

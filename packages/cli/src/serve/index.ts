@@ -173,12 +173,7 @@ export async function serve(options: ServeOptions): Promise<void> {
           : null,
       restore: (backup) => restoreDatabase(backup, dataDir),
       start: (release, log) => startRelease(release, log, { env: releaseEnv, output }),
-      writeBack: async (release, changes) => {
-        const skipped = await writeBack(builder, release, changes)
-        if (skipped.length > 0) {
-          output(`cms: not copied back to the site (local package links): ${skipped.join(', ')}`)
-        }
-      },
+      writeBack: (release, changes) => writeBack(builder, release, changes),
       remove: removeRelease,
       save: (state) => saveState(stateFile, state),
       output,

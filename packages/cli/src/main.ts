@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process'
-import { readFile } from 'node:fs/promises'
 import { join, relative, resolve } from 'node:path'
+import { readBounded } from './read-bounded.ts'
 import { parseArgs, promisify } from 'node:util'
 import type { Brand } from '@otwdesign/core'
 import { displayPath, generate, readConfig } from './generate.ts'
@@ -74,6 +74,10 @@ async function runGenerate(root: string): Promise<void> {
       console.warn(
         `cms: kept ${displayPath(root, path)}: it has no "@generated" line, so it is yours. Compare it with a new site from create-otw-cms after updating.`,
       )
+    } else if (status === 'outside') {
+      console.warn(
+        `cms: left ${displayPath(root, path)} alone: its folder leads outside the site (a link), and generate writes and removes nothing there. Make it a folder of the site's for generate to write the file.`,
+      )
     } else if (status === 'not-a-file') {
       console.warn(
         `cms: left ${displayPath(root, path)} alone: it is a link, a folder or something else than a file, and generate writes through none of them (a link could lead outside the site). Delete it for generate to write the file, or put a file of your own there.`,
@@ -86,7 +90,7 @@ async function runGenerate(root: string): Promise<void> {
   // Here, in `generate`, because every update, `dev` and `build` runs it: it is the first
   // moment the fixed program runs in a site made before it, and a note in a changelog reaches
   // nobody who only updated. One file, read by the letter: nothing else is looked at here.
-  const manifest = await readFile(join(root, 'package.json'), 'utf8').catch(() => '')
+  const manifest = await readBounded(join(root, 'package.json')).catch(() => '')
   const ours = !files.some(({ path, status }) => path === LAUNCHER_FILE && status === 'kept')
   for (const line of scriptsReport(manifest, ours)) console.log(line)
 }
@@ -194,14 +198,23 @@ async function updateIo(): Promise<UpdateIo> {
     install: update.install,
     generateInstalled: (site) => runInstalledCli(site, ['generate']),
     cleanTree,
+    changed: update.updateFiles,
     commit: update.commitUpdate,
     migratesAtDeploy: (site) => migrationModeFromEnv(loadEnv(site)) === 'deploy',
     now: Date.now,
   }
 }
 
+/**
+ * The command as it was typed after `cms.mjs`, for the line that asks for it again, each word
+ * as a shell takes it whole.
+ */
+function typedCommand(word: (each: string) => string): string {
+  return process.argv.slice(2).map(word).join(' ')
+}
+
 async function runUpdate(root: string, names: readonly string[]): Promise<void> {
-  const [io, { applyUpdate, finishOwedInstall }, { planSite }, { DEFAULT_BRAND }] =
+  const [io, { applyUpdate, finishOwedInstall, shellWord }, { planSite }, { DEFAULT_BRAND }] =
     await Promise.all([
       updateIo(),
       import('./update-command.ts'),
@@ -209,10 +222,10 @@ async function runUpdate(root: string, names: readonly string[]): Promise<void> 
       import('@otwdesign/core'),
     ])
   const brand = (await readConfig(join(root, 'cms.config.json'))).brand ?? DEFAULT_BRAND
-  // First: a plan is made from what is installed. An update it finished is this command's own
-  // work: planning again would only say there is nothing newer.
-  const finished = await finishOwedInstall(root, io, { check: values.check })
-  if (finished?.kind === 'update') return
+  // First: a plan is made from what is installed. Whatever it finished, this command stops
+  // there and asks for itself again.
+  const typed = typedCommand(shellWord)
+  if (await finishOwedInstall(root, io, { check: values.check, typed })) return
   const plan = await planSite(root, {
     major: values.major,
     pluginsOnly: values['plugins-only'],
@@ -230,14 +243,9 @@ async function runPlugin(root: string, action: string | undefined, name: string 
       `Use \`${CMS_WRITTEN} plugin add <package>\` or \`${CMS_WRITTEN} plugin remove <package>\`.`,
     )
   }
-  const [io, { applyPlugin, finishOwedInstall }, { namesPlugin, planInstall, planRemove }] =
+  const [io, { applyPlugin, finishOwedInstall, shellWord }, { planInstall, planRemove }] =
     await Promise.all([updateIo(), import('./update-command.ts'), import('./update.ts')])
-  const finished = await finishOwedInstall(root, io)
-  // The same command again, as its message said, by the name it was typed with: the run it
-  // finished was this one.
-  if (finished?.kind === action && finished.plugin && namesPlugin(name, finished.plugin.name)) {
-    return
-  }
+  if (await finishOwedInstall(root, io, { typed: typedCommand(shellWord) })) return
   const plan = action === 'add' ? await planInstall(root, name) : await planRemove(root, name)
   await applyPlugin(root, action, plan, { commit: values.commit }, io)
 }

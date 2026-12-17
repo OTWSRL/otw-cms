@@ -58,8 +58,13 @@ describe('bootSite', () => {
         })
       },
     })
-    const ask = (kernel: Awaited<ReturnType<typeof bootSite>>, visitor: string) =>
-      fromConnection('10.0.0.1', () =>
+    // Through a proxy beside the site, unless another connection is given.
+    const ask = (
+      kernel: Awaited<ReturnType<typeof bootSite>>,
+      visitor: string,
+      connection = '127.0.0.1',
+    ) =>
+      fromConnection(connection, () =>
         kernel.handleApi(
           new Request('http://site.test/api/p/coupons/try', { headers: { 'x-real-ip': visitor } }),
         ),
@@ -78,15 +83,24 @@ describe('bootSite', () => {
       expect(said).not.toHaveBeenCalled()
       await client.close()
 
-      // Ranges for the proxy: the kernel is handed them, so a private network isn't the proxy
-      // and is counted as itself, whatever it writes.
+      // Ranges for the proxy: the kernel is handed them, so a CDN in them names its visitors,
+      // and a private network isn't the proxy: it is counted as itself, whatever it writes.
       forgetProxySettingsSaid()
       client = new PGlite()
       const ranged = await bootSite({ plugins: [coupons] }, drizzle(client), {
         env: { CMS_TRUST_PROXY: '173.245.48.0/20', CMS_ADDRESS_HEADER: 'x-real-ip' },
       })
-      expect([await ask(ranged, '1.2.3.7'), await ask(ranged, '1.2.3.8')]).toEqual([200, 200])
-      expect(await ask(ranged, '1.2.3.9')).toBe(429)
+      const cdn = '173.245.48.9'
+      expect([await ask(ranged, '1.2.3.7', cdn), await ask(ranged, '1.2.3.7', cdn)]).toEqual([
+        200, 200,
+      ])
+      expect(await ask(ranged, '1.2.3.7', cdn)).toBe(429)
+      expect(await ask(ranged, '1.2.3.8', cdn)).toBe(200)
+      const lan = '10.0.0.1'
+      expect([await ask(ranged, '1.2.3.7', lan), await ask(ranged, '1.2.3.8', lan)]).toEqual([
+        200, 200,
+      ])
+      expect(await ask(ranged, '1.2.3.9', lan)).toBe(429)
       await client.close()
 
       // No header named: everyone is the proxy. Said by the boot, once, and not again by the

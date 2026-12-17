@@ -231,7 +231,7 @@ describe('an API key', () => {
     })
     // Through the proxy beside the site, which names the visitor.
     const from = (address: string | null) =>
-      fromConnection('10.0.0.1', () =>
+      fromConnection('127.0.0.1', () =>
         call(kernel, '/orders', key, { headers: address ? { 'x-real-ip': address } : {} }),
       )
     expect((await from('1.2.3.9')).status).toBe(200)
@@ -251,7 +251,7 @@ describe('an API key', () => {
     // the proxy's, and the proxy is on that network: taken for the visitor's address, it
     // would let in everyone who comes through the proxy.
     const through = (kernel: Kernel, key: string, headers: Record<string, string> = {}) =>
-      fromConnection('10.0.0.5', () => call(kernel, '/orders', key, { headers }))
+      fromConnection('127.0.0.1', () => call(kernel, '/orders', key, { headers }))
 
     // The site trusts a proxy and nobody named its header: nothing says who the visitor is.
     const logger = memoryLogger()
@@ -308,13 +308,13 @@ describe('an API key', () => {
       forwardedFor === null
         ? call(forwarded.kernel, '/orders', forwarded.key, { headers })
         : fromConnection(
-            '10.0.0.5',
+            '127.0.0.1',
             () => call(forwarded.kernel, '/orders', forwarded.key, { headers }),
             {
               forwardedFor,
             },
           )
-    expect((await filled({ 'x-forwarded-for': '10.0.0.5' }, false)).status).toBe(403)
+    expect((await filled({ 'x-forwarded-for': '127.0.0.1' }, false)).status).toBe(403)
     // A caller who writes the header at a proxy that passes nothing on arrives "without" too.
     expect((await filled({ 'x-forwarded-for': '1.2.3.9' }, false)).status).toBe(403)
     // Nobody noted how the request arrived (another runtime, the first request of a site whose
@@ -494,12 +494,12 @@ describe('a list that names this server or a private network', () => {
     // Behind a proxy that rests on the proxy setting its header, as the handbook says.
     const proxied = await madeBefore({ trustProxy: true, addressHeader: 'x-real-ip' })
     const through = (value: string) =>
-      from(proxied.kernel, proxied.key, '10.0.0.5', { 'x-real-ip': value })
+      from(proxied.kernel, proxied.key, '127.0.0.1', { 'x-real-ip': value })
     expect((await through('1.2.3.9')).status).toBe(200)
     expect((await through('1.2.3.10')).status).toBe(403)
     const forwarded = await madeBefore({ trustProxy: true, addressHeader: 'x-forwarded-for' })
     const sent = (value: string) =>
-      from(forwarded.kernel, forwarded.key, '10.0.0.5', { 'x-forwarded-for': value })
+      from(forwarded.kernel, forwarded.key, '127.0.0.1', { 'x-forwarded-for': value })
     expect((await sent('127.0.0.1, 1.2.3.9')).status).toBe(200)
     expect((await sent('1.2.3.9, 10.0.0.9')).status).toBe(403)
   })
@@ -514,7 +514,7 @@ describe('a list that names this server or a private network', () => {
     // Each address it came from, once a minute: a second one isn't hidden behind the first.
     expect(refusals(untold)).toEqual([
       expect.stringMatching(
-        /the request came from 127\.0\.0\.1, an address that isn’t the internet’s \(this server, a private network, or a range kept for another use\), and a key’s list takes addresses of the internet only\. If a proxy of yours is in front, that address is the proxy’s and not the visitor’s: set CMS_TRUST_PROXY=1 and name the header it writes with CMS_ADDRESS_HEADER\. If it is a caller on the server or its network, it uses a key without a list\./,
+        /the request came from 127\.0\.0\.1, an address that isn’t the internet’s \(this server, a private network, or a range kept for another use\), and a key’s list takes addresses of the internet only\. If a proxy of yours is in front, that address is the proxy’s and not the visitor’s: set CMS_TRUST_PROXY=1 for one on this machine, or to the addresses it connects from for one elsewhere, and name the header it writes with CMS_ADDRESS_HEADER\. If it is a caller on the server or its network, it uses a key without a list\./,
       ),
       expect.stringContaining(
         'the request came from 10.0.0.5, an address that isn’t the internet’s',
@@ -525,10 +525,10 @@ describe('a list that names this server or a private network', () => {
     // another reason, said in the same minute.
     const logger = memoryLogger()
     const proxied = await madeBefore({ trustProxy: true, addressHeader: 'x-real-ip', logger })
-    await from(proxied.kernel, proxied.key, '10.0.0.5', { 'x-real-ip': '127.0.0.1' })
-    await from(proxied.kernel, proxied.key, '10.0.0.5', { 'x-real-ip': '10.9.9.9' })
-    await from(proxied.kernel, proxied.key, '10.0.0.5')
-    await from(proxied.kernel, proxied.key, '10.0.0.5')
+    await from(proxied.kernel, proxied.key, '127.0.0.1', { 'x-real-ip': '127.0.0.1' })
+    await from(proxied.kernel, proxied.key, '127.0.0.1', { 'x-real-ip': '10.9.9.9' })
+    await from(proxied.kernel, proxied.key, '127.0.0.1')
+    await from(proxied.kernel, proxied.key, '127.0.0.1')
     expect(refusals(logger)).toEqual([
       expect.stringMatching(
         /the request came from 127\.0\.0\.1, an address that isn’t the internet’s \(this server, a private network, or a range kept for another use\), by the proxy’s header \(x-real-ip\), and a key’s list takes addresses of the internet only\. If that is a caller on the server or its network, it uses a key without a list\./,
@@ -548,7 +548,7 @@ describe('a list that names this server or a private network', () => {
       logger: crowded,
     })
     for (let n = 1; n <= 12; n++) {
-      await from(written.kernel, written.key, '10.0.0.5', { 'x-real-ip': `10.8.8.${n}` })
+      await from(written.kernel, written.key, '127.0.0.1', { 'x-real-ip': `10.8.8.${n}` })
     }
     expect(refusals(crowded)).toHaveLength(5)
     await from(written.kernel, written.key, '127.0.0.1')
@@ -630,7 +630,7 @@ describe('limits on keys', () => {
     const { key } = await make()
     const wrong = `otw_${'b'.repeat(43)}`
     const from = (address: string, sent: string) =>
-      fromConnection('10.0.0.1', () =>
+      fromConnection('127.0.0.1', () =>
         call(kernel, '/orders', sent, { headers: { 'x-real-ip': address } }),
       )
     for (let n = 0; n < 20; n++) expect((await from('5.6.7.7', wrong)).status).toBe(401)

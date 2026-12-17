@@ -1,11 +1,12 @@
-import { cp, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { readBounded } from '../read-bounded.ts'
 import type { ServeState } from './supervisor.ts'
 
 const EMPTY: ServeState = { current: null, releases: [], autoUpdate: 'off', lastCheck: null }
 
 export async function loadState(file: string): Promise<ServeState> {
-  const raw = await readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
+  const raw = await readBounded(file).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return null
     throw error
   })

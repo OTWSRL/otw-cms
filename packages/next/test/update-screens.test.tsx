@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { CannotInstall } from '../src/admin/screens/plugin-install'
 import { StaleServe } from '../src/admin/screen'
-import { ManualUpdates } from '../src/admin/screens/updates'
+import { ManualUpdates, ServeUpdates } from '../src/admin/screens/updates'
 import { updateOverview } from '../src/admin/update-overview'
 
 // The screens' modules reach the site's kernel, which only a server may load.
@@ -85,6 +85,53 @@ describe('every admin screen of a site under cms serve', () => {
       '',
     )
     expect(notice(null)).toBe('')
+  })
+})
+
+describe('the Updates screen after a check that failed', () => {
+  it('claims nothing the check didn’t find, and still shows its warnings', () => {
+    // "The last check failed" stood beside "You have the latest version" and "Your plugins
+    // are all up to date": nothing was learnt (round eight's m3, finding 2).
+    const serving = {
+      ...kernel,
+      actionUrl: (plugin: string, name: string) => `/admin/action/${plugin}/${name}`,
+    } as unknown as Kernel
+    const note = 'This release is from before 1.26.0.'
+    const said = (error?: string) =>
+      text(
+        renderToStaticMarkup(
+          <ServeUpdates
+            kernel={serving}
+            overview={{
+              channel: 'serve',
+              database: 'postgres',
+              current: null,
+              releases: [],
+              autoUpdate: 'off',
+              lastCheck: {
+                at: '2026-12-17T09:00:00.000Z',
+                core: null,
+                plugins: [],
+                warnings: [note],
+                blockers: [],
+                ...(error ? { error } : {}),
+              },
+              job: null,
+            }}
+          />,
+        ),
+      )
+    const failed = said('npm didn’t answer in 60 seconds')
+    expect(failed).toContain('The last check failed')
+    expect(failed).not.toContain('latest version')
+    expect(failed).not.toContain('up to date')
+    expect(failed).toContain('You have OTW CMS 1.26.0.')
+    expect(failed).toContain(note)
+    // A check that answered says what it found.
+    const answered = said()
+    expect(answered).toContain('You have the latest version of OTW CMS 1.26.0.')
+    expect(answered).toContain('Your plugins are all up to date.')
+    expect(answered).toContain(note)
   })
 })
 

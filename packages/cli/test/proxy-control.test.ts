@@ -7,6 +7,7 @@ import {
   addressForList,
   addressHeaderName,
   fromConnection,
+  proxyTrust,
   readAddress,
   UNKNOWN_VISITOR,
 } from '@otwdesign/core'
@@ -18,6 +19,10 @@ import {
   proxyOptionsFromEnv,
   releaseAddressEnv,
 } from '../src/serve/proxy.ts'
+
+// A proxy of the operator's on their network, which `CMS_TRUST_PROXY` lists by its range:
+// `1` is this machine only (round eight's m2, finding 1).
+const LAN = proxyTrust(['10.0.0.0/8'])
 
 const servers: Server[] = []
 afterEach(async () => {
@@ -196,14 +201,21 @@ describe('what the proxy tells a release about who is asking', () => {
       expect(told['x-forwarded-for']).toBe(UNKNOWN_VISITOR)
       expect(told['x-forwarded-host']).toBe('shop.example')
       // The same from a proxy elsewhere the operator vouched for.
-      const far = forwardedHeaders({ host: 'shop.example', ...sent }, '10.0.0.5', true)
+      const far = forwardedHeaders(
+        { host: 'shop.example', ...sent },
+        '10.0.0.5',
+        true,
+        null,
+        false,
+        LAN,
+      )
       expect(far['x-real-ip']).toBe(UNKNOWN_VISITOR)
       expect(far['x-forwarded-for']).toBe(UNKNOWN_VISITOR)
     }
     // A vouched-for proxy's request that carries nothing at all is still that proxy's.
-    expect(forwardedHeaders({ host: 'shop.example' }, '10.0.0.5', true)['x-real-ip']).toBe(
-      UNKNOWN_VISITOR,
-    )
+    expect(
+      forwardedHeaders({ host: 'shop.example' }, '10.0.0.5', true, null, false, LAN)['x-real-ip'],
+    ).toBe(UNKNOWN_VISITOR)
   })
 
   it('names a caller on this machine or a private network as itself, which a release lets into nothing', () => {
@@ -297,7 +309,9 @@ describe('what the proxy tells a release about who is asking', () => {
     )
     // The same requests to a release of today, for what the rule takes away.
     expect(
-      forwardedHeaders({ 'x-real-ip': '1.2.3.9' }, '10.0.0.5', true, 'x-real-ip')['x-real-ip'],
+      forwardedHeaders({ 'x-real-ip': '1.2.3.9' }, '10.0.0.5', true, 'x-real-ip', false, LAN)[
+        'x-real-ip'
+      ],
     ).toBe('1.2.3.9')
   })
 
@@ -358,7 +372,7 @@ describe('what the proxy tells a release about who is asking', () => {
       peer: string,
       outerProxy: boolean,
       named: string | null,
-    ) => addressProblem({ ...host, ...headers }, peer, outerProxy, named)
+    ) => addressProblem({ ...host, ...headers }, peer, outerProxy, named, LAN)
 
     // A proxy on this machine, by any header proxies write, and none named.
     for (const header of [
@@ -405,6 +419,17 @@ describe('what the proxy tells a release about who is asking', () => {
       expect(problem({ 'x-forwarded-for': '1.2.3.7' }, peer, false, null), peer).toBe('undeclared')
       expect(problem({ 'x-real-ip': '1.2.3.7' }, peer, false, 'x-real-ip'), peer).toBe('undeclared')
     }
+    // Not a private network, though not the internet's either: 6to4 and Teredo carry its
+    // callers, and a range kept for another use is nobody's network (round eight's m3,
+    // finding 5).
+    for (const peer of ['2002:c000:201::1', '2001:0:4136:e378:8000:63bf:3fff:fdd2', '198.18.0.1']) {
+      expect(problem({ 'x-forwarded-for': '1.2.3.7' }, peer, false, null), peer).toBe('untrusted')
+    }
+    // Once a proxy is said to be in front, a private network it isn't listed for is a caller
+    // past it, never one more proxy to declare with `1`, which is set already.
+    expect(problem({ 'x-forwarded-for': '1.2.3.7' }, '172.20.0.9', true, 'x-forwarded-for')).toBe(
+      'untrusted',
+    )
     // From the internet nobody vouched for: a proxy's headers, named or not, are not read.
     expect(problem({ 'x-forwarded-for': '1.2.3.7' }, '5.6.7.4', false, null)).toBe('untrusted')
     expect(problem({ 'x-edge-ip': '1.2.3.7' }, '5.6.7.4', false, 'x-edge-ip')).toBe('untrusted')
@@ -419,16 +444,39 @@ describe('what the proxy tells a release about who is asking', () => {
     expect(addressProblemNotice('missing', '127.0.0.1', 'x-real-ip')).toContain(
       'without the header CMS_ADDRESS_HEADER names (x-real-ip)',
     )
-    expect(addressProblemNotice('untrusted', '5.6.7.4', null)).toContain(
-      'list its ranges in CMS_TRUST_PROXY in the environment of cms serve',
+    // What happened, never from where: a line that names a stranger's address, with advice
+    // to list the addresses a proxy connects from, leads to trusting the stranger (round
+    // eight's m1, m2, m3).
+    const untrusted = addressProblemNotice('untrusted', '5.6.7.4', null)
+    expect(untrusted).toContain(
+      'list the addresses and ranges it connects from in CMS_TRUST_PROXY in the environment of cms serve, from your network’s settings or as its provider publishes them, never an address read from a log',
     )
+    expect(untrusted).toContain(
+      'cms serve takes a proxy’s word from this machine, and from the addresses and ranges CMS_TRUST_PROXY lists',
+    )
+    expect(untrusted).not.toContain('5.6.7.4')
+    expect(untrusted).not.toContain('private networks')
     const undeclared = addressProblemNotice('undeclared', '172.19.0.3', null, ['x-real-ip', 'via'])
     expect(undeclared).toContain(
-      'a request from 172.19.0.3, a private network, carried a proxy’s headers (x-real-ip, via), and cms serve was not told of a proxy',
+      'a request from a private network carried a proxy’s headers (x-real-ip, via), and cms serve was not told of a proxy',
     )
-    expect(undeclared).toMatch(/CMS_TRUST_PROXY=1.*CMS_ADDRESS_HEADER/)
+    expect(undeclared).not.toContain('172.19.0.3')
+    // A proxy in another container is not this machine: `=1` would not take its word.
+    expect(undeclared).not.toContain('CMS_TRUST_PROXY=1')
+    expect(undeclared).toMatch(
+      /list the addresses it connects from in CMS_TRUST_PROXY.*CMS_ADDRESS_HEADER/,
+    )
     expect(undeclared).toContain(
       'If callers on that network reach cms serve directly, nothing needs doing.',
+    )
+    // Ten minutes on, how many, from however many addresses.
+    expect(
+      addressProblemNotice('untrusted', '5.6.7.4', null, [], {
+        requests: 40,
+        since: Date.UTC(2026, 11, 17, 9, 5),
+      }),
+    ).toMatch(
+      /^cms: 40 requests in the ten minutes from 09:05 UTC from a connection .* were counted as that connection/,
     )
     // No notice names a setting that is not there.
     for (const kind of ['unnamed', 'missing', 'untrusted', 'undeclared'] as const) {
@@ -458,7 +506,7 @@ describe('what the proxy tells a release about who is asking', () => {
       outerProxy: true,
       addressHeader: 'x-forwarded-for',
       notices: [
-        'cms: CMS_TRUST_PROXY: cms serve takes x-forwarded-for from connections from this machine and private networks (10.…, 172.16–31.…, 192.168.…, 100.64–127.…, fc00::/7, link-local); a connection from anywhere else is its own caller, whatever it carries, and one whose address isn’t known is nobody.',
+        'cms: CMS_TRUST_PROXY: cms serve takes x-forwarded-for from connections from this machine only; a connection from anywhere else is its own caller, whatever it carries, and one whose address isn’t known is nobody.',
       ],
     })
     // A proxy vouched for and no header named: said at start, before any request.
@@ -494,7 +542,7 @@ describe('what the proxy tells a release about who is asking', () => {
         'CMS_TRUST_PROXY lists what isn’t an address or a range, and is not read for it: nonsense',
       ),
       expect.stringContaining(
-        'takes cf-connecting-ip from connections from this machine and from 173.245.48.0/20, 2400:cb00::/32',
+        'takes cf-connecting-ip from connections from this machine and from 2 ranges (173.245.48.0/20, 2400:cb00::/32)',
       ),
     ])
     const sent = {
@@ -514,14 +562,27 @@ describe('what the proxy tells a release about who is asking', () => {
       expect(at(peer, cdn)['x-real-ip'], peer).toBe(peer)
       expect(at(peer, cdn)['x-forwarded-host'], peer).toBe('shop.example')
     }
-    // `1`: this machine and private networks are the proxy's; the internet is past it.
-    const lan = proxyOptionsFromEnv({
+    // `1`: this machine is the proxy's, and every other connection is past it, a private
+    // network's and a container engine's gateway included (round eight's m2, finding 1).
+    const beside = proxyOptionsFromEnv({
       CMS_TRUST_PROXY: '1',
       CMS_ADDRESS_HEADER: 'cf-connecting-ip',
     })
+    expect(at('127.0.0.1', beside)['x-real-ip']).toBe('1.2.3.9')
+    expect(at('::1', beside)['x-real-ip']).toBe('1.2.3.9')
+    for (const peer of ['10.0.0.5', '172.17.0.1', 'fd00::5', '5.6.7.8']) {
+      expect(at(peer, beside)['x-real-ip'], peer).toBe(peer)
+      expect(addressProblem(sent, peer, true, 'cf-connecting-ip', beside.trusts), peer).toBe(
+        'untrusted',
+      )
+    }
+    // A proxy on the network is listed by the range it connects from.
+    const lan = proxyOptionsFromEnv({
+      CMS_TRUST_PROXY: '10.0.0.0/8',
+      CMS_ADDRESS_HEADER: 'cf-connecting-ip',
+    })
     expect(at('10.0.0.5', lan)['x-real-ip']).toBe('1.2.3.9')
-    expect(at('5.6.7.8', lan)['x-real-ip']).toBe('5.6.7.8')
-    expect(addressProblem(sent, '5.6.7.8', true, 'cf-connecting-ip', lan.trusts)).toBe('untrusted')
+    expect(at('172.17.0.1', lan)['x-real-ip']).toBe('172.17.0.1')
     // A release from before 1.26.0 is never sent a CDN's word, nor the CDN for a visitor:
     // nobody, as for a proxy beside it (round six's k3, finding 1).
     expect(
@@ -562,7 +623,7 @@ describe('what the proxy tells a release about who is asking', () => {
 
   it('is what a proxy elsewhere says, once the operator has said one of theirs is in front', () => {
     const sent = { ...carried, 'x-forwarded-for': '1.2.3.7', 'x-real-ip': '1.2.3.7' }
-    const told = forwardedHeaders(sent, '10.0.0.5', true, 'x-real-ip')
+    const told = forwardedHeaders(sent, '10.0.0.5', true, 'x-real-ip', false, LAN)
     expect(told['x-real-ip']).toBe('1.2.3.7')
     expect(told['x-forwarded-for']).toBe('1.2.3.7')
     // Without that word a connection is its caller's own, from the internet or a private network.
@@ -616,12 +677,13 @@ describe('what the proxy tells a release about who is asking', () => {
     expect(warned).toEqual([expect.stringContaining('CMS_ADDRESS_HEADER names no header')])
   })
 
-  it('says a kind of problem at once, then by the addresses that sent the most', async () => {
-    // A stranger with many addresses took the window's places, and a second CDN edge of the
-    // operator's was never named (round six's K3-12, round seven's l3, finding 4).
+  it('says a kind of problem at once, then how many there were, never from where', async () => {
+    // A line that names an address is one a stranger can make it name; with advice to list
+    // what a proxy connects from, it leads the operator to trust the stranger (round eight's
+    // m1, m2, m3). However many addresses send, the line counts them.
     const live = await release('one')
     const warned: string[] = []
-    let clock = 1_000_000
+    let clock = Date.UTC(2026, 11, 17, 9, 5)
     let from = '5.6.7.1'
     const server = createProxy(() => live, {
       warn: (message) => warned.push(message),
@@ -640,22 +702,31 @@ describe('what the proxy tells a release about who is asking', () => {
       })
     await ask()
     expect(warned).toEqual([
-      expect.stringContaining('a request from 5.6.7.1 carried a proxy’s headers'),
+      expect.stringContaining(
+        'cms: a request from a connection cms serve takes no proxy’s word from carried a proxy’s headers',
+      ),
     ])
-    // The stranger's other addresses first, then the operator's own edge, sending most.
     for (let n = 2; n <= 6; n++) {
       from = `5.6.7.${n}`
       await ask()
     }
     from = '173.245.48.9'
     for (let n = 0; n < 8; n++) await ask()
-    expect(warned).toHaveLength(1)
+    // A private network with nobody vouched for: a kind of its own, said at once.
+    from = '10.0.0.5'
+    await ask()
+    expect(warned).toHaveLength(2)
+    expect(warned[1]).toContain('a request from a private network carried a proxy’s headers')
     clock += 10 * 60_000
     from = '5.6.7.1'
     await ask()
-    expect(warned).toHaveLength(2)
-    expect(warned[1]).toContain('14 requests carried a proxy’s headers')
-    expect(warned[1]).toContain('the most from 173.245.48.9 (8)')
+    expect(warned).toHaveLength(3)
+    expect(warned[2]).toContain(
+      'cms: 14 requests in the ten minutes from 09:05 UTC from a connection',
+    )
+    for (const line of warned) {
+      expect(line).not.toMatch(/5\.6\.7\.|173\.245|10\.0\.0\.5/)
+    }
   })
 
   it('asks for each request whether the release that answers is an older one', async () => {

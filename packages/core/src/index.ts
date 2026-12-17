@@ -35,11 +35,12 @@ export {
 } from './webhooks'
 export { createSafeFetch, PrivateAddressError } from './safe-fetch'
 export {
-  addressTally,
+  countedNotices,
+  countedWords,
   noticesByAddress,
-  type AddressTally,
+  type Counted,
+  type CountedNotices,
   type NoticesByAddress,
-  type Tallied,
 } from './notice-limit'
 export {
   isPrivateNetwork,

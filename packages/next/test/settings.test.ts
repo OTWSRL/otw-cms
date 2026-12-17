@@ -76,7 +76,7 @@ describe('proxySettings', () => {
         notices: [],
         // Said back at start, as what it is: no problem, and not at the level of one.
         told: [
-          'CMS_TRUST_PROXY: the site takes x-real-ip from connections from this machine and private networks (10.…, 172.16–31.…, 192.168.…, 100.64–127.…, fc00::/7, link-local); a connection from anywhere else is its own caller, whatever it carries, and one whose address isn’t known is nobody.',
+          'CMS_TRUST_PROXY: the site takes x-real-ip from connections from this machine only; a connection from anywhere else is its own caller, whatever it carries, and one whose address isn’t known is nobody.',
         ],
       })
     }
@@ -112,7 +112,7 @@ describe('proxySettings', () => {
       underServe: false,
       notices: [],
       told: [
-        'CMS_TRUST_PROXY: the site takes x-real-ip from connections from this machine and private networks (10.…, 172.16–31.…, 192.168.…, 100.64–127.…, fc00::/7, link-local); a connection from anywhere else is its own caller, whatever it carries, and one whose address isn’t known is nobody.',
+        'CMS_TRUST_PROXY: the site takes x-real-ip from connections from this machine only; a connection from anywhere else is its own caller, whatever it carries, and one whose address isn’t known is nobody.',
       ],
     })
     // And nothing is said of a site that is not there.
@@ -160,7 +160,7 @@ describe('proxySettings', () => {
       underServe: false,
       notices: [],
       told: [
-        'CMS_TRUST_PROXY: the site takes cf-connecting-ip from connections from this machine and from 173.245.48.0/20, 2400:cb00::/32; a connection from anywhere else is its own caller, whatever it carries, and one whose address isn’t known is nobody.',
+        'CMS_TRUST_PROXY: the site takes cf-connecting-ip from connections from this machine and from 2 ranges (173.245.48.0/20, 2400:cb00::/32); a connection from anywhere else is its own caller, whatever it carries, and one whose address isn’t known is nobody.',
       ],
     })
     // What isn't one is said and left out; with nothing left, no proxy is trusted.

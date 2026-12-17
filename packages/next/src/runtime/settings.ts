@@ -67,7 +67,7 @@ export interface ProxySettings {
   trustProxy: boolean
   /**
    * Where that proxy connects from, where `CMS_TRUST_PROXY` lists addresses and ranges instead
-   * of saying yes; unset, this machine and private networks (`ProxyTrust` in the core).
+   * of saying yes, beside this machine; unset, this machine only (`ProxyTrust` in the core).
    */
   trustedProxies?: string[]
   /** The header that proxy writes the visitor's address in, as typed (`CMS_ADDRESS_HEADER`). */
@@ -102,8 +102,8 @@ export function proxySettings(env: Env): ProxySettings {
   if (unread.length > 0) {
     notices.unshift(
       trusted
-        ? `CMS_TRUST_PROXY lists what isn’t an address or a range, and is not read for it: ${unread.join(', ').slice(0, 120)}.`
-        : `CMS_TRUST_PROXY holds “${typed.slice(0, 20)}”, which is not read as yes or as addresses: the site trusts no proxy. Behind a proxy you run, write CMS_TRUST_PROXY=1, or the addresses and ranges it connects from.`,
+        ? `CMS_TRUST_PROXY lists what isn’t an address or a range, and is not read for it: ${unread.join(', ').slice(0, 120)}.${unread.some((entry) => entry.includes('%')) ? ' An address with an interface (%eth0) is never one a connection is noted from: write it without.' : ''}`
+        : `CMS_TRUST_PROXY holds “${typed.slice(0, 20)}”, which is not read as yes or as addresses: the site trusts no proxy. For a proxy on this machine write CMS_TRUST_PROXY=1; for one elsewhere, the addresses and ranges it connects from.`,
     )
   }
   // Read for this one sentence, and for nothing the site does: a site that updated on

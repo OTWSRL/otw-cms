@@ -336,11 +336,21 @@ describe('a line that holds the word', () => {
     const found = ran.stdout
       .split('\n')
       .filter(Boolean)
-      .map((line) => /^\.\/lines\.txt:(\d+):/.exec(line)?.[1])
+      .map((line) => /^\.\/lines\.txt:(\d+)$/.exec(line)?.[1])
     // Every line it printed is of the one file: what is installed or built is left out.
     expect(found.every((at) => at !== undefined)).toBe(true)
     expect(found.map(Number)).toEqual(lines.flatMap((line, i) => (mentions(line) ? [i + 1] : [])))
     expect(found).toHaveLength(HOLD.length)
+  })
+
+  it('prints file and line only, as the list does: a line may hold a password', async () => {
+    // The search printed the .env lines the list refuses to show (round eight's m4,
+    // finding 7), where its output may end in a CI's log.
+    await write('.env', 'DATABASE_URL=postgres://cms:MARKER-1@db.example/cms\n')
+    await write('deploy.sh', 'TOKEN=MARKER-2 npx cms migrate\n')
+    const ran = spawnSync('sh', ['-c', SEARCH], { cwd: root, encoding: 'utf8' })
+    expect(ran.stdout.split('\n').filter(Boolean).sort()).toEqual(['./.env:1', './deploy.sh:1'])
+    expect(ran.stdout).not.toContain('MARKER')
   })
 
   it('takes no longer than a line is long', () => {

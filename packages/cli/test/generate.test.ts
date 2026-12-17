@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -453,6 +453,39 @@ export const dynamic = 'force-dynamic'
     await expect(stat(join(root, 'src/app/(site)/page.tsx'))).rejects.toThrow('ENOENT')
     await expect(stat(join(root, 'src/app/(site)/[...slug]'))).rejects.toThrow('ENOENT')
     expect(await readFile(old, 'utf8')).toContain('"mine"')
+  })
+
+  it('writes and removes nothing through a folder that leads outside the site', async () => {
+    // A repository's link in a route folder's place: generate wrote the managed files into
+    // the folder it led to, while saying it writes through no link (round eight's m4,
+    // finding 8).
+    const outside = await mkdtemp(join(tmpdir(), 'cms-outside-'))
+    try {
+      await symlink(outside, join(root, 'src', 'app', '(cms)'))
+      const site = join(outside, 'retired')
+      await mkdir(join(site, '[[...slug]]'), { recursive: true })
+      await writeFile(join(site, '[[...slug]]', 'page.tsx'), `${MARKER}\nold\n`)
+      await symlink(site, join(root, 'src', 'app', '(site)'))
+      const result = await statuses()
+      expect(result['src/app/(cms)/layout.tsx']).toBe('outside')
+      expect(result['src/app/(site)/[[...slug]]/page.tsx']).toBe('outside')
+      expect(result['src/app/(site)/page.tsx']).toBe('outside')
+      expect(result['src/cms/site.generated.ts']).toBe('written')
+      expect((await readdir(outside)).sort()).toEqual(['retired'])
+      expect(await readFile(join(site, '[[...slug]]', 'page.tsx'), 'utf8')).toBe(`${MARKER}\nold\n`)
+      // A link inside the site that stays inside it is the site's own.
+      await rm(join(root, 'src', 'app', '(cms)'))
+      await mkdir(join(root, 'shared'))
+      await symlink(join(root, 'shared'), join(root, 'src', 'app', '(cms)'))
+      expect((await statuses())['src/app/(cms)/layout.tsx']).toBe('written')
+      // So is one that leads nowhere: not written through.
+      await rm(join(root, 'src', 'app', '(cms)'))
+      await symlink(join(outside, 'nowhere'), join(root, 'src', 'app', '(cms)'))
+      expect((await statuses())['src/app/(cms)/layout.tsx']).toBe('outside')
+      expect((await readdir(outside)).sort()).toEqual(['retired'])
+    } finally {
+      await rm(outside, { recursive: true, force: true })
+    }
   })
 
   it('fails on invalid JSON without writing anything', async () => {

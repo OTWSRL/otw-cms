@@ -124,14 +124,14 @@ alike. Never `npx cms`: the package named `cms` on npm is someone else's.
   git-built hosts) the admin starts the site's `cms-update.yml` workflow, which opens a pull
   request. Otherwise the screen gives the commands. Needs `core.manage_updates`.
 - **Behind a reverse proxy** (nginx, Caddy), Next.js sees its own address, not the visitor's.
-  Set `CMS_TRUST_PROXY=1` so the admin trusts `X-Forwarded-Host` and `X-Forwarded-Proto`, or set
-  `SITE_URL` (the site address on Settings › General); until one is set, admin forms answer 403.
-  With `CMS_TRUST_PROXY`, name the one header the proxy writes each visitor's address in,
-  `CMS_ADDRESS_HEADER` (`x-forwarded-for`, `x-real-ip`): without it every visitor is counted as
-  the proxy and they share each rate limit. `cms serve` sets both for its releases, and reads
-  `CMS_ADDRESS_HEADER` itself for a proxy in front of it. Where nothing is in front, `CMS_DIRECT=1`
-  says so: until the site is told one or the other, an API key's allowed addresses can't name
-  this server or a private network, where an undeclared proxy would connect from.
+  Set `CMS_TRUST_PROXY` to where the proxy connects from (`1` for this machine, or its
+  addresses and ranges) so the admin trusts `X-Forwarded-Host` and `X-Forwarded-Proto` from it,
+  or set `SITE_URL` (the site address on Settings › General); until one is set, admin forms
+  answer 403. With `CMS_TRUST_PROXY`, name the one header the proxy writes each visitor's
+  address in, `CMS_ADDRESS_HEADER` (`x-forwarded-for`, `x-real-ip`): without it every visitor is
+  counted as the proxy and they share each rate limit. `cms serve` sets both for its releases,
+  and reads them itself for a proxy in front of it. An API key's allowed addresses are
+  addresses of the internet only: none of this server or a private network opens anything.
 - **Adding and removing plugins.** `cms plugin add @acme/forum` and `cms plugin remove` edit
   `package.json` and `cms.config.json`, install and regenerate. From the admin, Plugins › Add
   Plugin lists the packages tagged `otw-cms-plugin` on npm, or takes a package name, and Delete
@@ -638,8 +638,8 @@ methods. Payment webhooks verify their signatures and are idempotent.
   so a cookie on a request no browser vouched for can't act as its owner.
 - **Admin actions** require an `Origin` header matching the site (stricter than public routes),
   on top of `SameSite=Lax`. The site is the request's own origin, the site address setting, or,
-  with `CMS_TRUST_PROXY`, the forwarded host and protocol; forwarded headers are ignored
-  otherwise, since anyone can send them. Redirects only go to same-site paths.
+  with `CMS_TRUST_PROXY`, the forwarded host and protocol on the proxy's own connections;
+  forwarded headers are ignored otherwise, since anyone can send them. Redirects only go to same-site paths.
 - **`cms serve`'s control port**, which the admin uses to start updates, listens on loopback
   only and requires a random bearer token (compared in constant time) that it hands to the
   releases it starts. Starting an update needs `core.manage_updates`.

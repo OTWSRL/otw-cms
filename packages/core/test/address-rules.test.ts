@@ -217,22 +217,23 @@ describe('noting how a request arrived', () => {
       }
     }
     // Came without: the header by now is the framework's fill, and no proxy's word.
-    const bare = arrive('10.0.0.5', {})
+    // (Through a proxy beside the site: `CMS_TRUST_PROXY=1` takes this machine's word only.)
+    const bare = arrive('127.0.0.1', {})
     expect(bare.untold).toEqual({
-      address: '10.0.0.5',
+      address: '127.0.0.1',
       visitor: true,
       said: false,
       forwardedFor: false,
     })
     expect(bare.proxied).toEqual({
-      address: '10.0.0.5',
+      address: '127.0.0.1',
       visitor: false,
       said: false,
       forwardedFor: false,
     })
     // Came with one: the proxy's word is at its end.
-    const forwarded = arrive('::ffff:10.0.0.5', { 'x-forwarded-for': '6.6.6.6, 1.2.3.7' })
-    expect(forwarded.untold).toMatchObject({ address: '10.0.0.5', forwardedFor: true })
+    const forwarded = arrive('::ffff:127.0.0.1', { 'x-forwarded-for': '6.6.6.6, 1.2.3.7' })
+    expect(forwarded.untold).toMatchObject({ address: '127.0.0.1', forwardedFor: true })
     expect(forwarded.proxied).toEqual({
       address: '1.2.3.7',
       visitor: true,
@@ -355,11 +356,28 @@ describe('a site that knows no platform by its name', () => {
     await through({ 'x-real-ip': '1.2.3.8' })
     const said = logger.entries.filter((entry) => entry.message.includes('trusts no proxy'))
     expect(said).toHaveLength(1)
+    // What happened, never from where (round eight's m1, m2, m3).
     expect(said[0]!.message).toContain(
-      'A request arrived from 10.0.0.5, this machine or a private network, carrying a proxy’s headers (x-real-ip)',
+      'A request came from this machine or a private network carrying a proxy’s headers (x-real-ip)',
     )
-    expect(said[0]!.message).toContain('set CMS_TRUST_PROXY=1 and name the header it writes')
+    expect(said[0]!.message).not.toContain('10.0.0.5')
+    expect(said[0]!.message).toContain(
+      'set CMS_TRUST_PROXY=1 for one on this machine (nginx or Caddy beside the site), or to the addresses it connects from for one elsewhere',
+    )
     expect(said[0]!.message).toContain('If nothing of yours is in front, nothing needs doing.')
+    // A caller of the internet through 6to4 or Teredo, or from a range kept for another use,
+    // is neither this machine nor a private network: nothing to say (round eight's m3,
+    // finding 5, the site's twin).
+    const far = memoryLogger()
+    const elsewhere = await bootKernel({ plugins: [shop], logger: far })
+    for (const caller of [
+      '2002:c000:201::1',
+      '2001:0:4136:e378:8000:63bf:3fff:fdd2',
+      '198.18.0.1',
+    ]) {
+      await fromConnection(caller, () => get(elsewhere, null, { 'x-real-ip': '1.2.3.7' }))
+    }
+    expect(far.entries.filter((entry) => entry.message.includes('trusts no proxy'))).toEqual([])
   })
 })
 
@@ -398,10 +416,12 @@ describe('a site that trusts a proxy', () => {
       kernel.handleApi(new Request(`${ORIGIN}/api/p/shop${path}`, { headers })),
     )
 
-  it('takes its word from this machine and private networks, and a caller from the internet as itself', async () => {
+  it('takes its word from this machine only, and every other caller as itself', async () => {
     // A port reached past the proxy (a Docker port published to everyone, an environment
     // file carried to a server of one's own): the header is the caller's to write there
-    // (round six's K2-2 and K2-3).
+    // (round six's K2-2 and K2-3). A private network is no exception: a container engine
+    // hands every caller of a published port to the site from its gateway (round eight's m2,
+    // finding 1).
     const logger = memoryLogger()
     const kernel = await bootKernel({
       plugins: [shop],
@@ -416,18 +436,22 @@ describe('a site that trusts a proxy', () => {
       allowedAddresses: ['1.2.3.9'],
     })
     const keyed = { authorization: `Bearer ${key}` }
-    // Through the proxy, beside the site or on the network: the visitor it names.
+    // Through the proxy beside the site: the visitor it names.
     expect((await get(kernel, '127.0.0.1', { ...keyed, 'x-real-ip': '1.2.3.9' })).status).toBe(200)
-    expect((await get(kernel, '10.0.0.5', { ...keyed, 'x-real-ip': '1.2.3.9' })).status).toBe(200)
-    // Straight from the internet, naming the office: the caller's own address, refused.
-    expect((await get(kernel, '5.6.7.8', { ...keyed, 'x-real-ip': '1.2.3.9' })).status).toBe(403)
-    // Nor from 6to4 or Teredo, which carry visitors of the internet though they aren't public
-    // addresses themselves (round seven's l2, finding 3).
-    for (const tunnelled of ['2002:c000:201::1', '2001:0:4136:e378:8000:63bf:3fff:fdd2']) {
-      expect(
-        (await get(kernel, tunnelled, { ...keyed, 'x-real-ip': '1.2.3.9' })).status,
-        tunnelled,
-      ).toBe(403)
+    expect((await get(kernel, '::1', { ...keyed, 'x-real-ip': '1.2.3.9' })).status).toBe(200)
+    // From anywhere else, naming the office: the caller's own address, refused. A private
+    // network, an engine's gateway, 6to4 and Teredo included (round seven's l2, finding 3).
+    for (const caller of [
+      '10.0.0.5',
+      '172.17.0.1',
+      'fd00::5',
+      '5.6.7.8',
+      '2002:c000:201::1',
+      '2001:0:4136:e378:8000:63bf:3fff:fdd2',
+    ]) {
+      expect((await get(kernel, caller, { ...keyed, 'x-real-ip': '1.2.3.9' })).status, caller).toBe(
+        403,
+      )
     }
     // The office itself, straight: its own address, let in.
     expect((await get(kernel, '1.2.3.9', keyed)).status).toBe(200)
@@ -437,31 +461,35 @@ describe('a site that trusts a proxy', () => {
     expect([await stranger(1), await stranger(2), await stranger(3)].map((r) => r.status)).toEqual([
       200, 200, 429,
     ])
-    // And said, naming the connection, which no request chooses.
+    // And said at once, from where never: an address a line names is one a stranger can make
+    // it name, and its advice would lead to trusting the stranger (round eight's m1, m2, m3).
     const said = logger.entries.filter((entry) =>
-      entry.message.includes('takes only from its proxy’s connections'),
+      entry.message.includes(
+        'from a connection the site takes no proxy’s word from carried x-real-ip',
+      ),
     )
     expect(said).toHaveLength(1)
-    expect(said[0]!.message).toContain('A request from 5.6.7.8 carried x-real-ip')
-    expect(said[0]!.message).toContain('list its ranges in CMS_TRUST_PROXY')
-    // The operator's own unlisted CDN, which carries most requests, is named in the next
-    // window's line however many others came first (round seven's l2, finding 2).
+    expect(said[0]!.message).toMatch(/^A request from a connection/)
+    expect(said[0]!.message).toContain('the site takes it from this machine only')
+    expect(said[0]!.message).toContain('never an address read from a log')
+    // Ten minutes on: how many, never from where, however many addresses sent them.
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() })
     try {
-      for (const stranger of ['5.6.7.9', '5.6.7.10', '5.6.7.11', '5.6.7.12', '5.6.7.13']) {
-        await get(kernel, stranger, { 'x-real-ip': '1.2.3.4' }, '/limited')
-      }
       for (let n = 0; n < 12; n++) {
         await get(kernel, '173.245.48.9', { 'x-real-ip': '1.2.3.4' }, '/limited')
       }
       vi.setSystemTime(Date.now() + 600_000)
-      await get(kernel, '5.6.7.8', { 'x-real-ip': '1.2.3.4' }, '/limited')
+      await get(kernel, '5.6.7.13', { 'x-real-ip': '1.2.3.4' }, '/limited')
     } finally {
       vi.useRealTimers()
     }
-    const summary = logger.entries.filter((entry) => entry.message.startsWith('In the ten minutes'))
-    expect(summary).toHaveLength(1)
-    expect(summary[0]!.message).toContain('the most from 173.245.48.9 (12)')
+    const later = logger.entries.filter((entry) =>
+      /^\d+ requests in the ten minutes/.test(entry.message),
+    )
+    expect(later).toHaveLength(1)
+    for (const entry of logger.entries.filter((each) => each.message.includes('no proxy’s word'))) {
+      expect(entry.message).not.toMatch(/\b(5\.6\.7|173\.245|10\.0\.0|172\.17)\./)
+    }
   })
 
   it('says a caller past the proxy where a key’s list is asked, with no limit anywhere', async () => {
@@ -482,12 +510,15 @@ describe('a site that trusts a proxy', () => {
     })
     await get(kernel, '5.6.7.8', { authorization: `Bearer ${key}`, 'x-real-ip': '1.2.3.9' })
     const said = logger.entries.filter((entry) =>
-      entry.message.includes('takes only from its proxy’s connections'),
+      entry.message.includes('takes no proxy’s word from'),
     )
     expect(said.map((entry) => entry.message)).toEqual([
-      expect.stringContaining('A request from 5.6.7.8 carried x-real-ip'),
+      expect.stringContaining(
+        'A request from a connection the site takes no proxy’s word from carried x-real-ip',
+      ),
     ])
-    expect(said[0]!.message).toContain('this machine and private networks')
+    expect(said[0]!.message).not.toContain('5.6.7.8')
+    expect(said[0]!.message).toContain('this machine only')
   })
 
   it('takes no word from a connection nobody noted: its visitor is unknown', async () => {
@@ -524,7 +555,7 @@ describe('a site that trusts a proxy', () => {
     expect(said).toContain('Run the site on Node.js’s own server')
     // The office itself, through the proxy: let in.
     expect(
-      (await get(kernel, '10.0.0.5', { authorization: `Bearer ${key}`, 'x-real-ip': '1.2.3.9' }))
+      (await get(kernel, '127.0.0.1', { authorization: `Bearer ${key}`, 'x-real-ip': '1.2.3.9' }))
         .status,
     ).toBe(200)
   })
@@ -569,6 +600,76 @@ describe('a site that trusts a proxy', () => {
     expect((await get(kernel, '5.6.7.8', asOffice)).status).toBe(403)
   })
 
+  it('says why a post from a connection nobody noted is refused, and what puts it right', async () => {
+    // A runtime that notes no connection (Bun's), or a site whose instrumentation doesn't
+    // call register(): no proxy's word is taken for the site's own address, and every form
+    // fails. Core's forms have no rate limit, so this line is the only one (round eight's m3).
+    const logger = memoryLogger()
+    const kernel = await bootKernel({
+      plugins: [shop],
+      trustProxy: true,
+      addressHeader: 'x-real-ip',
+      logger,
+    })
+    const post = () =>
+      kernel.handleApi(
+        new Request('http://10.0.0.9:3000/api/p/shop/note', {
+          method: 'POST',
+          headers: {
+            origin: 'https://shop.example',
+            'x-forwarded-host': 'shop.example',
+            'x-forwarded-proto': 'https',
+            'x-real-ip': '1.2.3.9',
+          },
+        }),
+      )
+    expect((await post()).status).toBe(403)
+    expect((await post()).status).toBe(403)
+    const said = logger.entries.filter((entry) =>
+      entry.message.includes('refused as not from one of the site’s own pages'),
+    )
+    expect(said).toHaveLength(1)
+    expect(said[0]!.message).toContain('the connection’s own address isn’t known here')
+    expect(said[0]!.message).toContain('as Bun’s doesn’t')
+    expect(said[0]!.message).toContain(
+      'Set SITE_URL to the site’s address, or run the site on Node.js’s own server',
+    )
+    // Not said as a request counted with the proxy: it was counted as nobody.
+    expect(
+      logger.entries.filter((entry) => entry.message.includes('counted a request as the proxy')),
+    ).toEqual([])
+  })
+
+  it('says a caller past the proxy by X-Forwarded-For only where the request arrived with one', async () => {
+    // The framework fills X-Forwarded-For in on every request that came without one: that
+    // is no caller's word, and nothing to say (round eight's m3, finding 7).
+    const logger = memoryLogger()
+    const kernel = await bootKernel({
+      plugins: [shop],
+      trustProxy: true,
+      addressHeader: 'x-forwarded-for',
+      logger,
+    })
+    const arrive = (forwardedFor: boolean, sent: string) =>
+      fromConnection(
+        '5.6.7.8',
+        () =>
+          kernel.handleApi(
+            new Request(`${ORIGIN}/api/p/shop/limited`, { headers: { 'x-forwarded-for': sent } }),
+          ),
+        { forwardedFor },
+      )
+    const pastProxy = () =>
+      logger.entries.filter((entry) => entry.message.includes('takes no proxy’s word from carried'))
+    // Came without: the header is the framework's fill, the connection's own address.
+    await arrive(false, '5.6.7.8')
+    expect(pastProxy()).toEqual([])
+    // Came with one: a caller's word, past the proxy.
+    await arrive(true, '1.2.3.9')
+    expect(pastProxy()).toHaveLength(1)
+    expect(pastProxy()[0]!.message).toContain('carried x-forwarded-for')
+  })
+
   it('says why a post from an unlisted proxy on the internet is refused as another site’s', async () => {
     // A CDN in front with nothing of the operator's between, CMS_TRUST_PROXY=1 and no Site
     // address: its word for the site's address isn't taken, so the page is another site's.
@@ -596,14 +697,49 @@ describe('a site that trusts a proxy', () => {
       logger,
     })
     expect((await post(told, '127.0.0.1')).status).toBe(201)
+    // Refused for what it is, from the proxy whose word is taken: another site's page, and
+    // nothing to say of the proxy (round eight's m1, finding 4: C03).
+    const foreign = await fromConnection('127.0.0.1', () =>
+      told.handleApi(
+        new Request('http://10.0.0.9:3000/api/p/shop/note', {
+          method: 'POST',
+          headers: {
+            origin: 'https://evil.example',
+            'x-forwarded-host': 'shop.example',
+            'x-forwarded-proto': 'https',
+          },
+        }),
+      ),
+    )
+    expect(foreign.status).toBe(403)
+    // From past the proxy, carrying no proxy's word: a page of another site, posted straight
+    // to the port. Nothing a proxy could put right (C04).
+    const straight = await fromConnection('5.6.7.8', () =>
+      told.handleApi(
+        new Request('http://10.0.0.9:3000/api/p/shop/note', {
+          method: 'POST',
+          headers: { origin: 'https://evil.example' },
+        }),
+      ),
+    )
+    expect(straight.status).toBe(403)
+    expect(
+      logger.entries.filter((entry) =>
+        entry.message.includes('refused as not from one of the site’s own pages'),
+      ),
+    ).toEqual([])
     expect((await post(told, '173.245.48.9')).status).toBe(403)
     const said = logger.entries.filter((entry) =>
-      entry.message.includes('was refused as from another site'),
+      entry.message.includes('refused as not from one of the site’s own pages'),
     )
     expect(said).toHaveLength(1)
-    expect(said[0]!.message).toContain('A post from 173.245.48.9 was refused')
-    expect(said[0]!.message).toContain('x-forwarded-host, x-forwarded-proto, x-real-ip')
-    expect(said[0]!.message).toContain('list its ranges in CMS_TRUST_PROXY, or set SITE_URL')
+    expect(said[0]!.message).toContain('A post was refused as not from one of the site’s own pages')
+    expect(said[0]!.message).toContain('Set SITE_URL to the site’s address')
+    expect(said[0]!.message).toContain(
+      'list the addresses and ranges it connects from in CMS_TRUST_PROXY',
+    )
+    // From where, never: the CDN's address is the operator's to take from its provider.
+    expect(said[0]!.message).not.toContain('173.245.48.9')
     // A form, as core's are: said for it too (a site of its own, so it is the first).
     const formLogger = memoryLogger()
     const formSite = await bootKernel({
@@ -630,7 +766,7 @@ describe('a site that trusts a proxy', () => {
     expect(form.status).toBe(403)
     expect(
       formLogger.entries.filter((entry) =>
-        entry.message.includes('A post from 2400:cb00::9 was refused'),
+        entry.message.includes('refused as not from one of the site’s own pages'),
       ),
     ).toHaveLength(1)
     // A form posted with no Origin at all passes the door and is refused by the action's own
@@ -658,9 +794,9 @@ describe('a site that trusts a proxy', () => {
     expect(noOrigin.status).toBe(403)
     expect(
       formLogger.entries.filter((entry) =>
-        entry.message.includes('A post from 2400:cb00::10 was refused'),
+        entry.message.includes('refused as not from one of the site’s own pages'),
       ),
-    ).toHaveLength(1)
+    ).toHaveLength(2)
     // Listed by its range, the CDN's word is taken, and nothing is said.
     const listed = memoryLogger()
     const ranged = await bootKernel({

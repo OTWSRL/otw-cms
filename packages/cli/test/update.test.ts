@@ -7,7 +7,6 @@ import { MARKER } from '../src/generate.ts'
 import { COMMAND_PATH, launcherLines } from '../src/launcher.ts'
 import {
   installOwed,
-  namesPlugin,
   nextSpec,
   oweInstall,
   repairsSaid,
@@ -20,6 +19,7 @@ import {
   resolveTargets,
   settleInstall,
   updateCommitMessage,
+  updateFiles,
   writeChanges,
   writeConfig,
   writeManifest,
@@ -408,6 +408,31 @@ describe('npmView', () => {
     }
     await expect(npmView('/s', offline)('x', '1.0.0')).rejects.toThrow('spawn npm ENOENT')
   })
+
+  it('gives up on a registry that doesn’t answer, and ends npm', { timeout: 15_000 }, async () => {
+    // npm's own timeouts and retries held a check, and with it every Update and Roll back,
+    // for sixteen minutes (round eight's m3, finding 9). A real process, ended for real.
+    const dir = await mkdtemp(join(tmpdir(), 'cms-view-'))
+    try {
+      const pidFile = join(dir, 'pid')
+      const hanging = join(dir, 'npm')
+      await writeFile(hanging, `#!/bin/sh\necho $$ > "${pidFile}"\nexec sleep 30\n`, {
+        mode: 0o755,
+      })
+      const { execFile } = await import('node:child_process')
+      const { promisify } = await import('node:util')
+      const real = promisify(execFile)
+      const started = Date.now()
+      await expect(
+        npmView(dir, (_file, args, options) => real(hanging, args, options), 2_000)('x', '1.0.0'),
+      ).rejects.toThrow('npm didn’t answer in 2 seconds')
+      expect(Date.now() - started).toBeLessThan(8_000)
+      const pid = Number(await readFile(pidFile, 'utf8'))
+      expect(() => process.kill(pid, 0)).toThrow()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('updateCommitMessage', () => {
@@ -575,6 +600,19 @@ describe('writeChanges', () => {
       "const COMMAND = 'node_modules/@otwdesign/cli/bin/cms.js'",
     )
     expect(await build()).toBe('node cms.mjs generate && next build')
+    // This program's own launcher, naming a workspace's install above: kept as it is, its
+    // line included, while the scripts are put right (m4's survivor U3, three rounds on).
+    await older()
+    const member = [
+      MARKER,
+      ...launcherLines('../../node_modules/@otwdesign/cli/bin/cms.js'),
+      '',
+    ].join('\n')
+    await writeFile(join(root, 'cms.mjs'), member)
+    expect(await writeManifest(root, [])).toEqual({ commandMoved: false, scripts: ['build'] })
+    expect(await readFile(join(root, 'cms.mjs'), 'utf8')).toBe(member)
+    expect(await build()).toBe('node cms.mjs generate && next build')
+    await rm(join(root, 'cms.mjs'))
     // The owner's own file of that name: left as it is, and so is the script, which would
     // otherwise start that file with the word `generate`.
     await older()
@@ -663,6 +701,98 @@ describe('writeChanges', () => {
     expect(await installOwed(root)).toBeNull()
     await settleInstall(root)
     expect(await installOwed(root)).toBeNull()
+  })
+
+  it('reads the note only as a file of its own, small, and writes it through no link', async () => {
+    // A repository can commit that path (`git add -f`), and an install keeps it (round
+    // eight's m4, finding 2): a link to /dev/zero there brought a machine down.
+    const note = join(root, 'node_modules', '.cache', 'otw-cms', 'install-owed')
+    await mkdir(join(note, '..'), { recursive: true })
+    const outside = await mkdtemp(join(tmpdir(), 'cms-outside-'))
+    try {
+      await writeFile(join(outside, 'any'), 'owed: {"kind":"update","commit":false}\n')
+      await symlink(join(outside, 'any'), note)
+      await expect(installOwed(root)).rejects.toThrow('install-owed is a link, and is not read')
+      await rm(note)
+      await symlink('/dev/zero', note)
+      await expect(installOwed(root)).rejects.toThrow('install-owed is a link, and is not read')
+      await rm(note)
+      await writeFile(note, `owed: ${'x'.repeat(1024)}`)
+      await expect(installOwed(root)).rejects.toThrow('more than the 1024 read here')
+      // Written: a link there is taken away, never written through, a dangling one included.
+      await rm(note)
+      await symlink(join(outside, 'made-by-the-note'), note)
+      await oweInstall(root, { kind: 'update', commit: false })
+      expect(await installOwed(root)).toEqual({ kind: 'update', commit: false })
+      expect(await readdir(outside)).toEqual(['any'])
+      // A folder on the way that is a link: neither written into nor read, nor settled.
+      await rm(join(root, 'node_modules', '.cache'), { recursive: true })
+      await symlink(outside, join(root, 'node_modules', '.cache'))
+      await mkdir(join(outside, 'otw-cms'))
+      await writeFile(join(outside, 'otw-cms', 'install-owed'), 'theirs\n')
+      await expect(oweInstall(root, { kind: 'update', commit: false })).rejects.toThrow(
+        'node_modules/.cache is not a folder (a link, say): the note of an owed install is kept in no other',
+      )
+      await expect(installOwed(root)).rejects.toThrow('node_modules/.cache is not a folder')
+      await settleInstall(root)
+      expect(await readFile(join(outside, 'otw-cms', 'install-owed'), 'utf8')).toBe('theirs\n')
+    } finally {
+      await rm(outside, { recursive: true, force: true })
+    }
+  })
+
+  it('names the update’s own changed files for a commit by hand, those deleted included', async () => {
+    // A workspace: the lockfile is the repository's, above the site.
+    const { execFileSync } = await import('node:child_process')
+    const git = (...args: string[]) =>
+      execFileSync(
+        'git',
+        [
+          '-c',
+          'user.name=t',
+          '-c',
+          'user.email=t@example.com',
+          '-c',
+          'commit.gpgsign=false',
+          ...args,
+        ],
+        { cwd: root, stdio: 'pipe' },
+      )
+    const site = join(root, 'apps', 'site')
+    const put = async (path: string, text: string) => {
+      await mkdir(join(path, '..'), { recursive: true })
+      await writeFile(path, text)
+    }
+    await put(join(site, 'package.json'), '{}\n')
+    await put(join(site, 'cms.config.json'), '{"plugins":["@acme/forum"]}\n')
+    await put(join(site, 'src', 'app', '(cms)', 'layout.tsx'), `${MARKER}\nold\n`)
+    await put(join(site, 'src', 'proxy.ts'), `${MARKER}\nproxy\n`)
+    await put(join(site, 'src', 'mine.ts'), 'mine\n')
+    await put(join(site, 'README.md'), 'readme\n')
+    await put(join(root, 'pnpm-lock.yaml'), 'old\n')
+    await put(join(root, 'apps', 'other', 'route.ts'), `${MARKER}\nother site\n`)
+    git('init', '--quiet')
+    git('add', '--all')
+    git('commit', '--quiet', '--message', 'site')
+    // The update's changes, and the owner's own beside them.
+    await writeFile(join(site, 'package.json'), '{"x":1}\n')
+    await writeFile(join(site, 'cms.config.json'), '{"plugins":[]}\n')
+    await writeFile(join(site, 'src', 'app', '(cms)', 'layout.tsx'), `${MARKER}\nnew\n`)
+    await put(join(site, 'src', 'app', '(cms)', 'admin', 'page.tsx'), `${MARKER}\nadded\n`)
+    await rm(join(site, 'src', 'proxy.ts'))
+    await rm(join(site, 'src', 'mine.ts'))
+    await writeFile(join(site, 'README.md'), 'mine\n')
+    await writeFile(join(site, '.npmrc'), '//registry.example/:_authToken=secret\n')
+    await writeFile(join(root, 'pnpm-lock.yaml'), 'new\n')
+    await writeFile(join(root, 'apps', 'other', 'route.ts'), `${MARKER}\nchanged\n`)
+    expect((await updateFiles(site)).sort()).toEqual([
+      '../../pnpm-lock.yaml',
+      'cms.config.json',
+      'package.json',
+      'src/app/(cms)/admin/page.tsx',
+      'src/app/(cms)/layout.tsx',
+      'src/proxy.ts',
+    ])
   })
 
   it('lists and unlists plugins apart from package.json, and touches nothing for an update', async () => {
@@ -954,18 +1084,5 @@ describe('the launcher an update writes for an older site', () => {
     expect(await readFile(join(site, 'cms.mjs'), 'utf8')).toBe(
       [MARKER, ...launcherLines(COMMAND_PATH), ''].join('\n'),
     )
-  })
-})
-
-describe('the name a plugin command is typed with', () => {
-  it('names the plugin as the plan would take it, even once the plugin is gone', () => {
-    // `plugin remove page-cache` typed again after the removal it names was finished: the
-    // plugin isn't installed any more, so it is matched by name alone (round seven's l4).
-    expect(namesPlugin('page-cache', '@otwdesign/plugin-page-cache')).toBe(true)
-    expect(namesPlugin(' @acme/forum ', '@acme/forum')).toBe(true)
-    expect(namesPlugin('forum', '@acme/forum')).toBe(true)
-    expect(namesPlugin('blog', '@acme/forum')).toBe(false)
-    expect(namesPlugin('plugin-page-cache', '@otwdesign/plugin-page-cache')).toBe(true)
-    expect(namesPlugin('acme', '@acme/forum')).toBe(false)
   })
 })

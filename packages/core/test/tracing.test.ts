@@ -410,27 +410,41 @@ describe('who a request comes from', () => {
   it('is what a trusted proxy says in the header the site names: X-Real-IP, or the last of X-Forwarded-For', async () => {
     const real = await listening({ trustProxy: true, addressHeader: 'X-Real-IP' })
     // The other header is whatever the visitor sent, and says nothing.
-    await from({ 'x-real-ip': '10.9.8.7', 'x-forwarded-for': '6.6.6.6, 1.2.3.7' }, '10.0.0.1')
-    await from({ 'x-forwarded-for': '6.6.6.6' }, '10.0.0.1')
-    expect(real.map((summary) => summary.ip)).toEqual(['10.9.8.7', '10.0.0.1'])
+    await from({ 'x-real-ip': '10.9.8.7', 'x-forwarded-for': '6.6.6.6, 1.2.3.7' }, '127.0.0.1')
+    await from({ 'x-forwarded-for': '6.6.6.6' }, '127.0.0.1')
+    expect(real.map((summary) => summary.ip)).toEqual(['10.9.8.7', '127.0.0.1'])
 
     const forwarded = await listening({ trustProxy: true, addressHeader: 'x-forwarded-for' })
     // The first address is whatever the visitor sent; the last is the one the proxy saw.
-    await from({ 'x-real-ip': '9.9.9.9', 'x-forwarded-for': '6.6.6.6, 5.6.7.4' }, '10.0.0.1')
-    await from({ 'x-forwarded-for': 'not an address' }, '10.0.0.1')
-    await from({ 'x-forwarded-for': '5.6.7.9:4711' }, '10.0.0.1')
+    await from({ 'x-real-ip': '9.9.9.9', 'x-forwarded-for': '6.6.6.6, 5.6.7.4' }, '127.0.0.1')
+    await from({ 'x-forwarded-for': 'not an address' }, '127.0.0.1')
+    await from({ 'x-forwarded-for': '5.6.7.9:4711' }, '127.0.0.1')
     // Nobody noted how this one arrived: its header may be the framework's own fill, or
     // anyone's, and is not read.
     await from({ 'x-forwarded-for': '5.6.7.77' }, undefined)
-    expect(forwarded.map((summary) => summary.ip)).toEqual(['5.6.7.4', '10.0.0.1', '5.6.7.9', null])
+    expect(forwarded.map((summary) => summary.ip)).toEqual([
+      '5.6.7.4',
+      '127.0.0.1',
+      '5.6.7.9',
+      null,
+    ])
   })
 
   it('is the connection’s own where it doesn’t come from the proxy, whatever it carries', async () => {
     // A port reached past the proxy: its caller is itself in the log too (round six's K2-2).
+    // `CMS_TRUST_PROXY=1` takes this machine's word only: a private network is past the proxy
+    // too (round eight's m2, finding 1: an engine's gateway hands every caller to the site).
     const lan = await listening({ trustProxy: true, addressHeader: 'x-real-ip' })
+    await from({ 'x-real-ip': '1.2.3.9' }, '127.0.0.1')
     await from({ 'x-real-ip': '1.2.3.9' }, '10.0.0.1')
+    await from({ 'x-real-ip': '1.2.3.9' }, '172.17.0.1')
     await from({ 'x-real-ip': '1.2.3.9' }, '5.6.7.8')
-    expect(lan.map((summary) => summary.ip)).toEqual(['1.2.3.9', '5.6.7.8'])
+    expect(lan.map((summary) => summary.ip)).toEqual([
+      '1.2.3.9',
+      '10.0.0.1',
+      '172.17.0.1',
+      '5.6.7.8',
+    ])
     // A CDN told by its ranges: its word, and a private network's no longer.
     const cdn = await listening({
       trustProxy: true,
@@ -449,22 +463,22 @@ describe('who a request comes from', () => {
     // The request arrives without the header and is noted; then the framework writes one into
     // the same headers, with the connection's address, before anything reads them.
     const arrived: Record<string, string> = { 'x-real-ip': '1.2.3.7' }
-    noteConnection(arrived, '10.0.0.1')
-    arrived['x-forwarded-for'] = '10.0.0.1'
+    noteConnection(arrived, '127.0.0.1')
+    arrived['x-forwarded-for'] = '127.0.0.1'
     await context.with(propagation.extract(context.active(), arrived), () =>
       request('/who', async () => {}, false),
     )
     // Whatever was written into the headers after the request arrived: what the note says of
     // its arrival decides, not what the header holds by now.
     const later: Record<string, string> = {}
-    noteConnection(later, '10.0.0.1')
+    noteConnection(later, '127.0.0.1')
     later['x-forwarded-for'] = '1.2.3.66'
     await context.with(propagation.extract(context.active(), later), () =>
       request('/who', async () => {}, false),
     )
     // One that arrived with the header: the proxy's word, at its end.
-    await from({ 'x-forwarded-for': '6.6.6.6, 1.2.3.8' }, '10.0.0.1')
-    expect(heard.map((summary) => summary.ip)).toEqual(['10.0.0.1', '10.0.0.1', '1.2.3.8'])
+    await from({ 'x-forwarded-for': '6.6.6.6, 1.2.3.8' }, '127.0.0.1')
+    expect(heard.map((summary) => summary.ip)).toEqual(['127.0.0.1', '127.0.0.1', '1.2.3.8'])
   })
 
   it('reads the proxy’s address from the end of X-Forwarded-For, however long a visitor made it', async () => {
@@ -474,10 +488,10 @@ describe('who a request comes from', () => {
     const chosen = ', 66.66.1.66'
     const sent = `${'1'.repeat(512 - chosen.length)}${chosen}`
     expect(sent).toHaveLength(512)
-    await from({ 'x-forwarded-for': `${sent}, 1.2.3.7` }, '10.0.0.1')
+    await from({ 'x-forwarded-for': `${sent}, 1.2.3.7` }, '127.0.0.1')
     // An "address" with a zone as long as one likes is none.
-    await from({ 'x-forwarded-for': `6.6.6.6, fe80::1%${'a'.repeat(15_000)}` }, '10.0.0.1')
-    expect(heard.map((summary) => summary.ip)).toEqual(['1.2.3.7', '10.0.0.1'])
+    await from({ 'x-forwarded-for': `6.6.6.6, fe80::1%${'a'.repeat(15_000)}` }, '127.0.0.1')
+    expect(heard.map((summary) => summary.ip)).toEqual(['1.2.3.7', '127.0.0.1'])
   })
 
   it('can come from a proxy’s header without trusting that proxy’s word for the site’s own address', async () => {

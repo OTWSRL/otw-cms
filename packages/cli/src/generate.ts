@@ -3,6 +3,7 @@ import {
   lstat,
   mkdir,
   readFile,
+  realpath,
   rename,
   rm,
   rmdir,
@@ -10,6 +11,7 @@ import {
   writeFile,
 } from 'node:fs/promises'
 import { dirname, join, posix, relative, resolve, sep } from 'node:path'
+import { readBounded } from './read-bounded.ts'
 import type { Brand } from '@otwdesign/core'
 import {
   COMMAND_PATH,
@@ -143,7 +145,7 @@ export function parseConfig(raw: unknown): CmsConfig {
 }
 
 export async function readConfig(path: string): Promise<CmsConfig> {
-  return parseConfig(JSON.parse(await readFile(path, 'utf8')))
+  return parseConfig(JSON.parse(await readBounded(path)))
 }
 
 export interface ManagedFile {
@@ -364,7 +366,15 @@ export function retiredFiles({ srcDir }: SiteLayout): { path: string; replacedBy
 }
 
 /** `own` is the site's file where a replaceable one would go; `removed`, a retired file. */
-export type FileStatus = 'written' | 'unchanged' | 'kept' | 'own' | 'removed' | 'not-a-file'
+export type FileStatus =
+  | 'written'
+  | 'unchanged'
+  | 'kept'
+  | 'own'
+  | 'removed'
+  | 'not-a-file'
+  /** Its folder leads outside the site (a link): nothing is written or removed through it. */
+  | 'outside'
 
 export interface GenerateResult {
   files: { path: string; status: FileStatus }[]
@@ -418,6 +428,31 @@ async function anyExists(root: string, paths: readonly string[]): Promise<boolea
   return false
 }
 
+/**
+ * Whether a file's folder is the site's own: where it, or the nearest part of it that is
+ * there, really is, under the site. A link on the way that leads outside, or nowhere, makes
+ * it not: written through, a managed file would land outside the site (round eight's m4,
+ * finding 8). `site` is the site's own real path.
+ */
+async function insideSite(site: string, folder: string): Promise<boolean> {
+  for (let dir = folder; ; dir = dirname(dir)) {
+    const real = await realpath(dir).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null
+      throw error
+    })
+    if (real !== null) return real === site || real.startsWith(site + sep)
+    // Not there, or a link that leads nowhere: never written through.
+    if (
+      await lstat(dir).then(
+        (found) => found.isSymbolicLink(),
+        () => false,
+      )
+    )
+      return false
+    if (dirname(dir) === dir) return false
+  }
+}
+
 async function readIfExists(path: string): Promise<string | null> {
   return readFile(path, 'utf8').catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return null
@@ -445,8 +480,20 @@ export async function generate({
     (await exists(join(cmsDir, 'templates.tsx'))) || (await exists(join(cmsDir, 'templates.ts')))
   const files: GenerateResult['files'] = []
   const clashing = new Set<string>()
+  const site = await realpath(root)
+  // Asked once a folder: most of the files share a few.
+  const asked = new Map<string, Promise<boolean>>()
+  const outside = async (target: string) => {
+    const folder = dirname(target)
+    if (!asked.has(folder)) asked.set(folder, insideSite(site, folder))
+    return !(await asked.get(folder))
+  }
   for (const retired of retiredFiles(layout)) {
     const target = join(root, ...retired.path.split('/'))
+    if (await outside(target)) {
+      files.push({ path: retired.path, status: 'outside' })
+      continue
+    }
     const existing = await readIfExists(target)
     if (existing === null) continue
     if (isManaged(existing)) {
@@ -461,7 +508,7 @@ export async function generate({
   if (proxy.length === 0) {
     const path = layout.srcDir ? `${layout.srcDir}/${PROXY_FILE}` : PROXY_FILE
     const target = join(root, ...path.split('/'))
-    if (isManaged(await readIfExists(target))) {
+    if (!(await outside(target)) && isManaged(await readIfExists(target))) {
       await unlink(target)
       files.push({ path, status: 'removed' })
     }
@@ -470,6 +517,10 @@ export async function generate({
   for (const managed of managedFiles(config, layout, admin, templates, proxy, command)) {
     if (clashing.has(managed.path)) continue
     const target = join(root, ...managed.path.split('/'))
+    if (await outside(target)) {
+      files.push({ path: managed.path, status: 'outside' })
+      continue
+    }
     // A link in a managed file's place is the site's own, wherever it leads: written
     // through, the file would land outside the site. So is a folder, or anything but a file.
     if (await notAFile(target)) {

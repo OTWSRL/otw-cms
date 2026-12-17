@@ -241,23 +241,55 @@ export function parseRange(
 }
 
 /**
- * A list of addresses and ranges (each one `parseRange()` reads) as one test of an address,
- * family by family: an IPv4 caller is matched by IPv4 ranges and by ranges written as IPv4
- * in IPv6 (`::ffff:10.0.0.0/104`); an IPv6 caller by IPv6 ranges only. (Node's own BlockList
- * matches every IPv4 address against an IPv6 range as wide as `::/96`: a CDN's `::/96`, or a
- * typing slip, would have made every IPv4 caller the proxy.)
+ * A range as the matcher takes it: IPv4, or IPv6, with a range written as IPv4 inside IPv6
+ * (`::ffff:10.0.0.0/104`, `0:0:0:0:0:ffff:a00:0/104`, any spelling) taken as the IPv4 range it
+ * is. `null` for what isn't a range, or names an interface (`fe80::1%eth0`), which no
+ * connection's noted address carries.
+ */
+export function rangeEntry(entry: string): { v4: boolean; bytes: Bytes; prefix: number } | null {
+  const parsed = parseRange(entry)
+  const bytes = parsed && bytesOf(parsed.address)
+  if (!parsed || !bytes) return null
+  if (bytes.v4) return { v4: true, bytes: bytes.bytes, prefix: parsed.prefix }
+  if (parsed.prefix >= 96 && within(bytes.bytes, V4_MAPPED, 96)) {
+    return { v4: true, bytes: bytes.bytes.slice(12), prefix: parsed.prefix - 96 }
+  }
+  return { v4: false, bytes: bytes.bytes, prefix: parsed.prefix }
+}
+
+/**
+ * Whether a range takes in much of the internet: one that holds a public address and is
+ * wider than an IPv4 /8 or an IPv6 /16, as the matcher reads it. A wholly private range
+ * (`fc00::/7`, `10.0.0.0/8`) never is.
+ */
+export function rangeTooWide(entry: string): boolean {
+  const range = rangeEntry(entry)
+  if (!range) return false
+  const address = range.v4 ? range.bytes.join('.') : formatV6(range.bytes)
+  if (rangeHasNoPublic(address, range.prefix)) return false
+  return range.v4 ? range.prefix < 8 : range.prefix < 16
+}
+
+/** IPv6 bytes written as an address `parseRange()` and the rest read back. */
+function formatV6(bytes: Bytes): string {
+  const groups: string[] = []
+  for (let i = 0; i < 16; i += 2) groups.push(((bytes[i]! << 8) | bytes[i + 1]!).toString(16))
+  return groups.join(':')
+}
+
+/**
+ * A list of addresses and ranges (each as `rangeEntry()` takes it) as one test of an address,
+ * family by family: an IPv4 caller is matched by IPv4 ranges, in whichever spelling they were
+ * written; an IPv6 caller by IPv6 ranges only. (Node's own BlockList matches every IPv4
+ * address against an IPv6 range as wide as `::/96`: a CDN's `::/96`, or a typing slip, would
+ * have made every IPv4 caller the proxy.)
  */
 export function rangeList(entries: readonly string[]): (address: string) => boolean {
   const v4: [Bytes, number][] = []
   const v6: [Bytes, number][] = []
   for (const entry of entries) {
-    const parsed = parseRange(entry)
-    const bytes = parsed && bytesOf(parsed.address)
-    if (!parsed || !bytes) continue
-    if (bytes.v4) v4.push([bytes.bytes, parsed.prefix])
-    else if (parsed.prefix >= 96 && within(bytes.bytes, V4_MAPPED, 96)) {
-      v4.push([bytes.bytes.slice(12), parsed.prefix - 96])
-    } else v6.push([bytes.bytes, parsed.prefix])
+    const range = rangeEntry(entry)
+    if (range) (range.v4 ? v4 : v6).push([range.bytes, range.prefix])
   }
   return (address) => {
     const parsed = bytesOf(address)

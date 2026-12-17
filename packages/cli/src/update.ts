@@ -1,10 +1,12 @@
 import { execFile } from 'node:child_process'
-import { access, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { constants } from 'node:fs'
+import { access, lstat, mkdir, open, realpath, rm, writeFile } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { readBounded, SITE_FILE_MAX } from './read-bounded.ts'
 import { promisify } from 'node:util'
 import { isPackageName, type Brand } from '@otwdesign/core'
 import semver from 'semver'
-import { MARKER } from './generate.ts'
+import { isManaged, MARKER } from './generate.ts'
 import {
   COMMAND_PATH,
   hasOwnInstall,
@@ -46,8 +48,15 @@ export type FetchVersions = (name: string, installed: string) => Promise<Packume
 type Runner = (
   file: string,
   args: string[],
-  options: { cwd: string },
+  options: { cwd: string; timeout: number; killSignal: NodeJS.Signals },
 ) => Promise<{ stdout: string }>
+
+/**
+ * How long one lookup may take. npm's own timeouts and retries wait about sixteen minutes for
+ * a registry that takes the connection and never answers, and a check holds the one job slot
+ * that Update and Roll back need: past this, npm is ended and the package is unreachable.
+ */
+export const VIEW_TIMEOUT_MS = 60_000
 
 type ViewEntry = Packument['versions'][string]
 
@@ -67,7 +76,11 @@ function npmError(error: unknown): string {
  * private and paid plugins, and their tokens. npm ships with Node, and pnpm and Bun read the same
  * file.
  */
-export function npmView(root: string, runner: Runner = run): FetchVersions {
+export function npmView(
+  root: string,
+  runner: Runner = run,
+  timeoutMs = VIEW_TIMEOUT_MS,
+): FetchVersions {
   return async (name, installed) => {
     // Every stable version, or from a prerelease on, to include its later prereleases. Not `*`:
     // npm resolves that to the latest version alone.
@@ -77,9 +90,15 @@ export function npmView(root: string, runner: Runner = run): FetchVersions {
       ;({ stdout } = await runner(
         'npm',
         ['view', `${name}@${range}`, 'version', 'peerDependencies', '--json'],
-        { cwd: root },
+        { cwd: root, timeout: timeoutMs, killSignal: 'SIGKILL' },
       ))
     } catch (error) {
+      if ((error as { killed?: boolean }).killed) {
+        throw new Error(
+          `npm didn’t answer in ${timeoutMs / 1000} seconds: the registry may be down or unreachable from the server.`,
+          { cause: error },
+        )
+      }
       throw new Error(npmError(error), { cause: error })
     }
     if (!stdout.trim()) return { name, versions: {} }
@@ -174,18 +193,6 @@ function coreSupport(
 }
 
 /** `commerce` for `@otwdesign/plugin-commerce`, `forum` for `@acme/forum`, `core` for the CMS's own packages. */
-/**
- * Whether `typed` names `plugin` as `resolveTargets()` would take it: the full name, a
- * first-party plugin's short name, or the last part of the name. For a command typed again
- * after the run it names was finished, when the plugin may already be gone.
- */
-export function namesPlugin(typed: string, plugin: string): boolean {
-  const name = typed.trim()
-  return (
-    name === plugin || `@otwdesign/plugin-${name}` === plugin || plugin.split('/').at(-1) === name
-  )
-}
-
 export function resolveTargets(site: SitePackages, names: readonly string[]): string[] {
   return names.map((name) => {
     if (name === 'core') return CORE_VERSION_FROM
@@ -393,7 +400,7 @@ interface PackageJson {
 async function installedManifest(root: string, name: string): Promise<string | null> {
   for (const folder of await installFolders(root)) {
     const file = join(folder, 'node_modules', ...name.split('/'), 'package.json')
-    const found = await readFile(file, 'utf8').catch(() => null)
+    const found = await readBounded(file).catch(() => null)
     if (found !== null) return found
   }
   return null
@@ -401,9 +408,9 @@ async function installedManifest(root: string, name: string): Promise<string | n
 
 /** What `planUpdate` needs from the site: specs, installed versions and the plugin list. */
 export async function readSitePackages(root: string): Promise<SitePackages> {
-  const manifest = JSON.parse(await readFile(join(root, 'package.json'), 'utf8')) as PackageJson
+  const manifest = JSON.parse(await readBounded(join(root, 'package.json'))) as PackageJson
   const specs = { ...manifest.devDependencies, ...manifest.dependencies }
-  const { plugins } = JSON.parse(await readFile(join(root, 'cms.config.json'), 'utf8')) as {
+  const { plugins } = JSON.parse(await readBounded(join(root, 'cms.config.json'))) as {
     plugins: string[]
   }
   const installed: Record<string, string> = {}
@@ -574,8 +581,14 @@ export function nextSpec(current: string, version: string): string {
  * file kept on Windows has `\r\n`) and its byte-order mark, where it has one. A change that
  * changes nothing writes nothing: a file is never touched to be told it was already right.
  */
+/**
+ * Changes a JSON file of the site's in place, keeping its style. Never through a link, which
+ * could lead outside the site: such a file is refused, read and written by itself alone
+ * (round eight's m4, finding 2). In place, not replaced: a file mounted on its own (a
+ * container's) can't be moved over.
+ */
 async function rewriteJson<T>(file: string, change: (json: T) => void): Promise<boolean> {
-  const read = await readFile(file, 'utf8')
+  const read = await readBounded(file, SITE_FILE_MAX, { follow: false })
   const mark = read.startsWith('\uFEFF') ? '\uFEFF' : ''
   const raw = read.slice(mark.length)
   const json = JSON.parse(raw) as T
@@ -587,8 +600,24 @@ async function rewriteJson<T>(file: string, change: (json: T) => void): Promise<
   // Windows line ends where every line has them; one stray `\r\n` in a file isn't its style.
   const lineEnd = raw.includes('\r\n') && !/(^|[^\r])\n/.test(raw) ? '\r\n' : '\n'
   const text = `${JSON.stringify(json, null, indent)}\n`
-  await writeFile(file, mark + (lineEnd === '\n' ? text : text.replaceAll('\n', lineEnd)))
+  await writeInPlace(file, mark + (lineEnd === '\n' ? text : text.replaceAll('\n', lineEnd)))
   return true
+}
+
+/** Writes a file that is there, never through a link put in its place since it was read. */
+async function writeInPlace(file: string, text: string): Promise<void> {
+  const handle = await open(
+    file,
+    constants.O_WRONLY | constants.O_TRUNC | (constants.O_NOFOLLOW ?? 0),
+  ).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ELOOP') throw new Error(`${file} is a link, and is not written.`)
+    throw error
+  })
+  try {
+    await handle.writeFile(text)
+  } finally {
+    await handle.close()
+  }
 }
 
 // As npm orders dependencies when it writes them.
@@ -642,10 +671,16 @@ export async function writeManifest(
     }
   })
   // Scripts rewritten to start `node cms.mjs` need the file there before the next
-  // `cms generate` would write it. Only where there was nothing: never through a link.
-  if (repairs.scripts.length > 0 && launcher === 'none') {
+  // `cms generate` would write it. Only where there is nothing, by the write itself: never
+  // over a launcher that is there (its line may name a workspace's install above), never
+  // through a link.
+  if (repairs.scripts.length > 0) {
     const text = [MARKER, ...launcherLines(command), ''].join('\n')
-    await writeFile(join(root, LAUNCHER_FILE), text, { flag: 'wx' })
+    await writeFile(join(root, LAUNCHER_FILE), text, { flag: 'wx' }).catch(
+      (error: NodeJS.ErrnoException) => {
+        if (error.code !== 'EEXIST') throw error
+      },
+    )
   }
   return repairs
 }
@@ -744,8 +779,15 @@ export async function install(root: string, manager: PackageManager): Promise<vo
  * The note is in `node_modules`, where tools keep what belongs to one install: it is in no
  * commit and no image, and goes with the folder. It says only that this program started
  * something; whether the install is whole is the package manager's to decide, by installing.
+ *
+ * A repository can commit that path all the same, and an install keeps it: the note is read
+ * only as a small file of its own and written through no link, in folders that are folders
+ * (round eight's m4, finding 2).
  */
-const OWED = ['node_modules', '.cache', 'otw-cms', 'install-owed']
+const OWED_FOLDERS = ['.cache', 'otw-cms'] as const
+const OWED_FILE = 'install-owed'
+/** The most a note holds: what this program writes is a fifth of it. */
+const OWED_MAX = 1024
 
 /** What an install is owed for, so that the run that finishes it can say and finish all of it. */
 export interface Owed {
@@ -761,13 +803,41 @@ export interface Owed {
 
 const OWED_LINE = 'owed: '
 
+/**
+ * The folder the note is in, each part of it a folder of its own below `node_modules`, made
+ * where `make` says so; `null` where it isn't there. `node_modules` itself is the install's,
+ * wherever it is.
+ */
+async function owedFolder(root: string, make: boolean): Promise<string | null> {
+  let folder = join(root, 'node_modules')
+  if (make) await mkdir(folder, { recursive: true })
+  for (const part of OWED_FOLDERS) {
+    folder = join(folder, part)
+    const found = await lstat(folder).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null
+      throw error
+    })
+    if (found === null) {
+      if (!make) return null
+      await mkdir(folder)
+    } else if (!found.isDirectory()) {
+      throw new Error(
+        `${relative(root, folder).split(sep).join('/')} is not a folder (a link, say): the note of an owed install is kept in no other. Delete it, then run the command again.`,
+      )
+    }
+  }
+  return folder
+}
+
 /** Notes that the site's files are about to change and an install is owed for them. */
 export async function oweInstall(root: string, owed: Owed): Promise<void> {
-  const note = join(root, ...OWED)
-  await mkdir(dirname(note), { recursive: true })
+  const note = join((await owedFolder(root, true))!, OWED_FILE)
+  // A link put there is taken away, never written through; a new file is made in its place.
+  await rm(note, { force: true })
   await writeFile(
     note,
     `cms update or cms plugin wrote this site's package.json at ${new Date().toISOString()}, and no install has finished since.\nnode cms.mjs update finishes it.\n${OWED_LINE}${JSON.stringify(owed)}\n`,
+    { flag: 'wx' },
   )
 }
 
@@ -776,7 +846,19 @@ export async function oweInstall(root: string, owed: Owed): Promise<void> {
  * (cut short, or an older one's) is an update's: the install is finished all the same.
  */
 export async function installOwed(root: string): Promise<Owed | null> {
-  const text = await readFile(join(root, ...OWED), 'utf8').catch(() => null)
+  const folder = await owedFolder(root, false)
+  if (folder === null) return null
+  const note = join(folder, OWED_FILE)
+  const text = await readBounded(note, OWED_MAX, { follow: false }).catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null
+      throw new Error(
+        error.message.replace(note, relative(root, note).split(sep).join('/')) +
+          ' Delete it, then run the command again.',
+        { cause: error },
+      )
+    },
+  )
   if (text === null) return null
   const line = text.split('\n').find((each) => each.startsWith(OWED_LINE))
   try {
@@ -799,14 +881,68 @@ export async function installOwed(root: string): Promise<Owed | null> {
   return { kind: 'update', commit: false }
 }
 
-/** An install finished: nothing is owed. */
+/** An install finished: nothing is owed. Never through a folder that isn't one. */
 export async function settleInstall(root: string): Promise<void> {
-  await rm(join(root, ...OWED), { force: true })
+  const folder = await owedFolder(root, false).catch(() => null)
+  if (folder !== null) await rm(join(folder, OWED_FILE), { force: true })
 }
 
 /** `--commit`'s message, which the GitHub workflow makes the pull request's title. */
 export function updateCommitMessage(brand: Brand, coreTarget: string | undefined): string {
   return coreTarget ? `Update ${brand.name} to ${coreTarget}` : `Update ${brand.name} plugins`
+}
+
+/**
+ * The update's own files that differ from the last commit, as `git add` takes them from the
+ * site (`UpdateIo.changed`): package.json and cms.config.json, the lockfile beside or above
+ * the site, and the site's files `cms generate` keeps, those it deleted included. Nothing of
+ * the owner's: a file is the update's by its name or by the line that marks it.
+ */
+export async function updateFiles(root: string): Promise<string[]> {
+  const git = (...args: string[]) => run('git', args, { cwd: root, maxBuffer: 16 * 1024 * 1024 })
+  const top = await realpath((await git('rev-parse', '--show-toplevel')).stdout.trim())
+  const site = await realpath(root)
+  const { stdout } = await git(
+    'status',
+    '--porcelain=v1',
+    '-z',
+    '--untracked-files=all',
+    '--no-renames',
+  )
+  const lockfiles = new Set(LOCKFILES.map(([file]) => file))
+  const found: string[] = []
+  for (const entry of stdout.split('\0')) {
+    if (entry.length < 4) continue
+    const path = entry.slice(3)
+    const full = join(top, path)
+    const fromSite = relative(site, full)
+    const folder = dirname(full)
+    const own =
+      fromSite === 'package.json' ||
+      fromSite === 'cms.config.json' ||
+      (lockfiles.has(basename(full)) && (site === folder || site.startsWith(folder + sep)))
+    const inSite = !fromSite.startsWith('..') && !isAbsolute(fromSite)
+    if (own || (inSite && (await keptByGenerate(git, full, path, entry.includes('D'))))) {
+      found.push(fromSite.split(sep).join('/'))
+    }
+  }
+  return found
+}
+
+/** Whether a file is one `cms generate` keeps: by its first line, or its last commit's. */
+async function keptByGenerate(
+  git: (...args: string[]) => Promise<{ stdout: string }>,
+  full: string,
+  path: string,
+  deleted: boolean,
+): Promise<boolean> {
+  const text = deleted
+    ? await git('show', `HEAD:${path}`).then(
+        ({ stdout }) => stdout,
+        () => null,
+      )
+    : await readBounded(full).catch(() => null)
+  return isManaged(text)
 }
 
 /** `--commit`: the change on its own branch, for hosts that build from git. */

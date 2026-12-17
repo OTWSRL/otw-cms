@@ -235,6 +235,9 @@ describe('the program itself', () => {
       expect(ran.stderr).not.toContain('already installed')
       expect(ran.status).toBe(0)
       expect(ran.stdout).toContain('cms: added @acme/forum.')
+      expect(ran.stdout).toContain(
+        'cms: that finished the earlier run, and nothing else was done: run `node cms.mjs plugin add @acme/forum` again for what it asks.',
+      )
       expect(JSON.parse(await readFile(join(site, 'cms.config.json'), 'utf8')).plugins).toEqual([
         '@acme/forum',
       ])
@@ -274,7 +277,7 @@ describe('the program itself', () => {
     return owed
   }
 
-  it('finishes a removal typed again by its short name, and stops there', async () => {
+  it('finishes an owed removal whatever is typed, and asks for that again', async () => {
     const site = await mkdtemp(join(tmpdir(), 'cms-owed-remove-'))
     try {
       await standIn(join(site, 'own-cli'))
@@ -283,10 +286,18 @@ describe('the program itself', () => {
         join(site, 'package.json'),
         JSON.stringify({ name: 'site', dependencies: { '@otwdesign/cli': 'file:own-cli' } }),
       )
-      await owe(site, { kind: 'remove', plugin: { name: '@acme/forum', to: '' }, commit: false })
-      // Typed as it was the first time: the short name, which the plan resolved then.
-      const ran = run(['plugin', 'remove', 'forum'], site, offline(site))
-      expect(ran.stdout).toContain('cms: removed @acme/forum.')
+      await owe(site, {
+        kind: 'remove',
+        plugin: { name: '@acme/page-cache', to: '' },
+        commit: false,
+      })
+      // Another plugin by a short name both could have: nothing is matched, nothing guessed
+      // (round eight's m4, finding 4).
+      const ran = run(['plugin', 'remove', 'page-cache'], site, offline(site))
+      expect(ran.stdout).toContain('cms: removed @acme/page-cache.')
+      expect(ran.stdout).toContain(
+        'run `node cms.mjs plugin remove page-cache` again for what it asks.',
+      )
       expect(ran.stderr).not.toContain('is not an installed plugin')
       expect(ran.status).toBe(0)
     } finally {
@@ -303,10 +314,13 @@ describe('the program itself', () => {
         join(site, 'package.json'),
         JSON.stringify({ name: 'site', dependencies: { '@otwdesign/cli': 'file:own-cli' } }),
       )
-      await owe(site, { kind: 'update', core: '1.26.0', commit: false })
-      const ran = run(['update'], site, offline(site))
+      await owe(site, { kind: 'update', commit: false })
+      // Typed now: another update than the one owed. It is asked for again, never dropped
+      // under "updated" (round eight's m4, finding 1).
+      const ran = run(['update', 'core'], site, offline(site))
       expect(ran.status).toBe(0)
       expect(ran.stdout).toContain('cms: updated.')
+      expect(ran.stdout).toContain('run `node cms.mjs update core` again for what it asks.')
       expect(ran.stdout).not.toMatch(/nothing to update|stays where it is/)
     } finally {
       await rm(site, { recursive: true, force: true })

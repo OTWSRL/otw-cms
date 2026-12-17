@@ -77,14 +77,15 @@ import {
   clientKey,
   currentConnection,
   fromUntoldProxy,
-  isNear,
+  isLoopback as isThisMachine,
   proxyTrust,
   proxyWords,
   readAddress,
   watchClientAddresses,
   type AddressRead,
 } from './client-address'
-import { addressTally, noticesByAddress } from './notice-limit'
+import { countedNotices, countedWords, noticesByAddress } from './notice-limit'
+import { isPrivateNetwork } from './public-address'
 import { addressHeaderName, addressNotices, NAME_THE_HEADER } from './tracing'
 import { imageAddress, imageFile, imageResponse, type ImageFile } from './image-files'
 import { AuthError, createAuthService, type AuthService } from './auth'
@@ -202,7 +203,7 @@ import { CORE_VERSION } from './version'
 
 /** Why a request's visitor is unknown where nobody noted its connection. */
 const UNNOTED =
-  'the connection’s own address isn’t known here (this runtime doesn’t say when a request starts, as Bun’s doesn’t, or the site’s own instrumentation doesn’t call the CMS’s register()), and no proxy’s word is taken from a connection that can’t be shown to be the proxy’s'
+  'the connection’s own address isn’t known here (this runtime doesn’t say when a request starts, as Bun’s doesn’t, the site’s own instrumentation doesn’t call the CMS’s register(), or the connection was reset before it was read), and no proxy’s word is taken from a connection that can’t be shown to be the proxy’s'
 /** What puts that right: no header does. */
 const RUN_ON_NODE =
   'Run the site on Node.js’s own server (next start, or a standalone build), with an instrumentation file that calls the CMS’s register() (see Hosting › Tracing).'
@@ -236,8 +237,8 @@ export interface KernelOptions {
    */
   trustProxy?: boolean
   /**
-   * Where that proxy connects from (`CMS_TRUST_PROXY`'s ranges); unset, this machine and
-   * private networks. Its word, for the visitor and for the site's own address, is taken from
+   * Where that proxy connects from (`CMS_TRUST_PROXY`'s ranges), beside this machine; unset,
+   * this machine only. Its word, for the visitor and for the site's own address, is taken from
    * those connections only: see `ProxyTrust`.
    */
   trustedProxies?: readonly string[]
@@ -724,9 +725,17 @@ async function boot(
   }
   const addressOf = (request: Request) =>
     readAddress(request.headers, addressFromProxy, addressHeader, trusts)
-  // The operator's lines that name where a request came from: once in ten minutes for each
-  // address, a few addresses at a time (`noticesByAddress()`).
-  const addressLines = noticesByAddress(600_000)
+  // The operator's lines about where requests come from say what happened and how often,
+  // never from where (`countedNotices()`): an address a line names is one a stranger can
+  // make it name, and the advice beside it would lead to trusting the stranger.
+  const addressLines = countedNotices(600_000)
+  // Whose word the site takes, as this site was told: said in the lines below.
+  const trustedWhere =
+    options.trustedProxies && options.trustedProxies.length > 0
+      ? `this machine and the ${options.trustedProxies.length === 1 ? 'range' : `${options.trustedProxies.length} ranges`} CMS_TRUST_PROXY lists`
+      : 'this machine'
+  const listItsAddresses =
+    'If a proxy of yours connects from elsewhere (another container, a load balancer, a CDN), list the addresses and ranges it connects from in CMS_TRUST_PROXY, from your network’s settings or as its provider publishes them, never an address read from a log (see Hosting › Reverse proxy).'
   /**
    * Said where an address decides something and the request looks as if a proxy nobody told
    * the site of had passed it on: it came from this machine or a private network carrying a
@@ -735,71 +744,69 @@ async function boot(
    * writes another is not seen here, and nothing is decided by this.
    */
   const sayUntoldProxy = (request: Request, read: AddressRead) => {
-    if (addressFromProxy || read.address === null || !isNear(read.address)) return
+    // This machine or a private network, as the line says: not 6to4, Teredo or a range kept for
+    // another use, which aren't the internet's either and carry its callers.
+    const { address } = read
+    if (addressFromProxy || address === null) return
+    if (!isThisMachine(address) && !isPrivateNetwork(address)) return
     const words = proxyWords(request.headers, read.forwardedFor, addressHeader)
-    if (!fromUntoldProxy(read, words) || !addressLines.say('untold', read.address)) return
+    if (!fromUntoldProxy(read, words)) return
+    const said = addressLines.see('untold')
+    if (!said) return
     logger.error(
-      `A request arrived from ${read.address}, this machine or a private network, carrying a proxy’s headers (${words.join(', ')}), and the site trusts no proxy. If a proxy of yours is in front (nginx, Caddy, a load balancer, a tunnel), every visitor is counted as that proxy and they share each rate limit: set CMS_TRUST_PROXY=1 and name the header it writes with CMS_ADDRESS_HEADER (see Hosting › Reverse proxy). If nothing of yours is in front, nothing needs doing.`,
+      `${countedWords(said, 'A request', 'requests')} came from this machine or a private network carrying a proxy’s headers (${words.join(', ')}), and the site trusts no proxy. If a proxy of yours is in front, every visitor is counted as that proxy and they share each rate limit: set CMS_TRUST_PROXY=1 for one on this machine (nginx or Caddy beside the site), or to the addresses it connects from for one elsewhere, and name the header it writes with CMS_ADDRESS_HEADER (see Hosting › Reverse proxy). If nothing of yours is in front, nothing needs doing.`,
     )
   }
+  // A request asked about twice (a key's list, then a limit) is one request in the count.
+  const counted = new WeakSet<Request>()
   /**
    * Said where a request reached a site that trusts a proxy from a connection that proxy's
    * word isn't taken from, carrying the header that names the visitor: a caller past the
-   * proxy, or a proxy of the operator's that connects from the internet (a CDN), whose ranges
-   * aren't listed. Names the connection's address, which no request chooses.
+   * proxy, or a proxy of the operator's that connects from elsewhere and isn't listed.
+   * `x-forwarded-for` counts only where the request arrived with it: the framework fills it
+   * in on every other.
    */
-  // Whose word the site takes, as this site was told: said in the lines below.
-  const trustedWhere =
-    options.trustedProxies && options.trustedProxies.length > 0
-      ? `this machine and the ranges CMS_TRUST_PROXY names (${options.trustedProxies.join(', ').slice(0, 120)})`
-      : 'this machine and private networks'
-  // Named by how many requests each address sent, so the operator's own unlisted CDN, which
-  // sends most of them, is named however many others came first (`addressTally()`).
-  const pastProxyLines = addressTally(600_000)
-  /** The addresses a window's requests came from, busiest first. */
-  const busiest = (most: [string, number][]) =>
-    most.map(([address, requests]) => `${address} (${requests})`).join(', ')
-  const pastProxyRemedy =
-    'If that is a proxy of yours that connects from the internet, such as a CDN, list its ranges in CMS_TRUST_PROXY (see Hosting › Reverse proxy).'
-  // A request asked about twice (a key's list, then a limit) is one request in the tally.
-  const tallied = new WeakSet<Request>()
   const sayPastProxy = (request: Request, read: AddressRead) => {
-    if (!read.pastProxy || read.address === null || !addressHeader) return
-    if (!request.headers.has(addressHeader) || tallied.has(request)) return
-    tallied.add(request)
-    const said = pastProxyLines.see('past proxy', read.address)
+    if (!read.pastProxy || !addressHeader || counted.has(request)) return
+    const carried =
+      addressHeader === 'x-forwarded-for'
+        ? read.forwardedFor === true
+        : request.headers.has(addressHeader)
+    if (!carried) return
+    counted.add(request)
+    const said = addressLines.see('past proxy')
     if (!said) return
     logger.error(
-      'first' in said
-        ? `A request from ${said.first} carried ${addressHeader}, which the site takes only from its proxy’s connections: ${trustedWhere}. It was counted as ${said.first} itself. ${pastProxyRemedy}`
-        : `In the ten minutes from ${new Date(said.summary.since).toISOString().slice(11, 16)} UTC, ${said.summary.requests} requests from connections the site takes no proxy’s word from (${trustedWhere} are its proxy’s) carried ${addressHeader}, the most from ${busiest(said.summary.most)}. Each was counted as its connection. ${pastProxyRemedy.replace('that is', 'one of them is')}`,
+      `${countedWords(said, 'A request', 'requests')} from a connection the site takes no proxy’s word from carried ${addressHeader}, and ${said.since === null ? 'was' : 'were'} counted as that connection: the site takes it from ${trustedWhere} only. ${listItsAddresses}`,
     )
   }
   /**
-   * Said where a post is refused as from another site's page, and it came from a connection
-   * whose proxy's word the site doesn't take, carrying a proxy's word for the site's own
-   * address: a proxy of the operator's that connects from the internet (a CDN) and isn't
-   * listed, whose X-Forwarded-Host and -Proto would have made the page the site's own. Core's
-   * forms have no rate limit, so `sayPastProxy()` alone would never say it for them.
+   * Said where a post is refused as not from one of the site's own pages, and the site
+   * couldn't take a proxy's word for its own address: the request came from a connection the
+   * proxy trust doesn't take, or from one nobody noted. A proxy of the operator's that isn't
+   * listed, or a runtime that notes no connection (Bun's), makes every form fail so; core's
+   * forms have no rate limit, so nothing else would say it.
    */
   const crossOrigin = (request: Request) => {
+    if (!addressFromProxy) return
     const read = addressOf(request)
-    if (!read.pastProxy || read.address === null) return
-    const carried = [
+    if (!read.pastProxy && !read.unnoted) return
+    // Only a post that carried a proxy's word, which wasn't taken: one that carried none is
+    // another site's page posted straight, and nothing a proxy could put right.
+    const words = [
       'x-forwarded-host',
       'x-forwarded-proto',
       ...(addressHeader ? [addressHeader] : []),
-    ]
-    const words = carried.filter((name) => request.headers.has(name))
+    ].filter((name) => request.headers.has(name))
     if (words.length === 0) return
-    const said = pastProxyLines.see('past proxy refused', read.address)
+    const said = addressLines.see(read.unnoted ? 'refused, unnoted' : 'refused, past proxy')
     if (!said) return
-    const remedy =
-      'list its ranges in CMS_TRUST_PROXY, or set SITE_URL to the site’s address (see Hosting › Reverse proxy).'
+    const what = countedWords(said, 'A post was', 'posts were')
+    const carrying = `${said.since === null ? 'It' : 'The first'} carried ${words.join(', ')}`
     logger.error(
-      'first' in said
-        ? `A post from ${said.first} was refused as from another site’s page. It carried ${words.join(', ')}, which the site takes only from its proxy’s connections (${trustedWhere}), so the site’s own address was not taken from it. If that address is a proxy of yours that connects from the internet, such as a CDN, ${remedy}`
-        : `In the ten minutes from ${new Date(said.summary.since).toISOString().slice(11, 16)} UTC, ${said.summary.requests} posts were refused as from another site’s page that carried a proxy’s word for the site’s address from connections the site takes no proxy’s word from (${trustedWhere} are its proxy’s), the most from ${busiest(said.summary.most)}. If one of them is a proxy of yours that connects from the internet, such as a CDN, ${remedy}`,
+      read.unnoted
+        ? `${what} refused as not from one of the site’s own pages. ${carrying}, and ${UNNOTED}, so the site’s own address was taken from the request itself. Set SITE_URL to the site’s address, or ${RUN_ON_NODE.charAt(0).toLowerCase()}${RUN_ON_NODE.slice(1)}`
+        : `${what} refused as not from one of the site’s own pages. ${carrying}, from a connection the site takes no proxy’s word from (it takes it from ${trustedWhere} only), so the site’s own address was taken from the request itself. Set SITE_URL to the site’s address, which needs no proxy’s word. ${listItsAddresses}`,
     )
   }
   const limited: LimitCheck = async (request, what, limit, how) => {
@@ -819,7 +826,14 @@ async function boot(
         { route: what },
       )
     }
-    if (addressFromProxy && addressHeader && !visitor && Date.now() - saidNoAddress > 60_000) {
+    // A request nobody noted was said above, as what it is: not one counted as the proxy.
+    if (
+      addressFromProxy &&
+      addressHeader &&
+      !visitor &&
+      !read.unnoted &&
+      Date.now() - saidNoAddress > 60_000
+    ) {
       saidNoAddress = Date.now()
       // The operator named a header and this request came without it: a proxy that doesn't
       // write that one, or a request that didn't come by the proxy. Counted with the proxy.
@@ -877,7 +891,7 @@ async function boot(
     const near = `${refused}: the request came from ${read.address}, an address that isn’t the internet’s (this server, a private network, or a range kept for another use)${read.said ? `, by the proxy’s header (${addressHeader})` : ''}, and a key’s list takes addresses of the internet only. ${
       read.said || addressFromProxy
         ? 'If that is a caller on the server or its network, it uses a key without a list.'
-        : 'If a proxy of yours is in front, that address is the proxy’s and not the visitor’s: set CMS_TRUST_PROXY=1 and name the header it writes with CMS_ADDRESS_HEADER. If it is a caller on the server or its network, it uses a key without a list.'
+        : 'If a proxy of yours is in front, that address is the proxy’s and not the visitor’s: set CMS_TRUST_PROXY=1 for one on this machine, or to the addresses it connects from for one elsewhere, and name the header it writes with CMS_ADDRESS_HEADER. If it is a caller on the server or its network, it uses a key without a list.'
     }`
     logger.error(answer.refused === 'unknown' ? unknown : near)
   }

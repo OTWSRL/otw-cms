@@ -42,64 +42,49 @@ export function noticesByAddress(
   }
 }
 
-/** What a tally of one kind of request says: the first one's address, or the last window's. */
-export type Tallied =
-  | { first: string }
-  | { summary: { since: number; requests: number; most: [address: string, requests: number][] } }
-
-/**
- * A notice that names the addresses a kind of request comes from by how many requests each
- * sent: the first request of its kind is said at once, by its address; after that, once a
- * window, how many there were and the addresses that sent the most. A proxy of the
- * operator's carries most of a site's requests, so it is named however many other callers,
- * with whatever addresses, were there first (`noticesByAddress()` gives a window's places to
- * whoever comes first). Bounded: a window counts a few hundred addresses at most, keeping the
- * busiest.
- */
-export interface AddressTally {
-  see(kind: string, address: string): Tallied | null
+/** What a counted notice says now: the first of its kind, or how many there were since `since`. */
+export interface Counted {
+  requests: number
+  /** When the counting began: `null` for the first of its kind, said at once. */
+  since: number | null
 }
 
-export function addressTally(
+/**
+ * A notice for the operator that says what happened and how often, never from where: an
+ * address a line names is one a stranger can make it name (be first, send most, send from
+ * many addresses), and advice beside it would lead to trusting the stranger. The first of a
+ * kind is said at once; after that, once a window, how many there were since the last line.
+ * Bounded: one counter for each kind.
+ */
+export interface CountedNotices {
+  see(kind: string): Counted | null
+}
+
+export function countedNotices(
   windowMs: number,
-  {
-    now = () => Date.now(),
-    kept = 256,
-    most = 5,
-  }: { now?: () => number; kept?: number; most?: number } = {},
-): AddressTally {
-  const windows = new Map<
-    string,
-    { since: number; requests: number; counts: Map<string, number> }
-  >()
-  const start = (kind: string, address: string, at: number) =>
-    windows.set(kind, { since: at, requests: 1, counts: new Map([[address, 1]]) })
+  { now = () => Date.now() }: { now?: () => number } = {},
+): CountedNotices {
+  const kinds = new Map<string, { said: number; requests: number }>()
   return {
-    see(kind, address) {
+    see(kind) {
       const at = now()
-      const window = windows.get(kind)
-      if (!window) {
-        start(kind, address, at)
-        return { first: address }
+      const counter = kinds.get(kind)
+      if (!counter) {
+        kinds.set(kind, { said: at, requests: 0 })
+        return { requests: 1, since: null }
       }
-      if (at - window.since >= windowMs) {
-        start(kind, address, at)
-        const busiest = [...window.counts].sort(([, a], [, b]) => b - a).slice(0, most)
-        return { summary: { since: window.since, requests: window.requests, most: busiest } }
-      }
-      window.requests++
-      const counted = window.counts.get(address)
-      if (counted !== undefined) {
-        window.counts.set(address, counted + 1)
-        return null
-      }
-      if (window.counts.size >= kept) {
-        // Full: those seen once make room; if none was, a new address goes uncounted by name.
-        for (const [each, requests] of window.counts) if (requests === 1) window.counts.delete(each)
-        if (window.counts.size >= kept) return null
-      }
-      window.counts.set(address, 1)
-      return null
+      counter.requests++
+      if (at - counter.said < windowMs) return null
+      const since = counter.said
+      const requests = counter.requests
+      kinds.set(kind, { said: at, requests: 0 })
+      return { requests, since }
     },
   }
+}
+
+/** How a counted line begins: "A request", or "412 requests in the ten minutes from 10:20 UTC". */
+export function countedWords({ requests, since }: Counted, one: string, many: string): string {
+  if (since === null) return one
+  return `${requests} ${many} in the ten minutes from ${new Date(since).toISOString().slice(11, 16)} UTC`
 }

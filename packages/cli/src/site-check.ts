@@ -1,5 +1,6 @@
 import { lstat, open, readdir, readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
+import { readBounded } from './read-bounded.ts'
 import semver from 'semver'
 import { isManaged } from './generate.ts'
 import {
@@ -154,7 +155,7 @@ export async function launcherState(root: string): Promise<'none' | 'ours' | 'th
   const entry = await lstat(file).catch(() => null)
   if (!entry) return 'none'
   if (!entry.isFile()) return 'theirs'
-  const text = await readFile(file, 'utf8').catch(() => '')
+  const text = await readBounded(file).catch(() => '')
   return isManaged(text) ? 'ours' : 'theirs'
 }
 
@@ -213,9 +214,13 @@ export async function installFolders(root: string): Promise<string[]> {
  * (`cms/site`). One step either side of the word, so no line takes longer than it is long.
  */
 const MENTION = /(?<![A-Za-z0-9_.@-])cms(?![A-Za-z0-9_./-])/
-/** The same test as a search an owner can run over everything, this program's limits aside. */
+/**
+ * The same test as a search an owner can run over everything, this program's limits aside.
+ * It prints file and line only, as the list does: a line may hold a database's password, and
+ * its output may end in a CI's log (round eight's m4, finding 7).
+ */
 export const SEARCH =
-  "grep -rnE '(^|[^A-Za-z0-9_.@-])cms($|[^A-Za-z0-9_./-])' . --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=.next"
+  "grep -rnoE '(^|[^A-Za-z0-9_.@-])cms($|[^A-Za-z0-9_./-])' . --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=.next | cut -d: -f1,2 | uniq"
 
 /** Whether a line holds the command's name as a word of its own. */
 export const mentions = (line: string): boolean => MENTION.test(line)
@@ -337,7 +342,7 @@ export async function findMentions(root: string): Promise<Mentions> {
   let total = 0
   try {
     const manifest = JSON.parse(
-      (await readFile(join(root, 'package.json'), 'utf8')).replace(/^\uFEFF/, ''),
+      (await readBounded(join(root, 'package.json'))).replace(/^\uFEFF/, ''),
     ) as ManifestLike
     read++
     for (const [name, value] of Object.entries(manifest.scripts ?? {})) {

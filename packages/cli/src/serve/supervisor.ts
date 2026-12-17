@@ -60,8 +60,14 @@ export interface SupervisorDeps {
   restore(backup: string): Promise<void>
   /** Resolves once the release answers; rejects (and stops it) if it doesn't. */
   start(release: BuiltRelease, log: Log): Promise<RunningRelease>
-  /** Copies the update back to the site: package.json, lockfile, managed route files. */
-  writeBack(release: BuiltRelease, changes: readonly PackageChange[]): Promise<void>
+  /**
+   * Copies the update back to the site: package.json, lockfile, managed route files. Returns
+   * what it left to the administrator, in words, for the job's last word.
+   */
+  writeBack(
+    release: BuiltRelease,
+    changes: readonly PackageChange[],
+  ): Promise<readonly string[] | void>
   remove(release: BuiltRelease): Promise<void>
   save(state: ServeState): Promise<void>
   /** A line in `cms serve`'s own log, which outlives a job and the screen that shows it. */
@@ -228,6 +234,8 @@ export class Supervisor {
   #serving: Readonly<Record<string, string>> | null = null
   #job: JobRun | null = null
   #running: Promise<void> | null = null
+  /** A check nobody asked for, in flight (`#checkQuietly()`). */
+  #quiet: Promise<void> | null = null
 
   constructor(state: ServeState, deps: SupervisorDeps, options: SupervisorOptions) {
     this.#state = state
@@ -282,9 +290,44 @@ export class Supervisor {
     this.#serving = release.versions
   }
 
-  /** Settles when the current job has finished, for tests and shutdown. */
-  idle(): Promise<void> {
-    return this.#running ?? Promise.resolve()
+  /** Settles when the current job, and a check nobody asked for, have finished: for tests. */
+  async idle(): Promise<void> {
+    while (this.#running || this.#quiet) await Promise.all([this.#running, this.#quiet])
+  }
+
+  /**
+   * A check nobody asked for, where the release that answers is from before 1.26.0 (at start,
+   * after a Roll back): the note an administrator must read rides on a real check's warnings,
+   * never on a made-up one (round eight's m3, finding 2). It holds no job, so the last job's
+   * word stays on the screen and no Update or Roll back waits for it, and it keeps its result
+   * only if the release it checked still answers.
+   */
+  #checkQuietly(): void {
+    const release = this.#current()
+    if (!release || !this.older()) return
+    const quiet: Promise<void> = this.#deps
+      .plan(release, {})
+      .then(
+        async (plan) => {
+          if (this.#state.current !== release.id) return
+          this.#state.lastCheck = toCheck(plan, this.#deps.now())
+          await this.#deps.save(this.#state).catch((error: unknown) => {
+            this.#deps.output(`cms: The check’s result couldn’t be saved: ${message(error)}`)
+          })
+        },
+        (error: unknown) => {
+          this.#deps.output(`cms: Couldn't check for updates: ${message(error)}`)
+          if (this.#state.current !== release.id) return
+          this.#state.lastCheck = {
+            ...toCheck(EMPTY_PLAN, this.#deps.now()),
+            error: message(error),
+          }
+        },
+      )
+      .finally(() => {
+        if (this.#quiet === quiet) this.#quiet = null
+      })
+    this.#quiet = quiet
   }
 
   #current(): Release | undefined {
@@ -303,11 +346,15 @@ export class Supervisor {
       release = built
     }
     this.#goLive(await this.#deps.start(release, log), release)
-    if (this.older()) this.#deps.output(`cms: ${OLDER_RELEASE_NOTE}`)
+    if (this.older()) {
+      this.#deps.output(`cms: ${OLDER_RELEASE_NOTE}`)
+      this.#checkQuietly()
+    }
   }
 
   async stop(): Promise<void> {
-    await this.idle()
+    // A job is waited for; a check nobody asked for is not.
+    await this.#running
     await this.#live?.stop()
     this.#live = null
   }
@@ -323,10 +370,9 @@ export class Supervisor {
       releases: this.#state.releases.map(strip),
       autoUpdate: this.#state.autoUpdate,
       // Asked of the release that answers now, whatever job last ran: the note lasts exactly
-      // as long as an older release is live (round seven's l3, finding 3).
-      lastCheck: this.older()
-        ? this.#noted(this.#state.lastCheck ?? toCheck(EMPTY_PLAN, this.#deps.now()))
-        : this.#state.lastCheck,
+      // as long as an older release is live (round seven's l3, finding 3), and rides only on
+      // a check that was made (round eight's m3, finding 2).
+      lastCheck: this.#state.lastCheck && this.#noted(this.#state.lastCheck),
       job: this.#job?.job ?? null,
     }
   }
@@ -354,14 +400,9 @@ export class Supervisor {
     const current = this.#current()
     if (!current) throw new ControlError(409, 'The site has no release yet.')
     const run = this.#begin('check', ['Check versions'])
+    let plan: UpdatePlan
     try {
-      const plan = await run.step('Check versions', () => this.#deps.plan(current, {}))
-      this.#state.lastCheck = toCheck(plan, this.#deps.now())
-      await this.#deps.save(this.#state)
-      const count = (plan.core ? 1 : 0) + plan.plugins.filter((plugin) => plugin.to).length
-      const summary = count === 0 ? 'Everything is up to date.' : `${count} update(s) available.`
-      run.finish('succeeded', summary, this.#deps.now())
-      return summary
+      plan = await run.step('Check versions', () => this.#deps.plan(current, {}))
     } catch (error) {
       const said = `Couldn't check for updates: ${message(error)}`
       this.#state.lastCheck = { ...toCheck(EMPTY_PLAN, this.#deps.now()), error: message(error) }
@@ -374,6 +415,22 @@ export class Supervisor {
       })
       return said
     }
+    this.#state.lastCheck = toCheck(plan, this.#deps.now())
+    const count = (plan.core ? 1 : 0) + plan.plugins.filter((plugin) => plugin.to).length
+    const found = count === 0 ? 'Everything is up to date.' : `${count} update(s) available.`
+    // The check was made, and is shown: only keeping it past a restart failed (round eight's
+    // m3, finding 2: it was said as a check that failed).
+    const unsaved = await this.#deps.save(this.#state).then(
+      () => null,
+      (error: unknown) => message(error),
+    )
+    const summary =
+      unsaved === null
+        ? found
+        : `${found} Its result couldn’t be saved (${unsaved}): started again, cms serve shows the check before.`
+    run.finish('succeeded', summary, this.#deps.now())
+    if (unsaved !== null) this.#deps.output(`cms: ${summary}`)
+    return summary
   }
 
   /** Starts an update in the background; the Updates screen follows its steps. */
@@ -482,7 +539,11 @@ export class Supervisor {
       const restored = await this.#recover(embedded, backup, current, run)
       this.#state.releases.push({ ...release, status: 'failed', reason: message(error) })
       await this.#deps.remove(release).catch(() => {})
-      await this.#deps.save(this.#state)
+      // The site is on the release it was running, which the record on disk names already:
+      // only this failure's own record is lost.
+      await this.#deps.save(this.#state).catch((saving: unknown) => {
+        this.#deps.output(`cms: The failed update’s record couldn’t be saved: ${message(saving)}`)
+      })
       return run.finish(
         'failed',
         `${message(error)} ${restored ? 'The site is back on the release it was running.' : 'The previous release did not start again: see the log, and start `node cms.mjs serve` again.'}`,
@@ -496,10 +557,17 @@ export class Supervisor {
     this.#state.current = release.id
     // The check described the site before this update.
     this.#state.lastCheck = null
-    await this.#deps.save(this.#state)
+    const unrecorded = await this.#record(
+      run,
+      `The new release (${release.id}) is live`,
+      current,
+      release,
+    )
+    if (unrecorded) return
+    let left: readonly string[] = []
     const copied = await run
       .step('Finish', async () => {
-        await this.#deps.writeBack(release, plan.changes)
+        left = (await this.#deps.writeBack(release, plan.changes)) ?? []
         await this.#prune()
         await this.#deps.save(this.#state)
       })
@@ -514,14 +582,45 @@ export class Supervisor {
       return run.finish('failed', said, now())
     }
     const stale = staleServe(this.#options.ownVersion, release.versions)
-    // Said last, and in what the Updates screen keeps: the log's early lines scroll away.
-    const notes = [...built, ...(stale ? [stale] : [])]
+    // Said last, and in what the Updates screen keeps: the log's early lines scroll away. An
+    // install after a Roll back keeps an older release live, and its note with it.
+    const notes = [
+      ...built,
+      ...left,
+      ...(stale ? [stale] : []),
+      ...(this.older() ? [OLDER_RELEASE_NOTE] : []),
+    ]
     for (const note of notes) run.log(`cms: ${note}`)
     const summary = [wording.done(plan.changes), ...notes].join(' ')
     run.finish('succeeded', summary, now())
     // The Updates screen keeps a job's last word only until the next job, a scheduled check
     // included, and an automatic update has nobody watching: what it put right is said here too.
     if (notes.length > 0) this.#deps.output(`cms: ${summary}`)
+    this.#checkQuietly()
+  }
+
+  /**
+   * Saves the state after a switch. Where it can't, the release that answers is on no record
+   * and a restart would start the one before: the job ends saying so, and how to put it right,
+   * and nothing of the site's is copied and no release removed (round eight's m3, finding 3).
+   * Whether it couldn't.
+   */
+  async #record(
+    run: JobRun,
+    what: string,
+    before: BuiltRelease,
+    after: BuiltRelease,
+  ): Promise<boolean> {
+    const failed = await this.#deps.save(this.#state).then(
+      () => null,
+      (error: unknown) => message(error),
+    )
+    if (failed === null) return false
+    const said = `${what}, but cms serve couldn’t record that it is: ${failed}. Started again now, cms serve would start the release before (${before.id}). Put right what stopped it (a .cms folder cms serve can’t write, a full disk), then press Check again on Dashboard › Updates, which records it, and copy package.json, the lockfile and the route files cms generate keeps from ${after.dir} into the site’s folder.`
+    run.log(`cms: ${said}`)
+    this.#deps.output(`cms: ${said}`)
+    run.finish('failed', said, this.#deps.now())
+    return true
   }
 
   /** After a failed update: the old release serves again, on its own database. */
@@ -589,6 +688,22 @@ export class Supervisor {
         now(),
       )
     }
+    current.status = 'previous'
+    target.status = 'live'
+    this.#state.current = target.id
+    // The check described the release left behind.
+    this.#state.lastCheck = null
+    if (
+      await this.#record(
+        run,
+        `Rolled back: the release gone back to (${target.id}) is live`,
+        current,
+        target,
+      )
+    ) {
+      return
+    }
+    let left: readonly string[] = []
     const copied = await run
       .step('Finish', async () => {
         // What the release going live has that the one leaving doesn't, and the other way round:
@@ -601,12 +716,7 @@ export class Supervisor {
             .filter(([name]) => !(name in target.versions))
             .map(([name, version]) => ({ name, from: version, to: '' })),
         ]
-        current.status = 'previous'
-        target.status = 'live'
-        this.#state.current = target.id
-        this.#state.lastCheck = null
-        await this.#deps.save(this.#state)
-        await this.#deps.writeBack(target, changes)
+        left = (await this.#deps.writeBack(target, changes)) ?? []
       })
       .then(
         () => null,
@@ -630,11 +740,16 @@ export class Supervisor {
       run.log(`cms: ${OLDER_RELEASE_NOTE}`)
       this.#deps.output(`cms: ${OLDER_RELEASE_NOTE}`)
     }
+    for (const each of left) run.log(`cms: ${each}`)
+    if (left.length > 0) this.#deps.output(`cms: ${left.join(' ')}`)
     // Said by this program, in the job's last word: the screen that shows it is the older
     // release's own, which knows nothing of this.
-    const note = older ? ` ${OLDER_RELEASE_NOTE}` : ''
-    if (copied !== null) return run.finish('failed', `${copied}${note}`, now())
-    run.finish('succeeded', `Rolled back.${note}`, now())
+    const note = [...left, ...(older ? [OLDER_RELEASE_NOTE] : [])]
+      .map((each) => ` ${each}`)
+      .join('')
+    if (copied !== null) run.finish('failed', `${copied}${note}`, now())
+    else run.finish('succeeded', `Rolled back.${note}`, now())
+    this.#checkQuietly()
   }
 
   async setAutoUpdate(mode: AutoUpdateMode): Promise<string> {

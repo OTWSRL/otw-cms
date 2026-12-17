@@ -43,38 +43,27 @@ describe('how often a notice for the operator is said', () => {
   })
 })
 
-describe('a tally of the addresses one kind of request came from', () => {
-  it('says the first at once, then each window the busiest, however many came first', async () => {
-    const { addressTally } = await import('../src/notice-limit')
-    let clock = 1_000
-    const tally = addressTally(600_000, { now: () => clock })
-    expect(tally.see('past proxy', '5.6.7.8')).toEqual({ first: '5.6.7.8' })
-    // Strangers with many addresses, then the operator's own proxy sending most requests.
-    for (let n = 0; n < 50; n++) expect(tally.see('past proxy', `5.6.8.${n}`)).toBeNull()
-    for (let n = 0; n < 400; n++) tally.see('past proxy', '173.245.48.9')
+describe('a counted notice', () => {
+  it('says the first of a kind at once, then once a window how many there were', async () => {
+    const { countedNotices, countedWords } = await import('../src/notice-limit')
+    let clock = Date.UTC(2026, 11, 17, 10, 20)
+    const notices = countedNotices(600_000, { now: () => clock })
+    const first = notices.see('past proxy')
+    expect(first).toEqual({ requests: 1, since: null })
+    expect(countedWords(first!, 'A request', 'requests')).toBe('A request')
+    // However many, and from however many addresses: counted, never named.
+    for (let n = 0; n < 411; n++) expect(notices.see('past proxy')).toBeNull()
+    // Another kind has a counter of its own.
+    expect(notices.see('untold')).toEqual({ requests: 1, since: null })
     clock += 600_000
-    const said = tally.see('past proxy', '5.6.7.8')
-    expect(said).toMatchObject({ summary: { since: 1_000, requests: 451 } })
-    if (!said || !('summary' in said)) throw new Error('no summary')
-    expect(said.summary.most[0]).toEqual(['173.245.48.9', 400])
-    expect(said.summary.most).toHaveLength(5)
-    // Another kind keeps its own.
-    expect(tally.see('past proxy refused', '1.2.3.4')).toEqual({ first: '1.2.3.4' })
-  })
-
-  it('keeps a bounded count, making room from those seen once', async () => {
-    const { addressTally } = await import('../src/notice-limit')
-    let clock = 0
-    const tally = addressTally(1_000, { now: () => clock, kept: 8 })
-    tally.see('k', 'busy')
-    for (let n = 0; n < 5; n++) tally.see('k', 'busy')
-    // Thousands of addresses each seen once: the busy one keeps its count.
-    for (let n = 0; n < 5_000; n++) tally.see('k', `a${n}`)
-    clock += 1_000
-    const said = tally.see('k', 'next')
-    if (!said || !('summary' in said)) throw new Error('no summary')
-    expect(said.summary.most[0]).toEqual(['busy', 6])
-    expect(said.summary.most.length).toBeLessThanOrEqual(5)
-    expect(said.summary.requests).toBe(5_006)
+    const later = notices.see('past proxy')
+    expect(later).toEqual({ requests: 412, since: Date.UTC(2026, 11, 17, 10, 20) })
+    expect(countedWords(later!, 'A request', 'requests')).toBe(
+      '412 requests in the ten minutes from 10:20 UTC',
+    )
+    // And it begins counting again.
+    expect(notices.see('past proxy')).toBeNull()
+    clock += 600_000
+    expect(notices.see('past proxy')).toMatchObject({ requests: 2 })
   })
 })
