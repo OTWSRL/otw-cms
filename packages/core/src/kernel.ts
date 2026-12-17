@@ -752,7 +752,7 @@ async function boot(
     if (addressFromProxy || address === null) return
     // The internet's answer is kept (`isNear`): most requests stop at it.
     if (!isNear(address) || (!isThisMachine(address) && !isPrivateNetwork(address))) return
-    const words = proxyWords(request.headers, read.forwardedFor, addressHeader)
+    const words = proxyWords(request.headers, read.forwardedFor, addressHeader, arrivedForwarding())
     if (!fromUntoldProxy(read, words)) return
     // A refused post is a kind of its own: behind such a proxy every form is refused, and
     // nothing asks a limit there (round nine's n1, finding 1).
@@ -812,18 +812,10 @@ async function boot(
       return
     }
     // Only a post that arrived with a proxy's word, which wasn't taken: the framework fills
-    // X-Forwarded-Host and -Proto in on every request, so only the note taken as it arrived
-    // tells (round nine's n1, finding 2). One that carried none is another site's page.
-    const arrived = arrivedForwarding()
-    const words = [
-      ...(arrived?.host && request.headers.has('x-forwarded-host') ? ['x-forwarded-host'] : []),
-      ...(arrived?.proto && request.headers.has('x-forwarded-proto') ? ['x-forwarded-proto'] : []),
-      ...(addressHeader &&
-      request.headers.has(addressHeader) &&
-      (addressHeader !== 'x-forwarded-for' || arrived?.for)
-        ? [addressHeader]
-        : []),
-    ]
+    // X-Forwarded-For, -Host and -Proto in on every request, so only the note taken as it
+    // arrived tells (round nine's n1, finding 2), in the list every such line reads (round
+    // ten's o2, finding 4). One that carried none is another site's page.
+    const words = proxyWords(request.headers, read.forwardedFor, addressHeader, arrivedForwarding())
     if (words.length === 0) return
     const said = addressLines.see('refused, past proxy')
     if (!said) return
@@ -833,11 +825,26 @@ async function boot(
       `${what(said)}.${carried} from a connection the site takes no proxy’s word from (it takes it from ${trustedWhere} only), so the site’s own address was taken from the request itself. Set SITE_URL to the site’s address, which needs no proxy’s word. ${listItsAddresses}`,
     )
   }
+  /**
+   * The doubt about a request from this machine with nothing of a proxy's (`AddressRead.local`):
+   * a proxy beside the site that writes none of the headers looks the same.
+   */
+  const proxyHereWritesNothing = (said: Counted) =>
+    `If ${said.since === null ? 'it' : 'they'} came through a proxy of yours on this machine, that proxy writes none of the headers it should: make it write ${addressHeader} on every request (see Hosting › Reverse proxy).`
   const limited: LimitCheck = async (request, what, limit, how) => {
     const read = addressOf(request)
     const { address, visitor } = read
     sayUntoldProxy(request, read)
     sayPastProxy(request, read)
+    if (read.local && how !== 'give-back') {
+      const said = addressLines.see('local')
+      if (said) {
+        logger.error(
+          `${countedWords(said, 'A request', 'requests')} from this machine that carried none of a proxy’s headers ${said.since === null ? 'was' : 'were'} counted as this machine’s own (a script or a health check); behind a proxy that writes none, every visitor shares one count. ${proxyHereWritesNothing(said)}`,
+          { route: what },
+        )
+      }
+    }
     if (how === 'give-back') {
       await rateLimits.giveBack(what, clientKey(address), limit)
       return null
@@ -903,8 +910,14 @@ async function boot(
     const answer = addressForList(read)
     // An address that was read and isn't on the key's list is the key's own business.
     if ('address' in answer) return
-    const said = keyRefusals.see(answer.refused)
+    const said = keyRefusals.see(read.local ? 'local' : answer.refused)
     if (!said) return
+    if (read.local) {
+      logger.error(
+        `${countedWords(said, 'A request', 'requests')} with an API key that is only good from some addresses ${said.since === null ? 'was' : 'were'} refused: ${said.since === null ? 'it' : 'they'} came from this machine carrying none of a proxy’s headers, taken for this machine’s own (a script or a health check), and a key’s list takes addresses of the internet only: such a caller uses a key without a list. ${proxyHereWritesNothing(said)}`,
+      )
+      return
+    }
     const refused = `${countedWords(said, 'A request', 'requests')} with an API key that is only good from some addresses ${said.since === null ? 'was' : 'were'} refused`
     const unknown =
       addressFromProxy && !read.unnoted

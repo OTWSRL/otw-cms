@@ -257,18 +257,37 @@ export function rangeEntry(entry: string): { v4: boolean; bytes: Bytes; prefix: 
   return { v4: false, bytes: bytes.bytes, prefix: parsed.prefix }
 }
 
+type Tunnel = '6to4' | 'teredo' | 'nat64'
+
 /**
  * The IPv6 blocks that carry IPv4 addresses inside them, with where the IPv4 address starts:
- * 6to4 (2002::/16, bits 16 on), Teredo (2001::/32, its client in the last 32 bits) and NAT64
- * (64:ff9b::/96 and the local 64:ff9b:1::/48, the last 32 bits). None is a public address, and
- * each carries the internet's callers.
+ * 6to4 (2002::/16, bits 16 on), Teredo (2001::/32, its client in the last 32 bits, each bit
+ * inverted) and NAT64 (64:ff9b::/96 and the local 64:ff9b:1::/48, the last 32 bits). None is a
+ * public address, and each carries the internet's callers.
  */
-const TUNNELS: readonly [block: Bytes, bits: number, carriedFrom: number][] = [
-  [[0x20, 0x02], 16, 16],
-  [[0x20, 0x01, 0, 0], 32, 96],
-  [[0, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0], 96, 96],
-  [[0, 0x64, 0xff, 0x9b, 0, 1], 48, 96],
+const TUNNELS: readonly [block: Bytes, bits: number, carriedFrom: number, name: Tunnel][] = [
+  [[0x20, 0x02], 16, 16, '6to4'],
+  [[0x20, 0x01, 0, 0], 32, 96, 'teredo'],
+  [[0, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0], 96, 96, 'nat64'],
+  [[0, 0x64, 0xff, 0x9b, 0, 1], 48, 96, 'nat64'],
 ]
+
+/**
+ * The IPv4 caller an IPv6 address of a tunnel carries (`64:ff9b::2d4d:5066` is 45.77.80.102
+ * by NAT64), so that callers are told apart by it: behind one NAT64 front, every IPv4 visitor
+ * shares one IPv6 network. `null` for any other address.
+ */
+export function tunnelledIPv4(address: string): { address: string; tunnel: Tunnel } | null {
+  const bytes = ipv6Bytes(address)
+  if (!bytes) return null
+  for (const [block, bits, carriedFrom, tunnel] of TUNNELS) {
+    if (!within(bytes, block, bits)) continue
+    const carried = bytes.slice(carriedFrom / 8, carriedFrom / 8 + 4)
+    const v4 = tunnel === 'teredo' ? carried.map((byte) => byte ^ 0xff) : carried
+    return { address: v4.join('.'), tunnel }
+  }
+  return null
+}
 
 /**
  * Whether a range takes in much of the internet, as the matcher reads it: one wider than an

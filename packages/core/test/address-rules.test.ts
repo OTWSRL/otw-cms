@@ -225,9 +225,12 @@ describe('noting how a request arrived', () => {
       said: false,
       forwardedFor: false,
     })
+    // Nothing of a proxy's on it: this machine's own, a script or a health check (round ten's
+    // o2, finding 3).
     expect(bare.proxied).toEqual({
       address: '127.0.0.1',
-      visitor: false,
+      visitor: true,
+      local: true,
       said: false,
       forwardedFor: false,
     })
@@ -608,6 +611,87 @@ describe('a site that trusts a proxy', () => {
     expect((await get(kernel, '5.6.7.8', asOffice)).status).toBe(403)
   })
 
+  it('takes a request from this machine that carries nothing of a proxy’s for this machine’s own', async () => {
+    // A health check or a cron beside the site, under =1 with a header named: counted as "the
+    // proxy", it was told to set CMS_ADDRESS_HEADER, which was set (round ten's o2, finding 3;
+    // cms serve's twin rule is round nine's n3, finding 9).
+    const logger = memoryLogger()
+    const kernel = await bootKernel({
+      plugins: [shop],
+      trustProxy: true,
+      addressHeader: 'x-real-ip',
+      logger,
+    })
+    const admin = await signIn(kernel)
+    const { key } = await kernel.apiKeys.create(admin.user, {
+      name: 'Office',
+      scopes: ['shop.orders:read'],
+      allowedAddresses: ['1.2.3.9'],
+    })
+    const nothing = { forwardedFor: false, forwardedHost: false, forwardedProto: false }
+    const local = (headers: Record<string, string>, path: string) =>
+      fromConnection(
+        '127.0.0.1',
+        () => kernel.handleApi(new Request(`${ORIGIN}/api/p/shop${path}`, { headers })),
+        nothing,
+      )
+    expect((await local({}, '/limited')).status).toBe(200)
+    expect((await local({ authorization: `Bearer ${key}` }, '/stock')).status).toBe(403)
+    const lines = logger.entries.map((entry) => entry.message)
+    expect(lines.filter((line) => line.includes('as the proxy'))).toEqual([])
+    expect(lines.filter((line) => line.includes('CMS_ADDRESS_HEADER'))).toEqual([])
+    expect(lines.join('\n')).toContain(
+      'came from this machine carrying none of a proxy’s headers, taken for this machine’s own (a script or a health check), and a key’s list takes addresses of the internet only: such a caller uses a key without a list.',
+    )
+    expect(lines.join('\n')).toContain(
+      'from this machine that carried none of a proxy’s headers was counted as this machine’s own',
+    )
+    // One that arrived with a proxy's word, though not the header named, is the proxy's: the
+    // header it writes is another, and that is said.
+    await fromConnection(
+      '127.0.0.1',
+      () =>
+        kernel.handleApi(
+          new Request(`${ORIGIN}/api/p/shop/limited`, {
+            headers: { 'x-forwarded-for': '1.2.3.4' },
+          }),
+        ),
+      { ...nothing, forwardedFor: true },
+    )
+    expect(
+      logger.entries.filter((entry) => entry.message.includes('counted a request as the proxy')),
+    ).toHaveLength(1)
+  })
+
+  it('speaks of a refused post past the proxy that arrived with only X-Forwarded-For', async () => {
+    // The two lines read two lists: this one left out a header the arrival note records, and
+    // the changeset says the log speaks for such a post (round ten's o2, finding 4).
+    const logger = memoryLogger()
+    const kernel = await bootKernel({
+      plugins: [shop],
+      trustProxy: true,
+      addressHeader: 'x-real-ip',
+      logger,
+    })
+    const response = await fromConnection(
+      '5.6.7.8',
+      () =>
+        kernel.handleApi(
+          new Request('http://10.0.0.9:3000/api/p/shop/note', {
+            method: 'POST',
+            headers: { origin: 'https://shop.example', 'x-forwarded-for': '1.2.3.4' },
+          }),
+        ),
+      { forwardedFor: true, forwardedHost: false, forwardedProto: false },
+    )
+    expect(response.status).toBe(403)
+    const said = logger.entries.filter((entry) =>
+      entry.message.includes('refused as not from one of the site’s own pages'),
+    )
+    expect(said).toHaveLength(1)
+    expect(said[0]!.message).toContain('It carried x-forwarded-for, from a connection')
+  })
+
   it('speaks of a refused post only for the proxy headers it arrived with, never the framework’s fill', async () => {
     // Next.js fills X-Forwarded-Host and -Proto in on every request: a list that counted them
     // as carried filtered nothing, and named headers a post never sent (round nine's n1, 2).
@@ -645,6 +729,36 @@ describe('a site that trusts a proxy', () => {
     expect(refused()[0]!.message).toContain('It carried x-forwarded-host, from a connection')
   })
 
+  it('says an untold proxy where a post arrived with only X-Forwarded-Host and -Proto', async () => {
+    // nginx's common two-line block writes Host and X-Forwarded-Proto: behind it with nothing
+    // set every form was refused and the log stayed empty (round ten's o2, finding 4).
+    const logger = memoryLogger()
+    const kernel = await bootKernel({ plugins: [shop], logger })
+    const post = (arrived: { forwardedHost: boolean; forwardedProto: boolean }) =>
+      fromConnection(
+        '127.0.0.1',
+        () =>
+          kernel.handleApi(
+            new Request('http://127.0.0.1:3000/api/p/shop/note', {
+              method: 'POST',
+              headers: {
+                origin: 'https://shop.example',
+                'x-forwarded-host': 'shop.example',
+                'x-forwarded-proto': 'https',
+              },
+            }),
+          ),
+        { forwardedFor: false, ...arrived },
+      )
+    const said = () => logger.entries.filter((entry) => entry.message.includes('trusts no proxy'))
+    // The framework's fill alone is no proxy's word.
+    expect((await post({ forwardedHost: false, forwardedProto: false })).status).toBe(403)
+    expect(said()).toEqual([])
+    expect((await post({ forwardedHost: false, forwardedProto: true })).status).toBe(403)
+    expect(said()).toHaveLength(1)
+    expect(said()[0]!.message).toContain('carrying a proxy’s headers (x-forwarded-proto)')
+  })
+
   it('says an untold proxy where a post is refused, not only where a limit is asked', async () => {
     // Behind nginx with no setting and no Site address every form is refused, the first-run
     // form included, and nothing asked a limit (round nine's n1, finding 1).
@@ -667,7 +781,7 @@ describe('a site that trusts a proxy', () => {
     const said = logger.entries.filter((entry) => entry.message.includes('trusts no proxy'))
     expect(said).toHaveLength(1)
     expect(said[0]!.message).toContain(
-      'A post was refused as not from one of the site’s own pages: it came from this machine or a private network carrying a proxy’s headers (x-real-ip)',
+      'A post was refused as not from one of the site’s own pages: it came from this machine or a private network carrying a proxy’s headers (x-real-ip, x-forwarded-host, x-forwarded-proto)',
     )
     expect(said[0]!.message).toContain('every form posted through it is refused until you do')
   })

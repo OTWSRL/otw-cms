@@ -255,6 +255,27 @@ describe('who a request is counted as', () => {
     expect(clientKey(address)).toBe(key)
   })
 
+  // Round ten's o2 F2: behind a NAT64 front every IPv4 visitor is 64:ff9b::<their IPv4>, one
+  // /64 for all of them; a tunnel's address is counted by the IPv4 visitor it carries.
+  it.each([
+    ['64:ff9b::2d4d:5066', '45.77.80.102 by nat64'],
+    ['64:ff9b::45.77.80.103', '45.77.80.103 by nat64'],
+    ['64:ff9b:1:0:0:0:2d4d:5066', '45.77.80.102 by nat64'],
+    ['2002:2d4d:5066::1', '45.77.80.102 by 6to4'],
+    ['2002:2d4d:5066:7:8:9:a:b', '45.77.80.102 by 6to4'],
+    // Teredo writes its client's address inverted, in the last 32 bits.
+    ['2001:0:4136:e378:8000:63bf:d2b2:af99', '45.77.80.102 by teredo'],
+  ])('counts the tunnel address %s as %s', (address, key) => {
+    expect(clientKey(address)).toBe(key)
+  })
+
+  it('counts two IPv4 visitors behind one NAT64 front apart, and never as a direct caller', () => {
+    const first = clientKey('64:ff9b::2d4d:5066')
+    expect(clientKey('64:ff9b::2d4d:5067')).not.toBe(first)
+    expect(clientKey('64:ff9b::2d4d:5066')).toBe(first)
+    expect(first).not.toBe(clientKey('45.77.80.102'))
+  })
+
   it('counts every address of one IPv6 network as one visitor', () => {
     const keys = new Set(
       Array.from({ length: 50 }, (_, n) => clientKey(`2a01:4f8:aa:bb:${n.toString(16)}::${n + 1}`)),
@@ -431,18 +452,22 @@ describe('an API route with a rate limit', () => {
       fromConnection('127.0.0.1', () => readAddress(new Headers(filled), true, 'x-forwarded-for'), {
         forwardedFor: false,
       }),
-    ).toMatchObject({ address: '127.0.0.1', visitor: false })
+    ).toMatchObject({ address: '127.0.0.1', said: false, local: true })
     await post(filled, false)
     await post(filled, false)
     expect((await post(filled, false)).status).toBe(429)
-    // And the log says the named header isn't on the request, though the framework put one there.
+    // And the log says nothing of a proxy's was on it, though the framework put one there: a
+    // script's, or a proxy's that writes none (round ten's o2, finding 3).
     expect(
       logger.entries.filter((entry) => entry.level === 'error').map((entry) => entry.message),
     ).toEqual([
       expect.stringContaining(
-        'the header CMS_ADDRESS_HEADER names (x-forwarded-for) held no address',
+        'from this machine that carried none of a proxy’s headers was counted as this machine’s own',
       ),
     ])
+    expect(logger.entries.map((entry) => entry.message).join('\n')).toContain(
+      'make it write x-forwarded-for on every request',
+    )
     // A request that did arrive with one is the visitor the proxy named, counted apart.
     expect((await post({ 'x-forwarded-for': '6.6.6.6, 1.2.3.9' }, true)).status).toBe(200)
     expect(

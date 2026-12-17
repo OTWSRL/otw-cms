@@ -283,7 +283,8 @@ describe('an API key', () => {
     })
     expect((await through(unnamed.kernel, open.key)).status).toBe(200)
 
-    // A header named, and a request that came without it: the same, and the log says which.
+    // A header named, and a request that came without it: the same, and the log says which,
+    // one with nothing of a proxy's on it as this machine's own (round ten's o2, finding 3).
     const quiet = memoryLogger()
     const named = await madeBefore({
       addressFromProxy: true,
@@ -296,7 +297,10 @@ describe('an API key', () => {
     )
     expect(
       quiet.entries.filter((entry) => entry.message.includes('was refused')).map((e) => e.message),
-    ).toEqual([expect.stringContaining('(x-real-ip) held no address')])
+    ).toEqual([
+      expect.stringContaining('came from this machine carrying none of a proxy’s headers'),
+      expect.stringContaining('(x-real-ip) held no address'),
+    ])
     // What the proxy says in that header is the visitor: let in where the list names them.
     expect((await through(named.kernel, named.key, { 'x-real-ip': '1.2.3.9' })).status).toBe(200)
     expect((await through(named.kernel, named.key, { 'x-real-ip': '5.6.7.1' })).status).toBe(403)
@@ -530,8 +534,13 @@ describe('a list that names this server or a private network', () => {
     await from(proxied.kernel, proxied.key, '127.0.0.1', { 'x-real-ip': '10.9.9.9' })
     await from(proxied.kernel, proxied.key, '127.0.0.1')
     await from(proxied.kernel, proxied.key, '127.0.0.1')
+    // A proxy's word on it, but not the header named: the header it writes is another.
+    await from(proxied.kernel, proxied.key, '127.0.0.1', { 'x-forwarded-for': '1.2.3.9' })
     expect(refusals(logger)).toEqual([
       'A request with an API key that is only good from some addresses was refused: it came from an address that isn’t the internet’s (this server, a private network, or a range kept for another use), by the proxy’s header (x-real-ip), and a key’s list takes addresses of the internet only. A caller on the server or its network uses a key without a list.',
+      // Nothing of a proxy's: this machine's own, never told to set what is set (round ten's
+      // o2, finding 3).
+      'A request with an API key that is only good from some addresses was refused: it came from this machine carrying none of a proxy’s headers, taken for this machine’s own (a script or a health check), and a key’s list takes addresses of the internet only: such a caller uses a key without a list. If it came through a proxy of yours on this machine, that proxy writes none of the headers it should: make it write x-real-ip on every request (see Hosting › Reverse proxy).',
       expect.stringMatching(
         /behind the proxy the visitor’s address isn’t known, because the header CMS_ADDRESS_HEADER names \(x-real-ip\) held no address\. Set CMS_ADDRESS_HEADER/,
       ),

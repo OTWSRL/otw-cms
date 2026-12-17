@@ -2,7 +2,8 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { subscribe } from 'node:diagnostics_channel'
 import { isIP } from 'node:net'
 import { isNear } from './near'
-import { proxyTrust, type ProxyTrust } from './proxy-trust'
+import { tunnelledIPv4 } from './public-address'
+import { isLoopback, proxyTrust, type ProxyTrust } from './proxy-trust'
 import {
   addressSaid,
   connectionNote,
@@ -113,6 +114,12 @@ export interface AddressRead {
   /** Behind a trusted proxy, the connection was noted by nobody, so its visitor is unknown. */
   unnoted?: true
   /**
+   * Behind a proxy with a header named, a request from this machine that carried nothing of a
+   * proxy's: taken for this machine's own (a script, a health check). A proxy beside the site
+   * that writes none of the headers looks the same, so its lines say both.
+   */
+  local?: true
+  /**
    * Whether the request arrived with an `X-Forwarded-For` (before the framework fills one
    * in); `null` where nobody noted. On a site that trusts no proxy it is one sign of a proxy
    * nobody told the site of.
@@ -132,7 +139,8 @@ export function readAddress(
   header: string | null = null,
   trusts: ProxyTrust = proxyTrust(),
 ): AddressRead {
-  const { address: own, forwardedFor } = readConnectionNote(connection.getStore())
+  const note = readConnectionNote(connection.getStore())
+  const { address: own, forwardedFor } = note
   if (!proxied) return { address: own, visitor: own !== null, said: false, forwardedFor }
   // Nobody noted where it came from: nothing shows it is the proxy's, so no header is its word.
   if (own === null)
@@ -140,9 +148,20 @@ export function readAddress(
   if (!trusts(own))
     return { address: own, visitor: true, said: false, forwardedFor, pastProxy: true }
   const said = addressSaid((name) => headers.get(name) ?? undefined, header, forwardedFor)
-  return said === undefined
-    ? { address: own, visitor: false, said: false, forwardedFor }
-    : { address: said, visitor: true, said: true, forwardedFor }
+  if (said !== undefined) return { address: said, visitor: true, said: true, forwardedFor }
+  // From this machine with nothing of a proxy's, a header being named: a script or a health
+  // check beside the site, its own caller, as under cms serve (round ten's o2, finding 3), or
+  // a proxy here that writes nothing, which no header tells apart. Counted by the same address
+  // as before; told apart so that its lines speak to both, never as the proxy's.
+  const arrived = { host: note.forwardedHost === true, proto: note.forwardedProto === true }
+  if (
+    header !== null &&
+    isLoopback(own) &&
+    proxyWords(headers, forwardedFor, header, arrived).length === 0
+  ) {
+    return { address: own, visitor: true, said: false, forwardedFor, local: true }
+  }
+  return { address: own, visitor: false, said: false, forwardedFor }
 }
 
 /** The address a request is counted by, or `null` when nothing says: see `readAddress()`. */
@@ -164,10 +183,15 @@ export function currentConnection(): string | null {
  * What a visitor is counted under. An IPv4 address is one visitor's (or one household's). An
  * IPv6 address is one of the 18 quintillion its holder was given, so it is counted by its
  * network, the first 64 bits: counted whole, anyone could have a fresh address for every request.
+ * A tunnel's address (NAT64, 6to4, Teredo) is counted by the IPv4 caller it carries, named with
+ * its tunnel so that it never shares a direct caller's count: by its network, every IPv4
+ * visitor behind one NAT64 front would be one (round ten's o2).
  */
 export function clientKey(address: string | null): string {
   if (address === null) return 'unknown'
   if (isIP(address) !== 6) return address
+  const carried = tunnelledIPv4(address)
+  if (carried) return `${carried.address} by ${carried.tunnel}`
   const [head = '', tail] = address.split('::')
   const before = head === '' ? [] : head.split(':')
   const after = tail === undefined || tail === '' ? [] : tail.split(':')
@@ -183,21 +207,26 @@ export function clientKey(address: string | null): string {
 
 /**
  * The headers of a proxy that a request carries, by name: what a proxy writes to say who is
- * asking (`PROXY_HEADERS`), the one the operator named, and `X-Forwarded-For` where the
- * request arrived with one. The framework fills that one in itself, so only the note taken
- * as the request arrived says whether it came with it; where nobody noted, it can't be told
- * and is taken for carried.
+ * asking (`PROXY_HEADERS`), the one the operator named, `X-Forwarded-For` where the request
+ * arrived with one, and `X-Forwarded-Host` and `-Proto` where `arrived` says it came with them.
+ * The framework fills those three in itself, so only the note taken as the request arrived
+ * says whether it came with them; where nobody noted, an X-Forwarded-For can't be told and is
+ * taken for carried, and the other two are taken for the framework's. Every line that speaks
+ * of a proxy's word reads this one list (round ten's o2, finding 4).
  */
 export function proxyWords(
   headers: Headers,
   forwardedFor: boolean | null,
   named: string | null = null,
+  arrived: { host: boolean; proto: boolean } | null = null,
 ): string[] {
   const names = PROXY_HEADERS.filter((name) => headers.has(name))
   if (named && named !== 'x-forwarded-for' && !names.includes(named) && headers.has(named)) {
     names.push(named)
   }
   if (forwardedFor !== false && headers.has('x-forwarded-for')) names.unshift('x-forwarded-for')
+  if (arrived?.host && headers.has('x-forwarded-host')) names.push('x-forwarded-host')
+  if (arrived?.proto && headers.has('x-forwarded-proto')) names.push('x-forwarded-proto')
   return names
 }
 
