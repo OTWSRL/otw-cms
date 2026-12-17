@@ -429,28 +429,42 @@ async function anyExists(root: string, paths: readonly string[]): Promise<boolea
 }
 
 /**
- * Whether a file's folder is the site's own: where it, or the nearest part of it that is
- * there, really is, under the site. A link on the way that leads outside, or nowhere, makes
- * it not: written through, a managed file would land outside the site (round eight's m4,
- * finding 8). `site` is the site's own real path.
+ * Whether the folders under the site are the site's own: each part of a folder's path below
+ * the site is a folder there, or a link whose real path is under the site. A link on the way
+ * that leads outside, or nowhere, makes it not: written through, a managed file would land
+ * outside the site (round eight's m4, finding 8). Each part is looked at once, for every
+ * folder that shares it; a part that isn't there yet is made a folder of the site's.
  */
-async function insideSite(site: string, folder: string): Promise<boolean> {
-  for (let dir = folder; ; dir = dirname(dir)) {
-    const real = await realpath(dir).catch((error: NodeJS.ErrnoException) => {
+function siteFolders(root: string): (folder: string) => Promise<boolean> {
+  // The site's real path, asked only where a part is a link: most sites have none.
+  let site: Promise<string> | undefined
+  const real = () => (site ??= realpath(root))
+  const parts = new Map<string, Promise<boolean>>([[root, Promise.resolve(true)]])
+  const inside = (path: string): Promise<boolean> => {
+    const known = parts.get(path)
+    if (known) return known
+    const parent = dirname(path)
+    // Not under the site at all: never the site's.
+    const answer =
+      parent === path ? Promise.resolve(false) : inside(parent).then((ok) => ok && part(path))
+    parts.set(path, answer)
+    return answer
+  }
+  const part = async (path: string): Promise<boolean> => {
+    const found = await lstat(path).catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null
       throw error
     })
-    if (real !== null) return real === site || real.startsWith(site + sep)
-    // Not there, or a link that leads nowhere: never written through.
-    if (
-      await lstat(dir).then(
-        (found) => found.isSymbolicLink(),
-        () => false,
-      )
-    )
-      return false
-    if (dirname(dir) === dir) return false
+    if (found === null || !found.isSymbolicLink()) return true
+    const target = await realpath(path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR' || error.code === 'ELOOP') return null
+      throw error
+    })
+    if (target === null) return false
+    const own = await real()
+    return target === own || target.startsWith(own + sep)
   }
+  return inside
 }
 
 async function readIfExists(path: string): Promise<string | null> {
@@ -480,23 +494,23 @@ export async function generate({
     (await exists(join(cmsDir, 'templates.tsx'))) || (await exists(join(cmsDir, 'templates.ts')))
   const files: GenerateResult['files'] = []
   const clashing = new Set<string>()
-  const site = await realpath(root)
-  // Asked once a folder: most of the files share a few.
-  const asked = new Map<string, Promise<boolean>>()
-  const outside = async (target: string) => {
-    const folder = dirname(target)
-    if (!asked.has(folder)) asked.set(folder, insideSite(site, folder))
-    return !(await asked.get(folder))
-  }
-  for (const retired of retiredFiles(layout)) {
+  const command = await launcherPath(root)
+  const managedList = managedFiles(config, layout, admin, templates, proxy, command)
+  const retiredList = retiredFiles(layout)
+  // Asked where a file is about to be written or removed, each part of a path once: most
+  // runs change nothing, and a site's dev and build wait for this.
+  const inside = siteFolders(root)
+  const outside = async (target: string) => !(await inside(dirname(target)))
+  for (const retired of retiredList) {
     const target = join(root, ...retired.path.split('/'))
-    if (await outside(target)) {
-      files.push({ path: retired.path, status: 'outside' })
-      continue
-    }
-    const existing = await readIfExists(target)
+    // A link, a folder or a pipe there is the site's own: never read, never removed.
+    const existing = (await notAFile(target)) ? '' : await readIfExists(target)
     if (existing === null) continue
     if (isManaged(existing)) {
+      if (await outside(target)) {
+        files.push({ path: retired.path, status: 'outside' })
+        continue
+      }
       await removeRoute(target)
       files.push({ path: retired.path, status: 'removed' })
     } else {
@@ -508,19 +522,18 @@ export async function generate({
   if (proxy.length === 0) {
     const path = layout.srcDir ? `${layout.srcDir}/${PROXY_FILE}` : PROXY_FILE
     const target = join(root, ...path.split('/'))
-    if (!(await outside(target)) && isManaged(await readIfExists(target))) {
-      await unlink(target)
-      files.push({ path, status: 'removed' })
+    if (!(await notAFile(target)) && isManaged(await readIfExists(target))) {
+      if (await outside(target)) {
+        files.push({ path, status: 'outside' })
+      } else {
+        await unlink(target)
+        files.push({ path, status: 'removed' })
+      }
     }
   }
-  const command = await launcherPath(root)
-  for (const managed of managedFiles(config, layout, admin, templates, proxy, command)) {
+  for (const managed of managedList) {
     if (clashing.has(managed.path)) continue
     const target = join(root, ...managed.path.split('/'))
-    if (await outside(target)) {
-      files.push({ path: managed.path, status: 'outside' })
-      continue
-    }
     // A link in a managed file's place is the site's own, wherever it leads: written
     // through, the file would land outside the site. So is a folder, or anything but a file.
     if (await notAFile(target)) {
@@ -535,11 +548,13 @@ export async function generate({
     const existing = await readIfExists(target)
     if (await anyExists(root, managed.unless ?? [])) {
       // The site answers there itself. One this wrote before the site's own came goes.
-      if (isManaged(existing)) {
+      if (!isManaged(existing)) {
+        files.push({ path: managed.path, status: 'own' })
+      } else if (await outside(target)) {
+        files.push({ path: managed.path, status: 'outside' })
+      } else {
         await removeRoute(target)
         files.push({ path: managed.path, status: 'removed' })
-      } else {
-        files.push({ path: managed.path, status: 'own' })
       }
       continue
     }
@@ -547,6 +562,8 @@ export async function generate({
       files.push({ path: managed.path, status: managed.replaceable ? 'own' : 'kept' })
     } else if (existing === managed.content) {
       files.push({ path: managed.path, status: 'unchanged' })
+    } else if (await outside(target)) {
+      files.push({ path: managed.path, status: 'outside' })
     } else {
       await mkdir(dirname(target), { recursive: true })
       await replaceFile(target, managed.content)

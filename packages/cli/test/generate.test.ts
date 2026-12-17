@@ -488,6 +488,16 @@ export const dynamic = 'force-dynamic'
     }
   })
 
+  it('leaves a pipe in a retired file’s place alone, unread', async () => {
+    // Read, it would hold every dev and build until something wrote to it.
+    const { execFileSync } = await import('node:child_process')
+    const old = join(root, 'src/app/(site)/[[...slug]]/page.tsx')
+    await mkdir(join(old, '..'), { recursive: true })
+    execFileSync('mkfifo', [old])
+    const result = await statuses()
+    expect(result['src/app/(site)/[[...slug]]/page.tsx']).toBe('kept')
+  })
+
   it('fails on invalid JSON without writing anything', async () => {
     await writeFile(join(root, 'cms.config.json'), '{ plugins: ')
     await expect(generate({ root })).rejects.toThrow(SyntaxError)
