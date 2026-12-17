@@ -739,9 +739,11 @@ describe('what the proxy tells a release about who is asking', () => {
     const warned: string[] = []
     let clock = Date.UTC(2026, 11, 17, 9, 5)
     let from = '5.6.7.1'
+    const timers: (() => void)[] = []
     const server = createProxy(() => live, {
       warn: (message) => warned.push(message),
       now: () => clock,
+      schedule: (run) => void timers.push(run),
     })
     server.prependListener('connection', (socket) =>
       Object.defineProperty(socket, 'remoteAddress', { value: from }),
@@ -771,11 +773,15 @@ describe('what the proxy tells a release about who is asking', () => {
     await ask()
     expect(warned).toHaveLength(2)
     expect(warned[1]).toContain('a request from a private network carried a proxy’s headers')
+    // Said when the window ends, not only with the next request, however long after (round
+    // ten's o2, finding 5, for the site; cms serve is its twin), naming nothing of one request.
     clock += 10 * 60_000
+    for (const run of timers.splice(0)) run()
+    expect(warned).toHaveLength(3)
+    expect(warned[2]).toContain('cms: 13 requests since 2026-12-17 09:05 UTC from a connection')
     from = '5.6.7.1'
     await ask()
     expect(warned).toHaveLength(3)
-    expect(warned[2]).toContain('cms: 14 requests since 2026-12-17 09:05 UTC from a connection')
     for (const line of warned) {
       expect(line).not.toMatch(/5\.6\.7\.|173\.245|10\.0\.0\.5/)
     }
