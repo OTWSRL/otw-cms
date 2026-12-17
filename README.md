@@ -640,8 +640,10 @@ methods. Payment webhooks verify their signatures and are idempotent.
   on top of `SameSite=Lax`. The site is the request's own origin, the site address setting, or,
   with `CMS_TRUST_PROXY`, the forwarded host and protocol on the proxy's own connections;
   forwarded headers are ignored otherwise, since anyone can send them (Next.js itself takes a
-  request's scheme from any caller's `X-Forwarded-Proto`, which decides only that caller's own
-  answers; set the site address and links use it). Redirects only go to same-site paths.
+  request's scheme from any caller's `X-Forwarded-Proto`: with no site address that decides the
+  scheme of what the site writes in answer to that caller, links in its pages, and `robots.txt`
+  and the sitemaps, which are cached for ten minutes; emails take the site address only. Set
+  it). Redirects only go to same-site paths.
 - **`cms serve`'s control port**, which the admin uses to start updates, listens on loopback
   only and requires a random bearer token (compared in constant time) that it hands to the
   releases it starts. Starting an update needs `core.manage_updates`.

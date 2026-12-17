@@ -92,24 +92,22 @@ cache)/_npx"` (`npm cache clean` leaves it), `bun pm cache rm` for bunx, and whe
 cms`, `yarn global remove cms` or `bun remove --global cms`. Then change the database
      password and `CMS_SECRET` that were in that environment.
 - **An update or a plugin whose install fails, or is stopped, is not undone: it is said.**
-  `cms update` and `cms plugin add` write `package.json` and then install. If the install
-  fails, the files stay as written and the command says the install did not finish; if the
-  command is stopped (Ctrl-C, a time limit, a closed terminal) anywhere from that write to
-  its last step, it says nothing more, and the files stay as written too. Either way the
-  next `node cms.mjs update` or `plugin` command, whatever it names, says that run first,
-  with its command as typed, and the steps that put the files right: your package
-  manager's install in the site's folder, `node cms.mjs generate`, and that command again
-  (an add run again lists its plugin once it is installed). It does nothing else, of that
-  run or of what was typed now, and ends with an error code: the note records what a run
-  meant to do, never what it did, and finishing on its word listed a plugin that was never
-  installed and said "updated" over writes that never happened. Where that run had
-  `--commit`, it says the tree must be clean again before it is run again. `update
---check` says it and changes nothing. Don't stash the changed files to start again:
-  `package.json` and the lockfile may hold the update.
-  The note that a run is owed (`node_modules/.cache/otw-cms/install-owed`) is read only as a
-  small file of its own and written through no link; a link there, or in place of a folder
-  on that path, stops the command with a message naming it. Every read of `package.json`
-  and `cms.config.json` is bounded, and they are written through no link; one with another
+  `cms update` and `cms plugin add` write `package.json` and then install. Where the run
+  stops before its last step (an install that fails, a write refused, Ctrl-C, a time limit,
+  a closed terminal), it says then what is left of it, from its own plan: the steps as you
+  do them in the site's folder (your package manager's install, `node cms.mjs generate`; for
+  a plugin, its line in `cms.config.json` or the package manager's own removal; with
+  `--commit`, the branch to commit on) and its own last words (for an update, stopping the
+  site and `node cms.mjs migrate`, which backs up first). A run stopped before its first
+  write says nothing was changed. Nothing is kept for a later run to read: a note of what a
+  run meant to do failed five rounds of review, finished on its word or named back as
+  advice. A run killed outright (`kill -9`, a lost machine) says nothing, as a package
+  manager doesn't; `update --check` says where `package.json` asks for a version that isn't
+  installed, and the site's build runs `node cms.mjs generate` itself. Don't stash the
+  changed files to start again: `package.json` and the lockfile may hold the update.
+  Every read of `package.json`
+  and `cms.config.json` is bounded (a plugin's own `package.json` too, in the site and in
+  every folder above it), and they are written through no link, nor into a pipe;and they are written through no link; one with another
   name elsewhere (a hard link) is replaced, never written into. A lookup of the registry
   that gets no answer in a minute is given up, and one in flight ends when `cms serve`
   stops. (The files used to be left changed with nothing said;
@@ -190,8 +188,9 @@ document. So the door that acts refuses what it can tell, by the browser's own w
   route says `embeddable: true`.
 - The frame headers stay, as the outer layer. Every answer of the site's own carries
   `X-Frame-Options: SAMEORIGIN` and no policy of the CMS's, so an upload's sandbox and a
-  policy of your own are no longer replaced (they were in 1.25.0). (A redirect the framework
-  answers by itself, for a trailing slash, carries none and shows nothing.) The account's pages keep
+  policy of your own are no longer replaced (they were in 1.25.0). (What the framework
+  answers by itself carries none and shows nothing of the site's: a redirect for a trailing
+  slash, and its error page for an address it can't read, such as `/%`.) The account's pages keep
   `DENY` and `frame-ancestors 'none'` under every spelling of their address (`/%61ccount` missed
   it), and the admin `SAMEORIGIN` and `'self'`. A site's own `X-Frame-Options: DENY` is kept;
   any other value of a site's is replaced by the CMS's. A route's own `X-Frame-Options` is
@@ -230,11 +229,12 @@ shared one count.
   (`CMS_TRUST_PROXY=172.18.0.5`, `173.245.48.0/20,2400:cb00::/32`), never as a log names
   them. No private network is trusted whole: a container engine can hand every caller of a
   published port to the site from its gateway on one (Docker Engine on Linux does it over
-  IPv6). A request that connects from anywhere else is its own caller, whatever it carries,
-  for its address and for the site's own host (`X-Forwarded-Host`). (Next.js itself builds a
-  request's own address from any caller's `X-Forwarded-Proto`; that is the caller's word,
-  and with no Site address decides whether its own post is refused and the scheme of links
-  the site writes in answer to it, such as a password reset's.) A connection nobody noted (a
+  IPv6). A request that connects from anywhere else is its own caller for its address and for the
+  site's own host (`X-Forwarded-Host`), whatever it writes. (Next.js itself builds a
+  request's own address from any caller's `X-Forwarded-Proto`; with no Site address that
+  caller's word decides whether its own post is refused and the scheme of what the site
+  writes in answer to it: links in its pages, and `robots.txt` and the sitemaps, which are
+  cached for ten minutes. Emails take the Site address only. Set it.) A connection nobody noted (a
   reset connection Node still hands over, Bun's server, a site whose instrumentation file
   doesn't call the CMS's `register()`, the first request of a serverless instance) is
   nobody: its visitor is unknown, counted with every other unknown one, and no key with a
@@ -252,13 +252,20 @@ shared one count.
   **Until a CDN in front is listed**, the site doesn't take its word for the site's own
   address either: with no Site address, every form posted through it is refused as from
   another site, the first-run form included. Where a request from elsewhere carries the
-  named header where a limit or a key's list is asked, or a post refused that way arrived
-  with a proxy's word (as noted when it arrived: the framework fills `X-Forwarded-Host` and
-  `-Proto` in on every request), the log says so: the first at once, naming the headers,
-  then, with the next such request ten minutes or more later, how many there were since
-  when, by date. It never says from where: a
-  line that named an address could be made to name a stranger's, by strangers who send more
-  than your CDN does, and listing it would trust the stranger.
+  named header where a limit or a key's list is asked, the log says so. Where a post is
+  refused and the site has no Site address, the log speaks only of one from the site's own
+  address as the forwarding headers it arrived with describe it (as noted when it arrived:
+  the framework fills `X-Forwarded-Host` and `-Proto` in on every request): an honest page
+  behind a proxy whose word wasn't taken; a stranger's page, a script's post and a site
+  with a Site address are said nothing. Each such line is said at once the first time, then
+  how many there were since when, by date, as a window of ten minutes ends or with the next
+  one. A count names nothing of any one request, and no line says from where: a line that
+  named an address could be made to name a stranger's, by strangers who send more than your
+  CDN does, and listing it would trust the stranger. Behind NAT64, 6to4 or Teredo, a visitor
+  is counted by the IPv4 address its tunnel carries, never as one with every other visitor
+  of that tunnel. A request from this machine that carries nothing of a proxy's, a header
+  being named, is this machine's own (a health check, a cron), as under `cms serve`; its
+  line says so, and what to do if a proxy on this machine writes nothing.
 - `x-forwarded-for` is told apart from the framework's own: Next.js writes that header itself,
   with the connection's address, on a request that came without one, so behind a proxy that
   doesn't write it the header named itself as the visitor. Whether a request arrived with the
@@ -311,8 +318,9 @@ shared one count.
   (said where a post is refused for it too: behind such a proxy every form is refused until
   `CMS_TRUST_PROXY` or `SITE_URL` is set). None of these lines names the caller's address:
   one that did, beside advice to list a proxy's addresses, let strangers be listed. A name
-  for `CMS_ADDRESS_HEADER` that never carries an address (Host, X-Forwarded-Host,
-  Forwarded, Origin and the like) is not read, and said.
+  for `CMS_ADDRESS_HEADER` that never carries an address (Host, X-Forwarded-Host, Origin
+  and the like) is not read, and said; nor is `Forwarded`, whose address (`for=`) is in a
+  grammar of its own the site doesn't read.
   That last one looks for `X-Forwarded-For`, `X-Real-IP`, `Forwarded`, `Via` and the common
   CDN headers only: a proxy that writes none of them (a tunnel, nginx's `proxy_pass` alone) is
   not seen, and every visitor behind it is counted as the proxy with nothing said. Nothing
@@ -336,25 +344,35 @@ shared one count.
   addresses is refused (one whose list takes in every address, such as `::/0`, opens for
   everyone, as it did there), until you update again. **`cms serve` never rolls back to
   such a release**: Dashboard › Updates offers no Roll back to one, and the request is
-  refused, saying how to go back by hand (stop `cms serve`, start that release from its
-  folder with `next start` and the site's environment). An older release still answers
+  refused: going back across 1.26.0 isn't supported, and the way back is a backup of the
+  server from before the update. (Started by hand outside `cms serve`, a release loses the
+  database folder, the address it listens on and the rules `cms serve` gives it: on the
+  embedded database it opened an empty site's set-up form to anyone.) No other job puts one
+  live either: an update, a plugin's install or removal, or an automatic update whose
+  release has a CMS from before 1.26.0, or moves a package the job didn't plan (the site's
+  files behind the release that runs), fails before the switch and names the folder to copy
+  the site's files from. An older release still answers
   where the record says so at start; then the log of `cms serve` says so at every start,
   and so does the last word of any job that keeps it live. The older release's own screen
-  is told nothing: a note made to ride on it failed four rounds of review. `cms serve`
+  is told nothing, and shown no failed check, which it would read as "the latest version":
+  a note made to ride on it failed four rounds of review. `cms serve`
   never tells you to install an older version of itself, a command it prints included. A release is known by the version of `@otwdesign/next` it has
   installed: a build that kept an older number (a checkout of the CMS between two releases)
   is taken for that older release.
 - An update or a Roll back whose state can't be saved right after the switch (a `.cms`
   folder left by a `sudo`, a full disk) leaves that release answering and ends as failed,
   saying that a restart of `cms serve` would start the release before, and how to put it
-  right; the next job of any kind records it and says so. One whose last step, copying the release's files back to
+  right; the next job of any kind records it and says so, with the folder to copy the site's
+  files from, a Roll back that fails included. One whose last step, copying the release's files back to
   the site, fails (a file `cms serve` can't write, the lockfile included) leaves that
   release answering and `cms serve` up, and ends as failed, naming the release's folder to
   copy `package.json`, the lockfile and the route files from. A site with a local package
   (`file:`, `link:`) keeps its own lockfile, and the job's last words name the command that
   brings it to what runs (never `@otwdesign/cli`, which is `cms serve` itself). Nothing is
   copied back through a link in the site, or into a folder that leads outside it: such a
-  file is named in the job's last words. Any job that throws, a check included, ends as failed and lets the
+  file is named in the job's last words. Each file copied back is a new one put in place,
+  never written into (a hard link in the site leads outside it too), and the walk for the
+  route files reads only plain files of at most a megabyte, no link and no pipe. Any job that throws, a check included, ends as failed and lets the
   next one start. A check that gets no answer from the registry in a minute gives up, so it
   never holds up an Update or a Roll back for longer; one that failed claims no version is
   the latest, and one whose result couldn't be saved is shown and says so. A release killed
