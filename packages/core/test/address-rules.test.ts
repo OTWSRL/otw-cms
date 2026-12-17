@@ -758,6 +758,55 @@ describe('a site that trusts a proxy', () => {
     }
   })
 
+  it('takes an X-Forwarded-Host or -Proto that arrived for a proxy’s word, and never the framework’s fill', async () => {
+    // nginx's common two-line block writes Host and X-Forwarded-Proto and nothing else: the
+    // limit's untold-proxy line saw no proxy, and under =1 such a request was this machine's
+    // own (round ten's o2, finding 4; removals W1 and W2).
+    for (const [arrived, header] of [
+      [{ forwardedHost: true }, 'x-forwarded-host'],
+      [{ forwardedProto: true }, 'x-forwarded-proto'],
+    ] as const) {
+      const untold = memoryLogger()
+      const plain = await bootKernel({ plugins: [shop], logger: untold })
+      const proxied = memoryLogger()
+      const told = await bootKernel({
+        plugins: [shop],
+        trustProxy: true,
+        addressHeader: 'x-real-ip',
+        logger: proxied,
+      })
+      const headers = { 'x-forwarded-host': 'shop.example', 'x-forwarded-proto': 'https' }
+      const nothing = { forwardedFor: false, forwardedHost: false, forwardedProto: false }
+      for (const [kernel, note] of [
+        [plain, { ...nothing, ...arrived }],
+        [told, { ...nothing, ...arrived }],
+      ] as const) {
+        await fromConnection(
+          '127.0.0.1',
+          () => kernel.handleApi(new Request(`${ORIGIN}/api/p/shop/limited`, { headers })),
+          note,
+        )
+      }
+      expect(untold.entries.map((entry) => entry.message).join('\n'), header).toContain(
+        `carrying a proxy’s headers (${header})`,
+      )
+      expect(proxied.entries.map((entry) => entry.message).join('\n'), header).toContain(
+        'counted a request as the proxy',
+      )
+      // The framework's fill alone: nothing of a proxy's.
+      const filled = memoryLogger()
+      const again = await bootKernel({ plugins: [shop], logger: filled })
+      await fromConnection(
+        '127.0.0.1',
+        () => again.handleApi(new Request(`${ORIGIN}/api/p/shop/limited`, { headers })),
+        nothing,
+      )
+      expect(filled.entries.filter((entry) => entry.message.includes('trusts no proxy'))).toEqual(
+        [],
+      )
+    }
+  })
+
   it('speaks of a refused post past the proxy only for the address its headers describe', async () => {
     // A proxy of the operator's that connects from elsewhere and isn't listed: its word for the
     // site's address isn't taken, so the site's own page is refused.
