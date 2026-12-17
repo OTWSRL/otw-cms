@@ -1,3 +1,4 @@
+import type * as FsPromises from 'node:fs/promises'
 import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,10 +9,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 // eight's m4, finding 2). The removal is the real one, then a link takes the place.
 let outside = ''
 vi.mock('node:fs/promises', async (original) => {
-  const real = await original<typeof import('node:fs/promises')>()
+  const real = await original<typeof FsPromises>()
   return {
     ...real,
-    rm: async (path: string, options?: Parameters<typeof real.rm>[1]) => {
+    rm: async (path: string, options?: Parameters<typeof FsPromises.rm>[1]) => {
       await real.rm(path, options)
       if (String(path).endsWith('install-owed') && outside) {
         await real.symlink(join(outside, 'made-through-the-link'), path)
