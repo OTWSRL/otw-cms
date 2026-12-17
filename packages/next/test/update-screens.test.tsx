@@ -135,6 +135,44 @@ describe('the Updates screen after a check that failed', () => {
   })
 })
 
+describe('the Updates screen’s releases', () => {
+  it('offers no Roll back to a release from before 1.26.0, and says it is done by hand', () => {
+    // cms serve refuses it (round nine's n3): a button that only says no is no button.
+    const serving = {
+      ...kernel,
+      actionUrl: (plugin: string, name: string) => `/admin/action/${plugin}/${name}`,
+    } as unknown as Kernel
+    const release = (id: string, version: string, status: 'live' | 'previous') => ({
+      id,
+      createdAt: '2026-10-30T09:00:00.000Z',
+      versions: { '@otwdesign/next': version },
+      status,
+    })
+    const html = renderToStaticMarkup(
+      <ServeUpdates
+        kernel={serving}
+        overview={{
+          channel: 'serve',
+          database: 'postgres',
+          current: release('r2', '1.26.0', 'live'),
+          releases: [
+            release('r0', '1.25.0', 'previous'),
+            release('r1', '1.26.0', 'previous'),
+            release('r2', '1.26.0', 'live'),
+          ],
+          autoUpdate: 'off',
+          lastCheck: null,
+          job: null,
+        }}
+      />,
+    )
+    expect(text(html)).toContain('Previous, from before 1.26.0: roll back to it by hand')
+    expect(html.match(/Roll back to this release/g)).toHaveLength(1)
+    expect(html).toContain('value="r1"')
+    expect(html).not.toContain('value="r0"')
+  })
+})
+
 describe('who is told what cms serve says', () => {
   it('is someone who may update the site, and nobody else is even asked for', async () => {
     // The overview names releases, versions and cms serve's own state: a role without the

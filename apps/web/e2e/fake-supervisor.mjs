@@ -20,14 +20,19 @@ const OWN_VERSION = JSON.parse(
 
 const release = (id, version, status) => ({
   id,
-  createdAt: `2026-10-${id === 'r1' ? '30' : '31'}T09:00:00.000Z`,
+  createdAt: `2026-10-${{ r0: '29', r1: '30', r2: '31' }[id]}T09:00:00.000Z`,
   versions: { '@otwdesign/next': version, 'library-fixture': '0.1.0' },
   status,
 })
 
 const state = {
   autoUpdate: 'off',
-  releases: [release('r1', '0.1.0', 'previous'), release('r2', '0.1.0', 'live')],
+  // Releases of today's rules, and one from before 1.26.0, which cms serve never rolls back to.
+  releases: [
+    release('r0', '1.25.0', 'previous'),
+    release('r1', '1.26.0', 'previous'),
+    release('r2', '1.26.0', 'live'),
+  ],
   lastCheck: {
     at: '2026-11-01T06:00:00.000Z',
     core: { from: '0.1.0', to: '0.1.3' },
