@@ -220,7 +220,7 @@ const MENTION = /(?<![A-Za-z0-9_.@-])cms(?![A-Za-z0-9_./-])/
  * its output may end in a CI's log (round eight's m4, finding 7).
  */
 export const SEARCH =
-  "grep -rnoE '(^|[^A-Za-z0-9_.@-])cms($|[^A-Za-z0-9_./-])' . --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=.next | cut -d: -f1,2 | uniq"
+  "grep -rnE '(^|[^A-Za-z0-9_.@-])cms($|[^A-Za-z0-9_./-])' . --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=.next | cut -d: -f1,2 | uniq"
 
 /** Whether a line holds the command's name as a word of its own. */
 export const mentions = (line: string): boolean => MENTION.test(line)

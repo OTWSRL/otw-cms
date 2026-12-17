@@ -144,7 +144,7 @@ describe('cms update', () => {
       // It rewrote the scripts, so it says what it read of the other files.
       'cms: no line in the 1 file read here holds the word cms by itself.',
       expect.stringContaining('cms: read: the scripts of package.json and 0 files of text'),
-      expect.stringContaining('cms: to search everything yourself: grep -rnoE'),
+      expect.stringContaining('cms: to search everything yourself: grep -rnE'),
       expect.stringContaining('cms: updated. Stop the site, run `node cms.mjs migrate`'),
     ])
     // No line an owner is told to type starts the command by a name.

@@ -771,6 +771,7 @@ describe('writeChanges', () => {
     await put(join(site, 'README.md'), 'readme\n')
     await put(join(root, 'pnpm-lock.yaml'), 'old\n')
     await put(join(root, 'apps', 'other', 'route.ts'), `${MARKER}\nother site\n`)
+    await put(join(root, 'apps', 'other', 'package-lock.json'), 'other\n')
     git('init', '--quiet')
     git('add', '--all')
     git('commit', '--quiet', '--message', 'site')
@@ -785,6 +786,8 @@ describe('writeChanges', () => {
     await writeFile(join(site, '.npmrc'), '//registry.example/:_authToken=secret\n')
     await writeFile(join(root, 'pnpm-lock.yaml'), 'new\n')
     await writeFile(join(root, 'apps', 'other', 'route.ts'), `${MARKER}\nchanged\n`)
+    // Another member's lockfile is that member's, not this site's.
+    await writeFile(join(root, 'apps', 'other', 'package-lock.json'), 'other, changed\n')
     expect((await updateFiles(site)).sort()).toEqual([
       '../../pnpm-lock.yaml',
       'cms.config.json',

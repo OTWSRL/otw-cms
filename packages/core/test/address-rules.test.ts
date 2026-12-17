@@ -638,6 +638,10 @@ describe('a site that trusts a proxy', () => {
     expect(
       logger.entries.filter((entry) => entry.message.includes('counted a request as the proxy')),
     ).toEqual([])
+    // Asked by a limit, the same: counted as nobody, never "as the proxy" (the limit's line
+    // is for a request from the proxy that came without the header).
+    await kernel.handleApi(new Request(`${ORIGIN}/api/p/shop/limited`, { headers: {} }))
+    expect(logger.entries.filter((entry) => entry.message.includes('as the proxy'))).toEqual([])
   })
 
   it('says a caller past the proxy by X-Forwarded-For only where the request arrived with one', async () => {
