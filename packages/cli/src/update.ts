@@ -48,7 +48,7 @@ export type FetchVersions = (name: string, installed: string) => Promise<Packume
 type Runner = (
   file: string,
   args: string[],
-  options: { cwd: string; timeout: number; killSignal: NodeJS.Signals },
+  options: { cwd: string; timeout: number; killSignal: NodeJS.Signals; signal?: AbortSignal },
 ) => Promise<{ stdout: string }>
 
 /**
@@ -80,6 +80,8 @@ export function npmView(
   root: string,
   runner: Runner = run,
   timeoutMs = VIEW_TIMEOUT_MS,
+  /** Ends a lookup in flight: cms serve stopping (round nine's n3, finding 8a). */
+  stopping?: AbortSignal,
 ): FetchVersions {
   return async (name, installed) => {
     // Every stable version, or from a prerelease on, to include its later prereleases. Not `*`:
@@ -90,9 +92,17 @@ export function npmView(
       ;({ stdout } = await runner(
         'npm',
         ['view', `${name}@${range}`, 'version', 'peerDependencies', '--json'],
-        { cwd: root, timeout: timeoutMs, killSignal: 'SIGKILL' },
+        {
+          cwd: root,
+          timeout: timeoutMs,
+          killSignal: 'SIGKILL',
+          ...(stopping ? { signal: stopping } : {}),
+        },
       ))
     } catch (error) {
+      if (stopping?.aborted) {
+        throw new Error('cms serve is stopping: the lookup was ended.', { cause: error })
+      }
       if ((error as { killed?: boolean }).killed) {
         throw new Error(
           `npm didn’t answer in ${timeoutMs / 1000} seconds: the registry may be down or unreachable from the server.`,

@@ -389,6 +389,15 @@ describe('writeBack', () => {
     } finally {
       await chmod(join(dir, 'package-lock.json'), 0o644)
     }
+    // Only a lockfile that isn't there is nothing to copy: any other answer about it (here a
+    // link that leads to itself) fails the copy (round nine's n3, finding 10: n23).
+    await rm(join(release.dir, 'package-lock.json'))
+    await symlink(join(release.dir, 'package-lock.json'), join(release.dir, 'package-lock.json'))
+    await expect(
+      writeBack({ site: dir, manager: 'npm', releasesDir: '' }, release, []),
+    ).rejects.toThrow(/ELOOP/)
+    await rm(join(release.dir, 'package-lock.json'))
+    await write(join(release.dir, 'package-lock.json'), 'release lock\n')
     // A manager's lockfile the release doesn't have is nothing to copy: no failure.
     await rm(join(release.dir, 'package-lock.json'))
     await expect(

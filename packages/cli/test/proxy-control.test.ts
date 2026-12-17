@@ -549,6 +549,25 @@ describe('what the proxy tells a release about who is asking', () => {
     })
   })
 
+  it('says at start which entries of its trust it doesn’t read, and why', () => {
+    // Removed, neither line failed a test for three rounds (round nine's n3, findings 10:
+    // n06 and n07).
+    expect(
+      proxyOptionsFromEnv({ CMS_TRUST_PROXY: '0.0.0.0/0', CMS_ADDRESS_HEADER: 'x-real-ip' })
+        .notices,
+    ).toContainEqual(
+      'cms: CMS_TRUST_PROXY lists ranges so wide they take in much of the internet, and they are not read: 0.0.0.0/0. List the addresses and ranges your proxy connects from, as its provider publishes them.',
+    )
+    expect(
+      proxyOptionsFromEnv({
+        CMS_TRUST_PROXY: '173.245.48.0/20 fe80::1%eth0',
+        CMS_ADDRESS_HEADER: 'x-real-ip',
+      }).notices,
+    ).toContainEqual(
+      'cms: CMS_TRUST_PROXY lists what isn’t an address or a range, and is not read for it: fe80::1%eth0. An address with an interface (%eth0) is never one a connection is noted from: write it without.',
+    )
+  })
+
   it('takes a proxy’s word from the connections it uses, and every other connection as its own caller', () => {
     // Ranges for a proxy that connects from the internet, such as a CDN; and what isn't one.
     const cdn = proxyOptionsFromEnv({

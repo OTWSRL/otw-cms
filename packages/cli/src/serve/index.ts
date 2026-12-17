@@ -6,7 +6,14 @@ import type { AddressInfo } from 'node:net'
 import { join, resolve } from 'node:path'
 import type { UpdateRequest } from '@otwdesign/core'
 import { loadEnv } from '../site.ts'
-import { detectPackageManager, packageName, planInstall, planRemove, planSite } from '../update.ts'
+import {
+  detectPackageManager,
+  npmView,
+  packageName,
+  planInstall,
+  planRemove,
+  planSite,
+} from '../update.ts'
 import { ControlError, createControlServer } from './control.ts'
 import { startRelease } from './processes.ts'
 import { createProxy, proxyOptionsFromEnv, releaseAddressEnv } from './proxy.ts'
@@ -153,11 +160,15 @@ export async function serve(options: ServeOptions): Promise<void> {
     uploadsDir: resolve(root, env.CMS_UPLOADS_DIR || '.data/uploads'),
   })
 
+  // Ended as cms serve stops: what each of its registry lookups waits on.
+  const stopping = new AbortController()
   const supervisor = new Supervisor(
     await loadState(stateFile),
     {
-      plan: (release, scope) => planSite(release.dir, scope),
-      planInstall: (release, name) => planInstall(release.dir, name),
+      plan: (release, scope) =>
+        planSite(release.dir, scope, npmView(release.dir, undefined, undefined, stopping.signal)),
+      planInstall: (release, name) =>
+        planInstall(release.dir, name, npmView(release.dir, undefined, undefined, stopping.signal)),
       planRemove: (release, name) => planRemove(release.dir, name),
       build: (id, changes, log) => buildRelease(builder, id, changes, log),
       migrate: (release, log) =>
@@ -222,6 +233,8 @@ export async function serve(options: ServeOptions): Promise<void> {
   const shutdown = async () => {
     clearInterval(timer)
     output('cms: stopping')
+    // A lookup in flight is ended with cms serve, never left running after it.
+    stopping.abort()
     proxy.close()
     control.close()
     await supervisor.stop()

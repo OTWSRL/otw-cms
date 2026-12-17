@@ -408,6 +408,53 @@ describe('npmView', () => {
     await expect(npmView('/s', offline)('x', '1.0.0')).rejects.toThrow('spawn npm ENOENT')
   })
 
+  it(
+    'ends npm when cms serve stops, however long the lookup had left',
+    { timeout: 15_000 },
+    async () => {
+      // Left running, the lookups outlived a stopped cms serve under pid 1 (round nine's n3,
+      // finding 8a). A real process, ended for real.
+      const dir = await mkdtemp(join(tmpdir(), 'cms-view-stop-'))
+      try {
+        const pidFile = join(dir, 'pid')
+        const hanging = join(dir, 'npm')
+        await writeFile(hanging, `#!/bin/sh\necho $$ > "${pidFile}"\nexec sleep 30\n`, {
+          mode: 0o755,
+        })
+        const { execFile } = await import('node:child_process')
+        const { promisify } = await import('node:util')
+        const real = promisify(execFile)
+        const stopping = new AbortController()
+        const started = Date.now()
+        const lookup = npmView(
+          dir,
+          (_file, args, options) => real(hanging, args, options),
+          60_000,
+          stopping.signal,
+        )('x', '1.0.0')
+        setTimeout(() => stopping.abort(), 1_500)
+        await expect(lookup).rejects.toThrow('cms serve is stopping: the lookup was ended')
+        expect(Date.now() - started).toBeLessThan(8_000)
+        const pid = Number(await readFile(pidFile, 'utf8'))
+        // The abort answers at once; the process is ended a moment after.
+        const gone = async () => {
+          for (let n = 0; n < 40; n++) {
+            try {
+              process.kill(pid, 0)
+            } catch {
+              return true
+            }
+            await new Promise((resolve) => setTimeout(resolve, 50))
+          }
+          return false
+        }
+        expect(await gone()).toBe(true)
+      } finally {
+        await rm(dir, { recursive: true, force: true })
+      }
+    },
+  )
+
   it('gives up on a registry that doesn’t answer, and ends npm', { timeout: 15_000 }, async () => {
     // npm's own timeouts and retries held a check, and with it every Update and Roll back,
     // for sixteen minutes (round eight's m3, finding 9). A real process, ended for real.
