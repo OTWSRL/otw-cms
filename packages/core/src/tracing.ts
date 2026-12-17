@@ -178,16 +178,15 @@ let watching = false
  */
 export function connectionNote(address: string, headers: object | undefined): string {
   const sent = headers as Record<string, unknown> | undefined
-  const arrived = ARRIVED.filter(([name]) => sent?.[name] !== undefined)
-    .map(([, letter]) => letter)
-    .join('')
-  return `${arrived}${NOTE_SEPARATOR}${address}`
+  // Plain concatenation: this runs for every request the server takes.
+  return (
+    (sent?.['x-forwarded-for'] === undefined ? '' : 'f') +
+    (sent?.['x-forwarded-host'] === undefined ? '' : 'h') +
+    (sent?.['x-forwarded-proto'] === undefined ? '' : 'p') +
+    NOTE_SEPARATOR +
+    address
+  )
 }
-const ARRIVED: readonly (readonly [string, string])[] = [
-  ['x-forwarded-for', 'f'],
-  ['x-forwarded-host', 'h'],
-  ['x-forwarded-proto', 'p'],
-]
 const NOTE_SEPARATOR = '|'
 
 /** A note read back: each `forwarded…` is `null` where nothing was noted (no server of Node's). */
