@@ -104,6 +104,7 @@ export {
   TraceCollector,
   noteConnection,
   addressHeaderName,
+  addressHeaderProblem,
   addressNotices,
   addressSaid,
   cleanAddress,
@@ -129,7 +130,9 @@ export {
   type MigrateSiteResult,
 } from './site-migrations'
 export {
+  ADDRESS_RULES_SINCE,
   availableUpdates,
+  beforeAddressRules,
   staleServeNotice,
   type AutoUpdateMode,
   type PackageChange,

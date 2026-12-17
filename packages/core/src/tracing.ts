@@ -310,10 +310,62 @@ export const PROXY_HEADERS: readonly string[] = [
   'fly-client-ip',
 ]
 
+/**
+ * Headers that carry what the visitor wrote about the request or the site, never their address:
+ * a proxy writes Host and X-Forwarded-Host from what the visitor typed, so named by a slip for
+ * x-forwarded-for they let a visitor's own Host open a key (round nine's n3, finding 2).
+ * Forwarded holds an address in a grammar of its own, which nothing here reads.
+ */
+const NOT_AN_ADDRESS = new Set([
+  'host',
+  'x-forwarded-host',
+  'x-forwarded-proto',
+  'x-forwarded-port',
+  'x-forwarded-prefix',
+  'x-forwarded-server',
+  'x-forwarded-scheme',
+  'x-forwarded-ssl',
+  'x-original-host',
+  'x-host',
+  'x-original-url',
+  'x-rewrite-url',
+  'forwarded',
+  'via',
+  'origin',
+  'referer',
+  'user-agent',
+  'cookie',
+  'authorization',
+  'proxy-authorization',
+  'connection',
+  'upgrade',
+  'te',
+  'transfer-encoding',
+  'expect',
+  'range',
+])
+const NOT_AN_ADDRESS_FAMILIES = ['content-', 'accept', 'sec-', 'if-']
+
+/** Why what was typed for `CMS_ADDRESS_HEADER` isn't read, for the start notice, or `null`. */
+export function addressHeaderProblem(typed: string | undefined): string | null {
+  const name = typed?.trim().toLowerCase() ?? ''
+  if (name === '') return null
+  if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(name)) {
+    return `CMS_ADDRESS_HEADER isn’t a header’s name, and is ignored: it holds “${(typed ?? '').slice(0, 80)}”. A name is letters, digits and hyphens, such as x-forwarded-for.`
+  }
+  if (
+    NOT_AN_ADDRESS.has(name) ||
+    NOT_AN_ADDRESS_FAMILIES.some((family) => name.startsWith(family))
+  ) {
+    return `CMS_ADDRESS_HEADER names ${name}, which carries what the visitor wrote about the request or the site, never their address, and is not read. Name the header your proxy writes the visitor’s address in, such as x-forwarded-for or x-real-ip.`
+  }
+  return null
+}
+
 /** A header's name as the operator typed it for `CMS_ADDRESS_HEADER`, or `null` for none. */
 export function addressHeaderName(typed: string | undefined): string | null {
   const name = typed?.trim().toLowerCase() ?? ''
-  return /^[a-z0-9][a-z0-9-]{0,63}$/.test(name) ? name : null
+  return name !== '' && addressHeaderProblem(typed) === null ? name : null
 }
 
 /** How to name the header, said wherever its absence is: no one header is right for every proxy. */
@@ -331,11 +383,8 @@ export const NAME_THE_HEADER =
 export function addressNotices(proxied: boolean, typed: string | undefined): string[] {
   const named = addressHeaderName(typed)
   const notices: string[] = []
-  if (typed && !named) {
-    notices.push(
-      `CMS_ADDRESS_HEADER isn’t a header’s name, and is ignored: it holds “${typed.slice(0, 80)}”. A name is letters, digits and hyphens, such as x-forwarded-for.`,
-    )
-  }
+  const problem = addressHeaderProblem(typed)
+  if (problem) notices.push(problem)
   if (proxied && !named) {
     notices.push(
       `The site is behind a proxy it trusts (CMS_TRUST_PROXY), and CMS_ADDRESS_HEADER names no header: every visitor is counted as the proxy, all of them share each rate limit, and an API key that is only good from some addresses is refused. ${NAME_THE_HEADER}`,

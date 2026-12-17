@@ -1,6 +1,7 @@
 import { Agent, createServer, request, type IncomingHttpHeaders, type Server } from 'node:http'
 import {
   addressHeaderName,
+  addressHeaderProblem,
   addressSaid,
   cleanAddress,
   countedNotices,
@@ -106,8 +107,9 @@ function reading(
   if (fromProxy(peer, outerProxy, trusts)) {
     const visitor = named === null ? undefined : saidBy(incoming, named)
     if (visitor !== undefined) return { visitor, problem: null }
-    // From this machine with nothing of a proxy's: the caller is this machine.
-    if (!outerProxy && proxyWords(incoming, null).length === 0) {
+    // From this machine with nothing of a proxy's: the caller is this machine, a script or a
+    // health check, with or without a proxy said to be in front (round nine's n3, finding 9).
+    if (isLoopback(peer) && proxyWords(incoming, null).length === 0) {
       return { visitor: peer, problem: null }
     }
     return { visitor: undefined, problem: named === null ? 'unnamed' : 'missing' }
@@ -272,11 +274,8 @@ export function proxyOptionsFromEnv(env: Record<string, string | undefined>): {
       `cms: CMS_ADDRESS_HEADER: cms serve takes ${addressHeader} from connections from this machine only, a proxy beside it; with no CMS_TRUST_PROXY, no other connection’s is taken.`,
     )
   }
-  if (env.CMS_ADDRESS_HEADER && !addressHeader) {
-    notices.push(
-      `cms: CMS_ADDRESS_HEADER isn’t a header’s name, and is ignored: it holds “${env.CMS_ADDRESS_HEADER.slice(0, 80)}”. A name is letters, digits and hyphens, such as x-forwarded-for.`,
-    )
-  }
+  const headerProblem = addressHeaderProblem(env.CMS_ADDRESS_HEADER)
+  if (headerProblem) notices.push(`cms: ${headerProblem}`)
   if (outerProxy && !addressHeader) notices.push(addressProblemNotice('unnamed', '', null))
   return {
     outerProxy,

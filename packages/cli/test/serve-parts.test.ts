@@ -298,7 +298,10 @@ describe('writeBack', () => {
     await write(join(release.dir, 'package.json'), json({ dependencies: { a: 'file:/abs/a' } }))
     await write(join(release.dir, 'package-lock.json'), 'release lock\n')
     expect(await writeBack({ site: dir, manager: 'npm', releasesDir: '' }, release, [])).toEqual([])
+    // cms serve's own package is never named: installed as printed after a Roll back, it put
+    // an older cms serve in front of the site (round nine's n3, finding 1).
     const back = [
+      { name: '@otwdesign/cli', from: '1.26.3', to: '1.26.2' },
       { name: '@otwdesign/next', from: '1.26.3', to: '1.26.2' },
       { name: '@acme/forum', from: '', to: '1.1.0' },
       { name: '@acme/gone', from: '2.0.0', to: '' },
@@ -319,7 +322,7 @@ describe('writeBack', () => {
       const [line] = await writeBack(
         { site: dir, manager, releasesDir: '' },
         release,
-        back.slice(0, 1),
+        back.slice(1, 2),
       )
       expect(line, manager).toContain(`The site’s ${lockfile} was left as it was`)
       expect(line, manager).toMatch(new RegExp(`: ${command.replace(/[.@/]/g, '\\$&')}$`))
@@ -460,6 +463,14 @@ describe('state and backups', () => {
     })
     await saveState(file, { current: 'r1', releases: [], autoUpdate: 'patch', lastCheck: null })
     expect((await loadState(file)).autoUpdate).toBe('patch')
+    expect(await readdir(join(root, '.cms'))).toEqual(['state.json'])
+    // Two saves at once (a job, and the automatic-updates setting beside it) each write a
+    // temporary file of their own: with one name per process, one rename found the other's
+    // file gone (round nine's n3, finding 5).
+    const saves = Array.from({ length: 20 }, (_, i) =>
+      saveState(file, { current: `r${i}`, releases: [], autoUpdate: 'off', lastCheck: null }),
+    )
+    await expect(Promise.all(saves)).resolves.toHaveLength(20)
     expect(await readdir(join(root, '.cms'))).toEqual(['state.json'])
   })
 

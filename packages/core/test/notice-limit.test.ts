@@ -59,11 +59,21 @@ describe('a counted notice', () => {
     const later = notices.see('past proxy')
     expect(later).toEqual({ requests: 412, since: Date.UTC(2026, 11, 17, 10, 20) })
     expect(countedWords(later!, 'A request', 'requests')).toBe(
-      '412 requests in the ten minutes from 10:20 UTC',
+      '412 requests since 2026-12-17 10:20 UTC',
     )
     // And it begins counting again.
     expect(notices.see('past proxy')).toBeNull()
     clock += 600_000
     expect(notices.see('past proxy')).toMatchObject({ requests: 2 })
+    // Said when the next one comes, however long after: the line gives the day it counts
+    // from, never "the ten minutes" (round nine's n3, finding 8b).
+    expect(notices.see('past proxy')).toBeNull()
+    clock += 3 * 24 * 3_600_000
+    expect(countedWords(notices.see('past proxy')!, 'A request', 'requests')).toBe(
+      '2 requests since 2026-12-17 10:40 UTC',
+    )
+    // One alone since the last line is said as a first.
+    clock += 600_000
+    expect(notices.see('past proxy')).toEqual({ requests: 1, since: null })
   })
 })

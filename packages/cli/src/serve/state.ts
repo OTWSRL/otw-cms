@@ -13,10 +13,13 @@ export async function loadState(file: string): Promise<ServeState> {
   return raw ? { ...EMPTY, ...(JSON.parse(raw) as Partial<ServeState>) } : structuredClone(EMPTY)
 }
 
+/** Each write's own temporary name: two saves at once never share one (round nine's n3). */
+let writes = 0
+
 /** Written beside and renamed over, so a crash mid-write never leaves half a file. */
 export async function saveState(file: string, state: ServeState): Promise<void> {
   await mkdir(dirname(file), { recursive: true })
-  const temporary = `${file}.${process.pid}.tmp`
+  const temporary = `${file}.${process.pid}.${++writes}.tmp`
   await writeFile(temporary, `${JSON.stringify(state, null, 2)}\n`)
   await rename(temporary, file)
 }

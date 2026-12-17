@@ -1,5 +1,7 @@
 import { FormButton, ListTable, Notice, SubmitButton } from '@otwdesign/admin-ui'
 import {
+  ADDRESS_RULES_SINCE,
+  beforeAddressRules,
   type Kernel,
   type PluginUpdate,
   type ReleaseRecord,
@@ -285,7 +287,8 @@ function Releases({ kernel, overview }: { kernel: Kernel; overview: Serve }) {
       rowKey={(release) => release.id}
       empty="No releases yet."
       rowActions={(release) =>
-        release.status === 'previous' && !busy
+        // cms serve refuses a Roll back across 1.26.0's rules: no button that only says no.
+        release.status === 'previous' && !busy && !beforeAddressRules(release.versions)
           ? [
               <FormButton
                 key="rollback"
@@ -312,7 +315,9 @@ function Releases({ kernel, overview }: { kernel: Kernel; overview: Serve }) {
             release.status === 'live'
               ? 'Live'
               : release.status === 'previous'
-                ? 'Previous'
+                ? beforeAddressRules(release.versions)
+                  ? `Previous, from before ${ADDRESS_RULES_SINCE}: roll back to it by hand`
+                  : 'Previous'
                 : `Failed: ${release.reason ?? 'see the log'}`,
         },
       ]}

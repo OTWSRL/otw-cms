@@ -78,13 +78,17 @@ export function countedNotices(
       const since = counter.said
       const requests = counter.requests
       kinds.set(kind, { said: at, requests: 0 })
-      return { requests, since }
+      // One alone since the last line is a first again: "1 requests since" says nothing more.
+      return requests === 1 ? { requests, since: null } : { requests, since }
     },
   }
 }
 
-/** How a counted line begins: "A request", or "412 requests in the ten minutes from 10:20 UTC". */
+/**
+ * How a counted line begins: "A request", or "412 requests since 2026-12-17 10:20 UTC". With the
+ * day: the next line comes with the next request, however long after (round nine's n3, 8b).
+ */
 export function countedWords({ requests, since }: Counted, one: string, many: string): string {
   if (since === null) return one
-  return `${requests} ${many} in the ten minutes from ${new Date(since).toISOString().slice(11, 16)} UTC`
+  return `${requests} ${many} since ${new Date(since).toISOString().slice(0, 16).replace('T', ' ')} UTC`
 }

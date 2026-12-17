@@ -405,6 +405,16 @@ describe('what the proxy tells a release about who is asking', () => {
     )
     expect(problem({ 'x-forwarded-proto': 'https' }, '127.0.0.1', false, null)).toBe('unnamed')
     // A request from this machine with nothing of a proxy's is a script's own: no problem.
+    // Under CMS_TRUST_PROXY=1 too: a health check on this machine is counted as itself, as the
+    // handbook says, never logged as a proxy that forgot its header (round nine's n3, finding 9).
+    expect(problem({}, '127.0.0.1', true, 'x-real-ip')).toBeNull()
+    expect(
+      forwardedHeaders({ host: 'shop.example' }, '127.0.0.1', true, 'x-real-ip')['x-real-ip'],
+    ).toBe('127.0.0.1')
+    // One that carries a proxy's headers and not the one named is still a proxy's slip.
+    expect(problem({ 'x-forwarded-proto': 'https' }, '127.0.0.1', true, 'x-real-ip')).toBe(
+      'missing',
+    )
     expect(problem({}, '127.0.0.1', false, 'x-real-ip')).toBeNull()
     // Named and there: in order.
     expect(problem({ 'x-real-ip': '1.2.3.7' }, '127.0.0.1', false, 'x-real-ip')).toBeNull()
@@ -476,7 +486,7 @@ describe('what the proxy tells a release about who is asking', () => {
         since: Date.UTC(2026, 11, 17, 9, 5),
       }),
     ).toMatch(
-      /^cms: 40 requests in the ten minutes from 09:05 UTC from a connection .* were counted as that connection/,
+      /^cms: 40 requests since 2026-12-17 09:05 UTC from a connection .* were counted as that connection/,
     )
     // No notice names a setting that is not there.
     for (const kind of ['unnamed', 'missing', 'untrusted', 'undeclared'] as const) {
@@ -527,6 +537,15 @@ describe('what the proxy tells a release about who is asking', () => {
       outerProxy: false,
       addressHeader: null,
       notices: [expect.stringContaining('CMS_ADDRESS_HEADER isn’t a header’s name')],
+    })
+    // A header that carries what the visitor wrote about the site is never the address (round
+    // nine's n3, finding 2): not read, and said, as at the site.
+    expect(read({ CMS_ADDRESS_HEADER: 'x-forwarded-host' })).toEqual({
+      outerProxy: false,
+      addressHeader: null,
+      notices: [
+        'cms: CMS_ADDRESS_HEADER names x-forwarded-host, which carries what the visitor wrote about the request or the site, never their address, and is not read. Name the header your proxy writes the visitor’s address in, such as x-forwarded-for or x-real-ip.',
+      ],
     })
   })
 
@@ -721,9 +740,7 @@ describe('what the proxy tells a release about who is asking', () => {
     from = '5.6.7.1'
     await ask()
     expect(warned).toHaveLength(3)
-    expect(warned[2]).toContain(
-      'cms: 14 requests in the ten minutes from 09:05 UTC from a connection',
-    )
+    expect(warned[2]).toContain('cms: 14 requests since 2026-12-17 09:05 UTC from a connection')
     for (const line of warned) {
       expect(line).not.toMatch(/5\.6\.7\.|173\.245|10\.0\.0\.5/)
     }

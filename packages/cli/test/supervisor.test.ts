@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { ControlError } from '../src/serve/control.ts'
+import { ADDRESS_RULES_SINCE, beforeAddressRules } from '@otwdesign/core'
 import {
-  ADDRESS_RULES_SINCE,
-  beforeAddressRules,
   OLDER_RELEASE_NOTE,
   Supervisor,
   type ServeState,
@@ -554,48 +553,29 @@ describe('a release from before the rules for visitors’ addresses', () => {
   })
 
   it('is what the proxy is told while it answers, from the moment it does and no later', async () => {
-    const old = {
-      ...live('r0'),
-      versions: { '@otwdesign/next': '1.25.0' },
-      status: 'previous' as const,
-    }
+    // Live by a start on the release on record: the only door left to one (round nine's n3).
     const h = harness()
-    // Asked as each release starts: by then the one before must not be the answer any more.
     const start = h.deps.start
     const at: boolean[] = []
-    const supervisor = new Supervisor(state({ releases: [old, live('r1')] }), h.deps, {
-      database: 'postgres',
-      ownVersion: '1.26.0',
-    })
+    const supervisor = new Supervisor(
+      state({ releases: [{ ...live('r1'), versions: { '@otwdesign/next': '1.25.0' } }] }),
+      h.deps,
+      { database: 'postgres', ownVersion: '1.26.0' },
+    )
     h.deps.start = async (...args) => {
       at.push(supervisor.older())
       return start(...args)
     }
     await supervisor.start(() => {})
-    expect(supervisor.older()).toBe(false)
-    expect(h.said).toEqual([])
-
-    supervisor.rollback('r0')
-    await supervisor.idle()
     expect(supervisor.older()).toBe(true)
-    const { job } = supervisor.overview()
-    // In the job's last word, which the older release's own screen shows; in its log; and
-    // in cms serve's own.
-    expect(job!.summary).toBe(`Rolled back. ${OLDER_RELEASE_NOTE}`)
-    expect(job!.summary).toContain(
-      'names it only visitors that connect from the internet themselves',
-    )
-    expect(job!.log.at(-1)).toBe(`cms: ${OLDER_RELEASE_NOTE}`)
     expect(h.said).toEqual([`cms: ${OLDER_RELEASE_NOTE}`])
-
-    // Updated again: the new release has the rules, from its switch on.
+    // Updated: the new release has the rules, from its switch on.
     supervisor.update({ packages: [FORUM] })
     await supervisor.idle()
     expect(supervisor.older()).toBe(false)
-    // While each next release was only starting, the one still answering was the answer.
-    expect(at).toEqual([false, false, true])
+    // While the next release was only starting, the one still answering was the answer.
+    expect(at).toEqual([false, true])
   })
-
   it('is said when cms serve starts on one, as after a restart on the release on record', async () => {
     const h = harness()
     const supervisor = new Supervisor(
@@ -608,60 +588,37 @@ describe('a release from before the rules for visitors’ addresses', () => {
     expect(h.said).toEqual([`cms: ${OLDER_RELEASE_NOTE}`])
   })
 
-  it('checks for real after a Roll back to one, and keeps the Roll back’s word on the screen', async () => {
+  it('is never put live by a Roll back, and the refusal says how to go back by hand', async () => {
+    // Rolled back to, it took this machine's address from cms serve's header for a caller that
+    // is really there, and the note its own screen had to show failed four rounds (round
+    // nine's n3, findings 1, 4 and 7).
     const h = harness()
-    const supervisor = new Supervisor(
-      state({
-        releases: [
-          { ...live('r0'), status: 'previous', versions: { '@otwdesign/next': '1.25.0' } },
-          live('r1'),
-        ],
-        lastCheck: {
-          at: '2026-11-01T09:00:00.000Z',
-          core: null,
-          plugins: [],
-          warnings: [],
-          blockers: [],
-        },
-      }),
-      h.deps,
-      { database: 'postgres', ownVersion: '1.26.0' },
-    )
+    const old = {
+      ...live('r0'),
+      status: 'previous' as const,
+      versions: { '@otwdesign/next': '1.25.0' },
+    }
+    const supervisor = new Supervisor(state({ releases: [old, live('r1')] }), h.deps, {
+      database: 'postgres',
+      ownVersion: '1.26.0',
+    })
     await supervisor.start(() => {})
     h.events.length = 0
-    supervisor.rollback('r0')
-    await supervisor.idle()
-    // The check before described the release left behind: not shown for this one.
-    expect(h.events.filter((event) => event.startsWith('plan '))).toEqual(['plan r0 {}'])
-    const { job, lastCheck } = supervisor.overview()
-    expect(job).toMatchObject({ kind: 'rollback', summary: `Rolled back. ${OLDER_RELEASE_NOTE}` })
-    expect(lastCheck!.at).not.toBe('2026-11-01T09:00:00.000Z')
-    expect(lastCheck!.warnings).toEqual([OLDER_RELEASE_NOTE])
-    expect(lastCheck!.plugins).toEqual(UPDATE.plugins)
-  })
-
-  it('keeps no background check for a release that is no longer live when it answers', async () => {
-    const h = harness()
-    let answer: (plan: UpdatePlan) => void = () => {}
-    const supervisor = new Supervisor(
-      state({ releases: [{ ...live('r1'), versions: { '@otwdesign/next': '1.25.0' } }] }),
-      h.deps,
-      { database: 'postgres', ownVersion: '1.26.0' },
+    let refused: unknown
+    try {
+      supervisor.rollback('r0')
+    } catch (error) {
+      refused = error
+    }
+    expect(refused).toBeInstanceOf(ControlError)
+    expect((refused as ControlError).message).toBe(
+      'The release from 2026-10-31 09:00 is from before 1.26.0, which has none of its rules for visitors’ addresses, and cms serve doesn’t put such a release live. To go back that far, stop cms serve and start that release yourself, from its folder (/site/.cms/releases/r0), with next start and the site’s environment.',
     )
-    const planned = h.deps.plan
-    h.deps.plan = (release, scope) =>
-      scope.patchOnly === undefined && Object.keys(scope).length === 0 && release.id === 'r1'
-        ? new Promise((resolve) => (answer = resolve))
-        : planned(release, scope)
-    await supervisor.start(() => {})
-    supervisor.update({ packages: [FORUM] })
-    await new Promise((resolve) => setTimeout(resolve, 10))
-    answer(UPDATE)
-    await supervisor.idle()
-    expect(supervisor.overview().current!.id).not.toBe('r1')
-    expect(supervisor.overview().lastCheck).toBeNull()
+    // Nothing started, nothing switched, no job.
+    expect(h.events).toEqual([])
+    expect(supervisor.overview().job).toBeNull()
+    expect(supervisor.older()).toBe(false)
   })
-
   it('says only "Rolled back." where the release gone back to has the rules', async () => {
     const h = harness()
     const supervisor = new Supervisor(
@@ -737,6 +694,38 @@ describe('a job that fails after the switch', () => {
     expect(h.saved.at(-1)!.current).toBe(current!.id)
   })
 
+  it('records a switch left unrecorded at the next job, even one that changes nothing, and says so', async () => {
+    // Update again answered "Already up to date." and saved nothing, over the only word that
+    // held the remedy (round nine's n3, finding 13).
+    const h = harness({ plans: [UPDATE, plan([])] })
+    const supervisor = new Supervisor(state(), h.deps, {
+      database: 'postgres',
+      ownVersion: '1.26.0',
+    })
+    await supervisor.start(() => {})
+    const save = h.deps.save
+    let failing = true
+    h.deps.save = async (each) => {
+      if (failing) throw new Error('EACCES')
+      return save(each)
+    }
+    supervisor.update({ packages: [FORUM] })
+    await supervisor.idle()
+    const live = supervisor.overview().current!.id
+    expect(supervisor.overview().job!.status).toBe('failed')
+    failing = false
+    supervisor.update({ packages: [FORUM] })
+    await supervisor.idle()
+    expect(supervisor.overview().job!.summary).toBe(
+      `Already up to date. The switch to the release ${live} is recorded now.`,
+    )
+    expect(h.saved.at(-1)!.current).toBe(live)
+    // Said once: the next job has nothing of it to say.
+    supervisor.update({ packages: [FORUM] })
+    await supervisor.idle()
+    expect(supervisor.overview().job!.summary).toBe('Already up to date.')
+  })
+
   it('says the same after a Roll back whose switch can’t be recorded', async () => {
     const h = harness()
     const supervisor = new Supervisor(
@@ -786,50 +775,22 @@ describe('a job that fails after the switch', () => {
 describe('the note that an older release answers', () => {
   const older = () => ({ ...live('r1'), versions: { '@otwdesign/next': '1.25.0' } })
 
-  it('stands among a check’s warnings, which the older release’s own screen shows, past later jobs', async () => {
+  it('is said in cms serve’s log at every start, on no screen, and no check is made for it', async () => {
+    // The screen is the older release's own, which calls a failed check "the latest version"
+    // (round nine's n3, finding 4): nothing is put on it.
     const h = harness()
     const supervisor = new Supervisor(state({ releases: [older()] }), h.deps, {
       database: 'postgres',
       ownVersion: '1.26.0',
     })
-    // A restart on such a release starts a real check of its own: until it answers there is
-    // no check to show, and none is made up (round eight's m3, finding 2).
-    const stalled = harness()
-    stalled.deps.plan = () => new Promise(() => {})
-    const waiting = new Supervisor(state({ releases: [older()] }), stalled.deps, {
-      database: 'postgres',
-      ownVersion: '1.26.0',
-    })
-    await waiting.start(() => {})
-    expect(waiting.overview().lastCheck).toBeNull()
-    expect(waiting.overview().job).toBeNull()
-    // Nor does it hold up an administrator's job, or cms serve's stop.
-    expect(() => waiting.rollback('none')).toThrow('There is no earlier release')
-    await waiting.stop()
     await supervisor.start(() => {})
     await supervisor.idle()
-    expect(h.events.filter((event) => event.startsWith('plan '))).toEqual(['plan r1 {}'])
-    expect(supervisor.overview().lastCheck!.warnings).toEqual([OLDER_RELEASE_NOTE])
-    // What the registry said, an update included: never "the latest version".
-    expect(supervisor.overview().lastCheck!.plugins).toEqual(UPDATE.plugins)
-    // The same check however often the screen is read.
-    const at = supervisor.overview().lastCheck!.at
-    expect(supervisor.overview().lastCheck!.at).toBe(at)
-    // It holds no job: an administrator's Update or Roll back is never refused for it.
-    expect(supervisor.overview().job).toBeNull()
+    expect(h.said).toEqual([`cms: ${OLDER_RELEASE_NOTE}`])
+    expect(h.events.filter((event) => event.startsWith('plan '))).toEqual([])
+    expect(supervisor.overview().lastCheck).toBeNull()
     await supervisor.check()
-    await supervisor.check()
-    expect(supervisor.overview().lastCheck!.warnings).toEqual([OLDER_RELEASE_NOTE])
-    // A release with the rules has no such warning.
-    const fresh = new Supervisor(state(), harness().deps, {
-      database: 'postgres',
-      ownVersion: '1.26.0',
-    })
-    await fresh.start(() => {})
-    await fresh.check()
-    expect(fresh.overview().lastCheck!.warnings).toEqual([])
+    expect(supervisor.overview().lastCheck!.warnings).toEqual([])
   })
-
   it('stays while an older release answers, after a job that kept one live, and only then', async () => {
     // An update to another older release, or a plugin's install after a Roll back, keeps an
     // older release live and used to drop the note (round seven's l3, finding 3).
@@ -853,8 +814,7 @@ describe('the note that an older release answers', () => {
       `Updated: ${FORUM} 1.0.0 → 1.1.0. ${OLDER_RELEASE_NOTE}`,
     )
     expect(supervisor.older()).toBe(true)
-    expect(supervisor.overview().lastCheck!.warnings).toEqual([OLDER_RELEASE_NOTE])
-    // Once a release with the rules answers, the note is gone whatever was stored.
+    // Once a release with the rules answers, nothing of it stands.
     const updated = new Supervisor(
       state({ releases: [{ ...live('r2'), versions: { '@otwdesign/next': '1.26.0' } }] }),
       harness().deps,

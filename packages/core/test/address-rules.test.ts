@@ -484,7 +484,7 @@ describe('a site that trusts a proxy', () => {
       vi.useRealTimers()
     }
     const later = logger.entries.filter((entry) =>
-      /^\d+ requests in the ten minutes/.test(entry.message),
+      /^\d+ requests since \d{4}-\d\d-\d\d \d\d:\d\d UTC/.test(entry.message),
     )
     expect(later).toHaveLength(1)
     for (const entry of logger.entries.filter((each) => each.message.includes('no proxy’s word'))) {

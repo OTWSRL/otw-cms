@@ -7,6 +7,7 @@ import type {
   UpdateOverview,
   UpdateRequest,
 } from '@otwdesign/core'
+import { ADDRESS_RULES_SINCE, beforeAddressRules } from '@otwdesign/core'
 import semver from 'semver'
 import type { UpdatePlan, UpdateScope } from '../update.ts'
 import { ControlError } from './control.ts'
@@ -187,27 +188,13 @@ export function staleServe(
   return `cms serve itself is still version ${ownVersion}: on the server, install in the site’s folder (npm install, or your package manager’s) and start cms serve again, so that its own part of ${released} runs too.`
 }
 
-/**
- * The version from which a release lets no address of this machine or a private network into
- * anything, whoever names it. One from before takes such an address from the proxy's header
- * for a caller that is really there.
- */
-export const ADDRESS_RULES_SINCE = '1.26.0'
-
-/**
- * Whether a release is from before those rules, by the version of the CMS it has installed.
- * One whose version isn't known is taken for older: named too little, a visitor shares a
- * limit; named too much, a stranger is let in by a key. The number alone decides: a build
- * that kept an older number (a checkout of the CMS between two releases) is taken for that
- * older release.
- */
-export function beforeAddressRules(versions: Readonly<Record<string, string>>): boolean {
-  const version = versions['@otwdesign/next']
-  return !version || !semver.valid(version) || semver.lt(version, ADDRESS_RULES_SINCE)
-}
-
 /** What an administrator and the log are told while such a release answers. */
 export const OLDER_RELEASE_NOTE = `This release is from before ${ADDRESS_RULES_SINCE} and has none of its rules for visitors’ addresses. So cms serve names it only visitors that connect from the internet themselves: behind a proxy of yours every visitor is counted as one and they share each rate limit, and an API key whose list names particular addresses is refused (one whose list takes in every address, such as ::/0, opens for everyone, as it always did). Update the site again to end that.`
+
+/** Why a Roll back to a release from before 1.26.0 is refused, and how to go back by hand. */
+function olderRefused(target: Release): string {
+  return `The release from ${target.createdAt.slice(0, 16).replace('T', ' ')} is from before ${ADDRESS_RULES_SINCE}, which has none of its rules for visitors’ addresses, and cms serve doesn’t put such a release live. To go back that far, stop cms serve and start that release yourself, from its folder (${target.dir}), with next start and the site’s environment.`
+}
 
 function toCheck(plan: UpdatePlan, at: Date): UpdateCheck {
   return {
@@ -234,8 +221,8 @@ export class Supervisor {
   #serving: Readonly<Record<string, string>> | null = null
   #job: JobRun | null = null
   #running: Promise<void> | null = null
-  /** A check nobody asked for, in flight (`#checkQuietly()`). */
-  #quiet: Promise<void> | null = null
+  /** A release that went live and couldn't be recorded: the next job records it (`#save()`). */
+  #unrecorded: string | null = null
 
   constructor(state: ServeState, deps: SupervisorDeps, options: SupervisorOptions) {
     this.#state = state
@@ -254,16 +241,6 @@ export class Supervisor {
    */
   older(): boolean {
     return this.#serving !== null && beforeAddressRules(this.#serving)
-  }
-
-  /**
-   * A check, with what an administrator must know while a release from before 1.26.0 answers
-   * among its warnings: the screen that shows it is that older release's own, and shows a
-   * check's warnings. Asked when the overview is read, never stored.
-   */
-  #noted(check: UpdateCheck): UpdateCheck {
-    if (!this.older() || check.warnings.includes(OLDER_RELEASE_NOTE)) return check
-    return { ...check, warnings: [...check.warnings, OLDER_RELEASE_NOTE] }
   }
 
   /**
@@ -290,44 +267,34 @@ export class Supervisor {
     this.#serving = release.versions
   }
 
-  /** Settles when the current job, and a check nobody asked for, have finished: for tests. */
-  async idle(): Promise<void> {
-    while (this.#running || this.#quiet) await Promise.all([this.#running, this.#quiet])
+  /** Settles when the current job has finished, for tests and shutdown. */
+  idle(): Promise<void> {
+    return this.#running ?? Promise.resolve()
   }
 
   /**
-   * A check nobody asked for, where the release that answers is from before 1.26.0 (at start,
-   * after a Roll back): the note an administrator must read rides on a real check's warnings,
-   * never on a made-up one (round eight's m3, finding 2). It holds no job, so the last job's
-   * word stays on the screen and no Update or Roll back waits for it, and it keeps its result
-   * only if the release it checked still answers.
+   * Saves the state, and with it a switch an earlier job couldn't record: whether this save
+   * recorded one, for the job to say (round nine's n3, finding 13).
    */
-  #checkQuietly(): void {
-    const release = this.#current()
-    if (!release || !this.older()) return
-    const quiet: Promise<void> = this.#deps
-      .plan(release, {})
-      .then(
-        async (plan) => {
-          if (this.#state.current !== release.id) return
-          this.#state.lastCheck = toCheck(plan, this.#deps.now())
-          await this.#deps.save(this.#state).catch((error: unknown) => {
-            this.#deps.output(`cms: The check’s result couldn’t be saved: ${message(error)}`)
-          })
-        },
-        (error: unknown) => {
-          this.#deps.output(`cms: Couldn't check for updates: ${message(error)}`)
-          if (this.#state.current !== release.id) return
-          this.#state.lastCheck = {
-            ...toCheck(EMPTY_PLAN, this.#deps.now()),
-            error: message(error),
-          }
-        },
-      )
-      .finally(() => {
-        if (this.#quiet === quiet) this.#quiet = null
-      })
-    this.#quiet = quiet
+  async #save(): Promise<string | null> {
+    await this.#deps.save(this.#state)
+    const recorded = this.#unrecorded
+    this.#unrecorded = null
+    return recorded
+  }
+
+  /**
+   * What a job that changed nothing says of a switch an earlier job couldn't record: it tries
+   * to record it, and says how that went.
+   */
+  async #recordBehind(): Promise<string> {
+    if (this.#unrecorded === null) return ''
+    const id = this.#unrecorded
+    return this.#save().then(
+      () => ` The switch to the release ${id} is recorded now.`,
+      (error: unknown) =>
+        ` The switch to the release ${id} still couldn’t be recorded (${message(error)}): started again now, cms serve would start the release before.`,
+    )
   }
 
   #current(): Release | undefined {
@@ -342,19 +309,17 @@ export class Supervisor {
       const built = withoutNotes(await this.#deps.build(this.#releaseId(), [], log))
       this.#state.releases.push({ ...built, status: 'live' })
       this.#state.current = built.id
-      await this.#deps.save(this.#state)
+      await this.#save()
       release = built
     }
     this.#goLive(await this.#deps.start(release, log), release)
-    if (this.older()) {
-      this.#deps.output(`cms: ${OLDER_RELEASE_NOTE}`)
-      this.#checkQuietly()
-    }
+    // Said in cms serve's own log, at every start: the screen is the older release's own, and
+    // knows nothing of it (round nine's n3: a note made to ride on it failed four rounds).
+    if (this.older()) this.#deps.output(`cms: ${OLDER_RELEASE_NOTE}`)
   }
 
   async stop(): Promise<void> {
-    // A job is waited for; a check nobody asked for is not.
-    await this.#running
+    await this.idle()
     await this.#live?.stop()
     this.#live = null
   }
@@ -372,7 +337,7 @@ export class Supervisor {
       // Asked of the release that answers now, whatever job last ran: the note lasts exactly
       // as long as an older release is live (round seven's l3, finding 3), and rides only on
       // a check that was made (round eight's m3, finding 2).
-      lastCheck: this.#state.lastCheck && this.#noted(this.#state.lastCheck),
+      lastCheck: this.#state.lastCheck,
       job: this.#job?.job ?? null,
     }
   }
@@ -410,7 +375,7 @@ export class Supervisor {
       // update, Roll back and check until a restart (round seven's l3, finding 2).
       run.finish('failed', said, this.#deps.now())
       this.#deps.output(`cms: ${said}`)
-      await this.#deps.save(this.#state).catch((saving: unknown) => {
+      await this.#save().catch((saving: unknown) => {
         this.#deps.output(`cms: and its result could not be saved: ${message(saving)}`)
       })
       return said
@@ -420,14 +385,20 @@ export class Supervisor {
     const found = count === 0 ? 'Everything is up to date.' : `${count} update(s) available.`
     // The check was made, and is shown: only keeping it past a restart failed (round eight's
     // m3, finding 2: it was said as a check that failed).
-    const unsaved = await this.#deps.save(this.#state).then(
-      () => null,
+    let recorded: string | null = null
+    const unsaved = await this.#save().then(
+      (id) => {
+        recorded = id
+        return null
+      },
       (error: unknown) => message(error),
     )
     const summary =
-      unsaved === null
-        ? found
-        : `${found} Its result couldn’t be saved (${unsaved}): started again, cms serve shows the check before.`
+      unsaved !== null
+        ? `${found} Its result couldn’t be saved (${unsaved}): started again, cms serve shows the check before.`
+        : recorded !== null
+          ? `${found} The switch to the release ${recorded} is recorded now.`
+          : found
     run.finish('succeeded', summary, this.#deps.now())
     if (unsaved !== null) this.#deps.output(`cms: ${summary}`)
     return summary
@@ -495,11 +466,19 @@ export class Supervisor {
     try {
       plan = await run.step('Check versions', planner)
     } catch (error) {
-      return run.finish('failed', `Couldn't check versions: ${message(error)}`, now())
+      const behind = await this.#recordBehind()
+      return run.finish('failed', `Couldn't check versions: ${message(error)}${behind}`, now())
     }
-    // Why not comes before "nothing to do": a refused install changes nothing either.
-    if (plan.blockers.length > 0) return run.finish('failed', wording.refused(plan.blockers), now())
-    if (plan.changes.length === 0) return run.finish('succeeded', wording.unchanged, now())
+    // Why not comes before "nothing to do": a refused install changes nothing either. Each
+    // records a switch an earlier job couldn't, and says so.
+    if (plan.blockers.length > 0) {
+      const behind = await this.#recordBehind()
+      return run.finish('failed', `${wording.refused(plan.blockers)}${behind}`, now())
+    }
+    if (plan.changes.length === 0) {
+      const behind = await this.#recordBehind()
+      return run.finish('succeeded', `${wording.unchanged}${behind}`, now())
+    }
 
     let release: BuiltRelease
     let built: string[]
@@ -510,9 +489,10 @@ export class Supervisor {
       release = made
       built = notes
     } catch (error) {
+      const behind = await this.#recordBehind()
       return run.finish(
         'failed',
-        `The new release didn't build, so nothing changed: ${message(error)}`,
+        `The new release didn't build, so nothing changed: ${message(error)}${behind}`,
         now(),
       )
     }
@@ -541,7 +521,7 @@ export class Supervisor {
       await this.#deps.remove(release).catch(() => {})
       // The site is on the release it was running, which the record on disk names already:
       // only this failure's own record is lost.
-      await this.#deps.save(this.#state).catch((saving: unknown) => {
+      await this.#save().catch((saving: unknown) => {
         this.#deps.output(`cms: The failed update’s record couldn’t be saved: ${message(saving)}`)
       })
       return run.finish(
@@ -569,7 +549,7 @@ export class Supervisor {
       .step('Finish', async () => {
         left = (await this.#deps.writeBack(release, plan.changes)) ?? []
         await this.#prune()
-        await this.#deps.save(this.#state)
+        await this.#save()
       })
       .then(
         () => null,
@@ -596,7 +576,6 @@ export class Supervisor {
     // The Updates screen keeps a job's last word only until the next job, a scheduled check
     // included, and an automatic update has nobody watching: what it put right is said here too.
     if (notes.length > 0) this.#deps.output(`cms: ${summary}`)
-    this.#checkQuietly()
   }
 
   /**
@@ -611,11 +590,12 @@ export class Supervisor {
     before: BuiltRelease,
     after: BuiltRelease,
   ): Promise<boolean> {
-    const failed = await this.#deps.save(this.#state).then(
+    const failed = await this.#save().then(
       () => null,
       (error: unknown) => message(error),
     )
     if (failed === null) return false
+    this.#unrecorded = after.id
     const said = `${what}, but cms serve couldn’t record that it is: ${failed}. Started again now, cms serve would start the release before (${before.id}). Put right what stopped it (a .cms folder cms serve can’t write, a full disk), then press Check again on Dashboard › Updates, which records it, and copy package.json, the lockfile and the route files cms generate keeps from ${after.dir} into the site’s folder.`
     run.log(`cms: ${said}`)
     this.#deps.output(`cms: ${said}`)
@@ -658,6 +638,12 @@ export class Supervisor {
     const target = this.#state.releases.find((release) => release.id === id)
     if (!current || !target || target.status !== 'previous') {
       throw new ControlError(404, 'There is no earlier release with that id to go back to.')
+    }
+    // Never across the line: a release from before 1.26.0 has none of its rules for visitors'
+    // addresses, and the note an owner had to read on its own screen failed four rounds
+    // (round nine's n3). Going back that far is done by hand.
+    if (beforeAddressRules(target.versions)) {
+      throw new ControlError(409, olderRefused(target))
     }
     const run = this.#begin('rollback', ['Start the previous release', 'Switch', 'Finish'])
     this.#running = this.#settled(run, this.#rollback(run, current, target))
@@ -749,15 +735,18 @@ export class Supervisor {
       .join('')
     if (copied !== null) run.finish('failed', `${copied}${note}`, now())
     else run.finish('succeeded', `Rolled back.${note}`, now())
-    this.#checkQuietly()
   }
 
   async setAutoUpdate(mode: AutoUpdateMode): Promise<string> {
     this.#state.autoUpdate = mode
-    await this.#deps.save(this.#state)
-    return mode === 'patch'
-      ? 'Patch releases of core and plugins will be installed automatically.'
-      : 'Automatic updates are off.'
+    const recorded = await this.#save()
+    const said =
+      mode === 'patch'
+        ? 'Patch releases of core and plugins will be installed automatically.'
+        : 'Automatic updates are off.'
+    return recorded === null
+      ? said
+      : `${said} The switch to the release ${recorded} is recorded now.`
   }
 
   /** The twice-daily run: check, then apply patch releases if automatic updates are on. */

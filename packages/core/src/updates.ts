@@ -4,7 +4,28 @@
  * the `cms serve` supervisor on your own server or a GitHub workflow on git-based hosts.
  */
 
+import semver from 'semver'
+
 export type AutoUpdateMode = 'off' | 'patch'
+
+/**
+ * The version from which a release lets no address of this machine or a private network into
+ * anything, whoever names it. One from before takes such an address from the proxy's header
+ * for a caller that is really there.
+ */
+export const ADDRESS_RULES_SINCE = '1.26.0'
+
+/**
+ * Whether a release is from before those rules, by the version of the CMS it has installed.
+ * One whose version isn't known is taken for older: named too little, a visitor shares a
+ * limit; named too much, a stranger is let in by a key. The number alone decides: a build
+ * that kept an older number (a checkout of the CMS between two releases) is taken for that
+ * older release.
+ */
+export function beforeAddressRules(versions: Readonly<Record<string, string>>): boolean {
+  const version = versions['@otwdesign/next']
+  return !version || !semver.valid(version) || semver.lt(version, ADDRESS_RULES_SINCE)
+}
 
 /** What plugin packages are tagged with on npm, so the admin's Add Plugins search finds them. */
 export const PLUGIN_KEYWORD = 'otw-cms-plugin'

@@ -553,7 +553,7 @@ describe('a list that names this server or a private network', () => {
       await from(written.kernel, written.key, '127.0.0.1', { 'x-real-ip': '10.8.8.13' })
       expect(refusals(crowded)).toHaveLength(2)
       expect(refusals(crowded)[1]).toMatch(
-        /^12 requests in the ten minutes from \d\d:\d\d UTC with an API key/,
+        /^12 requests since \d{4}-\d\d-\d\d \d\d:\d\d UTC with an API key/,
       )
       expect(refusals(crowded).join('\n')).not.toContain('10.8.8.')
     } finally {

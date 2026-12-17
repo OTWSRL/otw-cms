@@ -239,6 +239,9 @@ async function managedFiles(root: string, dir = root): Promise<string[]> {
   return found
 }
 
+/** cms serve's own package: never named in a command printed for the owner to run. */
+const COMMAND_PACKAGE = '@otwdesign/cli'
+
 /** Each manager's command that installs exact versions, and the one that installs what is listed. */
 const ADD: Record<PackageManager, [add: string, install: string]> = {
   npm: ['npm install', 'npm install'],
@@ -247,10 +250,15 @@ const ADD: Record<PackageManager, [add: string, install: string]> = {
   bun: ['bun add', 'bun install'],
 }
 
-/** What brings a site's lockfile to the versions a switch put live: they are in package.json already. */
+/**
+ * What brings a site's lockfile to the versions a switch put live: they are in package.json
+ * already. Never the command's own package: that is cms serve itself, and installed at an
+ * older version after a Roll back it put an older cms serve in front of the site (round
+ * nine's n3, finding 1). package.json's range for it holds, and its lockfile entry stays.
+ */
 function lockfileCommand(manager: PackageManager, changes: readonly PackageChange[]): string {
   const [add, install] = ADD[manager]
-  const exact = changes.filter((change) => change.to !== '')
+  const exact = changes.filter((change) => change.to !== '' && change.name !== COMMAND_PACKAGE)
   return exact.length > 0
     ? `${add} ${exact.map((change) => `${change.name}@${change.to}`).join(' ')}`
     : install

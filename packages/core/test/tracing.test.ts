@@ -6,6 +6,7 @@ import { drizzle } from 'drizzle-orm/pglite'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { createKernel, type KernelOptions } from '../src/kernel'
 import {
+  addressHeaderName,
   addressNotices,
   cleanAddress,
   currentTraceId,
@@ -589,6 +590,46 @@ describe('what a site is told about its address settings when it starts', () => 
     // No one header is right for every proxy: the line names both common ones.
     expect(line).toContain('x-forwarded-for')
     expect(line).toContain('x-real-ip')
+  })
+
+  it('is that a header that never carries an address is not read, whatever the proxy does with it', () => {
+    // Host and X-Forwarded-Host are written from what the visitor typed: named by a slip for
+    // x-forwarded-for, a visitor's own Host header opened a key (round nine's n3, finding 2).
+    // Forwarded holds an address in a grammar of its own, which nothing here reads.
+    for (const typed of [
+      'Host',
+      'x-forwarded-host',
+      'X-Forwarded-Proto',
+      'x-forwarded-port',
+      'x-original-host',
+      'forwarded',
+      'via',
+      'origin',
+      'referer',
+      'user-agent',
+      'cookie',
+      'authorization',
+      'content-type',
+      'accept-language',
+      'sec-fetch-dest',
+    ]) {
+      expect(addressHeaderName(typed), typed).toBeNull()
+      const lines = addressNotices(true, typed)
+      expect(lines[0], typed).toBe(
+        `CMS_ADDRESS_HEADER names ${typed.toLowerCase()}, which carries what the visitor wrote about the request or the site, never their address, and is not read. Name the header your proxy writes the visitor’s address in, such as x-forwarded-for or x-real-ip.`,
+      )
+      expect(lines[1], typed).toContain('CMS_ADDRESS_HEADER names no header')
+    }
+    // Every header that does carry one, a proxy's own included.
+    for (const typed of [
+      'x-forwarded-for',
+      'X-Real-IP',
+      'cf-connecting-ip',
+      'x-my-proxy-ip',
+      'true-client-ip',
+    ]) {
+      expect(addressHeaderName(typed), typed).toBe(typed.toLowerCase())
+    }
   })
 
   it('is that a name which isn’t one is ignored', () => {
