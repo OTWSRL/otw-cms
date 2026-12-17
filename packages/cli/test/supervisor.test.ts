@@ -848,6 +848,10 @@ describe('the note that an older release answers', () => {
     supervisor.update({ packages: [FORUM] })
     await supervisor.idle()
     expect(supervisor.overview().job?.status).toBe('succeeded')
+    // Said in the job's own last word too, as a Roll back's is: the screen keeps it.
+    expect(supervisor.overview().job?.summary).toBe(
+      `Updated: ${FORUM} 1.0.0 → 1.1.0. ${OLDER_RELEASE_NOTE}`,
+    )
     expect(supervisor.older()).toBe(true)
     expect(supervisor.overview().lastCheck!.warnings).toEqual([OLDER_RELEASE_NOTE])
     // Once a release with the rules answers, the note is gone whatever was stored.

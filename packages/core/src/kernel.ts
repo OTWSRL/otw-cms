@@ -78,6 +78,7 @@ import {
   currentConnection,
   fromUntoldProxy,
   isLoopback as isThisMachine,
+  isNear,
   proxyTrust,
   proxyWords,
   readAddress,
@@ -748,7 +749,8 @@ async function boot(
     // another use, which aren't the internet's either and carry its callers.
     const { address } = read
     if (addressFromProxy || address === null) return
-    if (!isThisMachine(address) && !isPrivateNetwork(address)) return
+    // The internet's answer is kept (`isNear`): most requests stop at it.
+    if (!isNear(address) || (!isThisMachine(address) && !isPrivateNetwork(address))) return
     const words = proxyWords(request.headers, read.forwardedFor, addressHeader)
     if (!fromUntoldProxy(read, words)) return
     const said = addressLines.see('untold')
