@@ -136,7 +136,7 @@ describe('the Updates screen after a check that failed', () => {
 })
 
 describe('the Updates screen’s releases', () => {
-  it('offers no Roll back to a release from before 1.26.0, and says it is done by hand', () => {
+  it('offers no Roll back to a release from before 1.26.0, and says there is none', () => {
     // cms serve refuses it (round nine's n3): a button that only says no is no button.
     const serving = {
       ...kernel,
@@ -166,7 +166,7 @@ describe('the Updates screen’s releases', () => {
         }}
       />,
     )
-    expect(text(html)).toContain('Previous, from before 1.26.0: roll back to it by hand')
+    expect(text(html)).toContain('Previous, from before 1.26.0: no Roll back across it')
     expect(html.match(/Roll back to this release/g)).toHaveLength(1)
     expect(html).toContain('value="r1"')
     expect(html).not.toContain('value="r0"')

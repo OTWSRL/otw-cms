@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { constants } from 'node:fs'
 import {
   copyFile,
   cp,
@@ -6,12 +7,13 @@ import {
   mkdir,
   readdir,
   readFile,
+  rename,
   rm,
   stat,
   writeFile,
 } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { readBounded } from '../read-bounded.ts'
+import { readBounded, SITE_FILE_MAX } from '../read-bounded.ts'
 import type { Env, PackageChange } from '@otwdesign/core'
 import { isManaged, MARKER, removeRoute, replaceFile, siteFolders } from '../generate.ts'
 import { backUp } from '../migrate.ts'
@@ -235,18 +237,50 @@ export async function migrateRelease(
   )
 }
 
-/** Files `cms generate` owns in a tree, relative to it. */
+/**
+ * What stands at a path, for the copy back: nothing, a file of cms generate's, or anything
+ * else, which is the site's own and left alone: a link, a pipe, a device, a file over a
+ * megabyte (as generate takes one). Only a plain file is read, and only that far: a walk that
+ * read every .tsx whole and through links filled cms serve's memory from one linked to
+ * /dev/zero (round ten's o4, finding 6).
+ */
+async function routeStanding(path: string): Promise<'none' | 'managed' | 'other'> {
+  // `undefined`: nothing there; `null`: something that isn't read.
+  const text = await readBounded(path, SITE_FILE_MAX, { follow: false }).then(
+    (read): string | null | undefined => read,
+    (error: NodeJS.ErrnoException) => (error.code === 'ENOENT' ? undefined : null),
+  )
+  if (text === undefined) return 'none'
+  return text !== null && isManaged(text) ? 'managed' : 'other'
+}
+
+/** Files `cms generate` owns in a tree, relative to it: plain files only, links never followed. */
 async function managedFiles(root: string, dir = root): Promise<string[]> {
   const found: string[] = []
   for (const entry of await readdir(dir, { withFileTypes: true })) {
     const path = join(dir, entry.name)
     if (!isSource(root, path)) continue
     if (entry.isDirectory()) found.push(...(await managedFiles(root, path)))
-    else if (/\.tsx?$/.test(entry.name)) {
-      if (isManaged(await readFile(path, 'utf8'))) found.push(relative(root, path))
+    else if (entry.isFile() && /\.tsx?$/.test(entry.name)) {
+      if ((await routeStanding(path)) === 'managed') found.push(relative(root, path))
     }
   }
   return found
+}
+
+/**
+ * Copies a file of the release's into the site as a new file put in place by a rename, never
+ * into what stands there: a hard link of the site's to a file outside it took the release's
+ * route code and lockfile (round ten's o3, finding 6). generate's `replaceFile()` does the same.
+ */
+async function copyInto(from: string, to: string): Promise<void> {
+  const fresh = `${to}.${process.pid}.new`
+  await rm(fresh, { force: true })
+  await copyFile(from, fresh, constants.COPYFILE_EXCL)
+  await rename(fresh, to).catch(async (error: unknown) => {
+    await rm(fresh, { force: true })
+    throw error
+  })
 }
 
 /** cms serve's own package: never named in a command printed for the owner to run. */
@@ -325,11 +359,11 @@ export async function writeBack(
     const to = join(site, lockfile)
     if (await notPlainFile(to)) {
       said.push(
-        `The site’s ${lockfile} is a link: it was not written through, since a link can lead outside the site. Make it a file and copy ${from} over it.`,
+        `The site’s ${lockfile} is a link, or not a file (a folder, a pipe): it was not written, since a link can lead outside the site. Make it a file and copy ${from} over it.`,
       )
       continue
     }
-    await copyFile(from, to)
+    await copyInto(from, to)
   }
   const released = new Set(await managedFiles(release.dir))
   // generate's guards: nothing written through a link, nor into a folder that leads outside
@@ -350,10 +384,10 @@ export async function writeBack(
       )
       continue
     }
-    const current = await readFile(target, 'utf8').catch(() => null)
-    if (current !== null && !isManaged(current)) continue
+    // The site's own file of that name, unmarked or too large to be generate's, stays.
+    if ((await routeStanding(target)) === 'other') continue
     await mkdir(dirname(target), { recursive: true })
-    await copyFile(join(release.dir, file), target)
+    await copyInto(join(release.dir, file), target)
   }
   for (const file of await managedFiles(site)) {
     if (!released.has(file)) await removeRoute(join(site, file))

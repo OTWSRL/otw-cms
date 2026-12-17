@@ -416,6 +416,12 @@ describe('what the proxy tells a release about who is asking', () => {
       'missing',
     )
     expect(problem({}, '127.0.0.1', false, 'x-real-ip')).toBeNull()
+    // The header named is a proxy's word whatever its name, though it holds nothing readable:
+    // one cms serve doesn't know by name was taken for this machine's own (round ten's o3, 7).
+    for (const named of ['x-client-addr', 'x-cluster-client-ip', 'x-envoy-external-address']) {
+      expect(problem({ [named]: 'unknown' }, '127.0.0.1', true, named), named).toBe('missing')
+      expect(problem({ [named]: 'unknown' }, '127.0.0.1', false, named), named).toBe('missing')
+    }
     // Named and there: in order.
     expect(problem({ 'x-real-ip': '1.2.3.7' }, '127.0.0.1', false, 'x-real-ip')).toBeNull()
     expect(

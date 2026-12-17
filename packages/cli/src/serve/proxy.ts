@@ -109,7 +109,7 @@ function reading(
     if (visitor !== undefined) return { visitor, problem: null }
     // From this machine with nothing of a proxy's: the caller is this machine, a script or a
     // health check, with or without a proxy said to be in front (round nine's n3, finding 9).
-    if (isLoopback(peer) && proxyWords(incoming, null).length === 0) {
+    if (isLoopback(peer) && proxyWords(incoming, named).length === 0) {
       return { visitor: peer, problem: null }
     }
     return { visitor: undefined, problem: named === null ? 'unnamed' : 'missing' }

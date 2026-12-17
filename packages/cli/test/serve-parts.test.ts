@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import {
   access,
   chmod,
@@ -360,7 +361,7 @@ describe('writeBack', () => {
       expect(said).toHaveLength(3)
       expect(said).toEqual(
         expect.arrayContaining([
-          expect.stringContaining('package-lock.json is a link: it was not written through'),
+          expect.stringContaining('package-lock.json is a link, or not a file (a folder, a pipe)'),
           expect.stringContaining(
             'src/app/(cms)/layout.tsx was not copied back: its folder leads outside the site',
           ),
@@ -372,6 +373,84 @@ describe('writeBack', () => {
     }
   })
 
+  it('writes into no hard link of the site’s: each file it copies is a new one', async () => {
+    // generate replaces a managed file; the copy back wrote into it, and into the lockfile, so a
+    // hard link to a file outside the site took the release's route code and lockfile (round
+    // ten's o3, finding 6).
+    const outside = await mkdtemp(join(tmpdir(), 'cms-writeback-outside-'))
+    try {
+      const dir = join(root, 'site')
+      const release = { id: 'r2', dir: join(root, 'release'), createdAt: '', versions: {} }
+      await write(join(dir, 'package.json'), json({ dependencies: {} }))
+      await write(join(outside, 'layout.tsx'), `${MARKER}\ntheirs\n`)
+      await mkdir(join(dir, 'src', 'app', '(cms)'), { recursive: true })
+      await link(join(outside, 'layout.tsx'), join(dir, 'src', 'app', '(cms)', 'layout.tsx'))
+      await write(join(outside, 'lock'), 'their lock\n')
+      await link(join(outside, 'lock'), join(dir, 'package-lock.json'))
+      await write(join(release.dir, 'package.json'), json({ dependencies: {} }))
+      await write(join(release.dir, 'package-lock.json'), 'release lock\n')
+      await write(join(release.dir, 'src', 'app', '(cms)', 'layout.tsx'), `${MARKER}\nnew\n`)
+      expect(await writeBack({ site: dir, manager: 'npm', releasesDir: '' }, release, [])).toEqual(
+        [],
+      )
+      expect(await readFile(join(outside, 'layout.tsx'), 'utf8')).toBe(`${MARKER}\ntheirs\n`)
+      expect(await readFile(join(outside, 'lock'), 'utf8')).toBe('their lock\n')
+      expect(await readFile(join(dir, 'src', 'app', '(cms)', 'layout.tsx'), 'utf8')).toBe(
+        `${MARKER}\nnew\n`,
+      )
+      expect(await readFile(join(dir, 'package-lock.json'), 'utf8')).toBe('release lock\n')
+    } finally {
+      await rm(outside, { recursive: true, force: true })
+    }
+  })
+
+  it('reads only plain files of at most a megabyte for what generate keeps, and no link', async () => {
+    // It read every .ts and .tsx whole and through links: one to /dev/zero filled cms serve's
+    // memory, a dangling one failed every copy back (round ten's o4, finding 6). Here a link to
+    // a file of generate's stands for the device, which is not read in a test.
+    const outside = await mkdtemp(join(tmpdir(), 'cms-writeback-outside-'))
+    try {
+      const dir = join(root, 'site')
+      const release = { id: 'r2', dir: join(root, 'release'), createdAt: '', versions: {} }
+      await write(join(dir, 'package.json'), json({ dependencies: {} }))
+      await write(join(release.dir, 'package.json'), json({ dependencies: {} }))
+      await write(join(outside, 'theirs.tsx'), `${MARKER}\nfrom outside\n`)
+      for (const tree of [dir, release.dir]) {
+        await mkdir(join(tree, '.x'), { recursive: true })
+        await symlink(join(outside, 'theirs.tsx'), join(tree, '.x', 'evil.tsx'))
+        await mkdir(join(tree, 'src'), { recursive: true })
+        await symlink(join(tree, 'gone.tsx'), join(tree, 'src', 'gone.tsx'))
+      }
+      // Over a megabyte: the site's own, whatever its first line says.
+      await write(join(release.dir, 'src', 'big.tsx'), `${MARKER}\n${'x'.repeat(1024 * 1024)}\n`)
+      expect(await writeBack({ site: dir, manager: 'npm', releasesDir: '' }, release, [])).toEqual(
+        [],
+      )
+      expect(await exists(join(dir, 'src', 'big.tsx'))).toBe(false)
+      expect(await readFile(join(outside, 'theirs.tsx'), 'utf8')).toBe(`${MARKER}\nfrom outside\n`)
+    } finally {
+      await rm(outside, { recursive: true, force: true })
+    }
+  })
+
+  it('leaves a pipe where generate’s file would be, unread, and copies the rest', async () => {
+    // A pipe at a route file's path held the update job for good (round ten's o4, finding 6).
+    const dir = join(root, 'site')
+    const release = { id: 'r2', dir: join(root, 'release'), createdAt: '', versions: {} }
+    await write(join(dir, 'package.json'), json({ dependencies: {} }))
+    await write(join(release.dir, 'package.json'), json({ dependencies: {} }))
+    await write(join(release.dir, 'src', 'app', '(cms)', 'layout.tsx'), `${MARKER}\nnew\n`)
+    await mkdir(join(dir, 'src', 'app', '(cms)'), { recursive: true })
+    for (const tree of [dir, release.dir]) {
+      execFileSync('mkfifo', [join(tree, 'src', 'other.tsx')])
+    }
+    execFileSync('mkfifo', [join(dir, 'src', 'app', '(cms)', 'layout.tsx')])
+    const said = await writeBack({ site: dir, manager: 'npm', releasesDir: '' }, release, [])
+    expect(said).toEqual([
+      expect.stringContaining('src/app/(cms)/layout.tsx was not copied back: it is a link'),
+    ])
+  })
+
   it('fails where the site’s lockfile can’t be written, as for any other file', async () => {
     // Swallowed, the job said "Updated" while package.json and the lockfile disagreed, and
     // npm ci refused the site (round eight's m3, finding 4).
@@ -379,16 +458,18 @@ describe('writeBack', () => {
     const release = { id: 'r2', dir: join(root, 'release'), createdAt: '', versions: {} }
     await write(join(dir, 'package.json'), json({ dependencies: {} }))
     await write(join(dir, 'package-lock.json'), 'site lock\n')
-    await chmod(join(dir, 'package-lock.json'), 0o444)
     await write(join(release.dir, 'package.json'), json({ dependencies: {} }))
     await write(join(release.dir, 'package-lock.json'), 'release lock\n')
+    // A file is replaced, not written into: what stops it is a folder that can't be written.
+    await chmod(dir, 0o555)
     try {
       await expect(
         writeBack({ site: dir, manager: 'npm', releasesDir: '' }, release, []),
       ).rejects.toThrow(/EACCES/)
     } finally {
-      await chmod(join(dir, 'package-lock.json'), 0o644)
+      await chmod(dir, 0o755)
     }
+    expect(await readFile(join(dir, 'package-lock.json'), 'utf8')).toBe('site lock\n')
     // Only a lockfile that isn't there is nothing to copy: any other answer about it (here a
     // link that leads to itself) fails the copy (round nine's n3, finding 10: n23).
     await rm(join(release.dir, 'package-lock.json'))

@@ -316,7 +316,7 @@ function Releases({ kernel, overview }: { kernel: Kernel; overview: Serve }) {
               ? 'Live'
               : release.status === 'previous'
                 ? beforeAddressRules(release.versions)
-                  ? `Previous, from before ${ADDRESS_RULES_SINCE}: roll back to it by hand`
+                  ? `Previous, from before ${ADDRESS_RULES_SINCE}: no Roll back across it`
                   : 'Previous'
                 : `Failed: ${release.reason ?? 'see the log'}`,
         },

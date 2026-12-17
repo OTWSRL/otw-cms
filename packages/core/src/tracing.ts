@@ -330,7 +330,7 @@ export const PROXY_HEADERS: readonly string[] = [
  * Headers that carry what the visitor wrote about the request or the site, never their address:
  * a proxy writes Host and X-Forwarded-Host from what the visitor typed, so named by a slip for
  * x-forwarded-for they let a visitor's own Host open a key (round nine's n3, finding 2).
- * Forwarded holds an address in a grammar of its own, which nothing here reads.
+ * Forwarded is refused apart: it does hold an address (`for=`), in a grammar nothing here reads.
  */
 const NOT_AN_ADDRESS = new Set([
   'host',
@@ -345,7 +345,6 @@ const NOT_AN_ADDRESS = new Set([
   'x-host',
   'x-original-url',
   'x-rewrite-url',
-  'forwarded',
   'via',
   'origin',
   'referer',
@@ -368,6 +367,9 @@ export function addressHeaderProblem(typed: string | undefined): string | null {
   if (name === '') return null
   if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(name)) {
     return `CMS_ADDRESS_HEADER isn’t a header’s name, and is ignored: it holds “${(typed ?? '').slice(0, 80)}”. A name is letters, digits and hyphens, such as x-forwarded-for.`
+  }
+  if (name === 'forwarded') {
+    return 'CMS_ADDRESS_HEADER names forwarded, which holds the visitor’s address in a grammar of its own (for=, RFC 7239) that the site doesn’t read, and is not read. Name a header your proxy writes the address alone in, such as x-forwarded-for or x-real-ip.'
   }
   if (
     NOT_AN_ADDRESS.has(name) ||

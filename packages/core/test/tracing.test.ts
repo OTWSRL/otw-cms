@@ -602,7 +602,6 @@ describe('what a site is told about its address settings when it starts', () => 
       'X-Forwarded-Proto',
       'x-forwarded-port',
       'x-original-host',
-      'forwarded',
       'via',
       'origin',
       'referer',
@@ -620,6 +619,12 @@ describe('what a site is told about its address settings when it starts', () => 
       )
       expect(lines[1], typed).toContain('CMS_ADDRESS_HEADER names no header')
     }
+    // Forwarded does carry one, in for=, in a grammar of its own that isn't read: said as
+    // that, not as a header that never carries one (round ten's o3, finding 8).
+    expect(addressHeaderName('Forwarded')).toBeNull()
+    expect(addressNotices(true, 'Forwarded')[0]).toBe(
+      'CMS_ADDRESS_HEADER names forwarded, which holds the visitor’s address in a grammar of its own (for=, RFC 7239) that the site doesn’t read, and is not read. Name a header your proxy writes the address alone in, such as x-forwarded-for or x-real-ip.',
+    )
     // Every header that does carry one, a proxy's own included.
     for (const typed of [
       'x-forwarded-for',

@@ -68,9 +68,9 @@ test('automatic updates are saved, and a previous release can be restored', asyn
   await notice(page, 'Patch releases of core and plugins will be installed automatically.')
   await expect(page.getByRole('radio', { name: /^Patch releases/ })).toBeChecked()
 
-  // One from before 1.26.0 is offered no Roll back: going back that far is done by hand.
+  // One from before 1.26.0 is offered no Roll back: going back that far isn’t supported.
   const older = page.getByRole('row', { name: /2026-10-29 09:00 UTC/ })
-  await expect(older).toContainText('Previous, from before 1.26.0: roll back to it by hand')
+  await expect(older).toContainText('Previous, from before 1.26.0: no Roll back across it')
   await older.hover()
   await expect(older.getByRole('button', { name: 'Roll back to this release' })).toHaveCount(0)
 

@@ -9,7 +9,7 @@ import type {
 } from '@otwdesign/core'
 import { ADDRESS_RULES_SINCE, beforeAddressRules } from '@otwdesign/core'
 import semver from 'semver'
-import type { UpdatePlan, UpdateScope } from '../update.ts'
+import { CORE_PACKAGES, type UpdatePlan, type UpdateScope } from '../update.ts'
 import { ControlError } from './control.ts'
 
 export interface Release extends ReleaseRecord {
@@ -191,9 +191,38 @@ export function staleServe(
 /** What an administrator and the log are told while such a release answers. */
 export const OLDER_RELEASE_NOTE = `This release is from before ${ADDRESS_RULES_SINCE} and has none of its rules for visitors’ addresses. So cms serve names it only visitors that connect from the internet themselves: behind a proxy of yours every visitor is counted as one and they share each rate limit, and an API key whose list names particular addresses is refused (one whose list takes in every address, such as ::/0, opens for everyone, as it always did). Update the site again to end that.`
 
-/** Why a Roll back to a release from before 1.26.0 is refused, and how to go back by hand. */
+/**
+ * Why a Roll back to a release from before 1.26.0 is refused. No way of starting it is offered:
+ * started outside cms serve, a release loses what cms serve gives it (the database's folder, the
+ * address it listens on, the rules for visitors' addresses), and the one printed until round ten
+ * opened an empty site's set-up form to anyone (o3, finding 1). Shown as a notice, which is cut
+ * at 300 characters.
+ */
 function olderRefused(target: Release): string {
-  return `The release from ${target.createdAt.slice(0, 16).replace('T', ' ')} is from before ${ADDRESS_RULES_SINCE}, which has none of its rules for visitors’ addresses, and cms serve doesn’t put such a release live. To go back that far, stop cms serve and start that release yourself, from its folder (${target.dir}), with next start and the site’s environment.`
+  return `The release from ${target.createdAt.slice(0, 16).replace('T', ' ')} is from before ${ADDRESS_RULES_SINCE} and has none of its rules for visitors’ addresses. Going back across ${ADDRESS_RULES_SINCE} isn’t supported: to go that far, restore a backup of the server from before the update.`
+}
+
+/**
+ * What a built release moved that its job didn't plan, said as "name from a to b": a job plans
+ * from the live release and builds from the site's files, which lag it after a switch whose
+ * copy-back didn't happen (round ten's o3, finding 2). A core package the live release's record
+ * doesn't name is no move: records written before 1.26.0 named fewer.
+ */
+function unplannedMoves(
+  live: Release,
+  built: BuiltRelease,
+  changes: UpdatePlan['changes'],
+): string[] {
+  const planned = new Set(changes.map((change) => change.name))
+  const core: readonly string[] = CORE_PACKAGES
+  const moves: string[] = []
+  for (const name of new Set([...Object.keys(live.versions), ...Object.keys(built.versions)])) {
+    const from = live.versions[name]
+    const to = built.versions[name]
+    if (planned.has(name) || from === to || (from === undefined && core.includes(name))) continue
+    moves.push(`${name} from ${from ?? '(not installed)'} to ${to ?? '(removed)'}`)
+  }
+  return moves
 }
 
 function toCheck(plan: UpdatePlan, at: Date): UpdateCheck {
@@ -291,10 +320,20 @@ export class Supervisor {
     if (this.#unrecorded === null) return ''
     const id = this.#unrecorded
     return this.#save().then(
-      () => ` The switch to the release ${id} is recorded now.`,
+      () => this.#recordedNow(id),
       (error: unknown) =>
         ` The switch to the release ${id} still couldn’t be recorded (${message(error)}): started again now, cms serve would start the release before.`,
     )
+  }
+
+  /**
+   * Said where a switch an earlier job couldn't record is recorded: the site's files still lag
+   * the release it put live, and the job that said so is no longer on the screen.
+   */
+  #recordedNow(id: string): string {
+    const dir =
+      this.#state.releases.find((release) => release.id === id)?.dir ?? `.cms/releases/${id}`
+    return ` The switch to the release ${id} is recorded now: copy package.json, the lockfile and the route files cms generate keeps from ${dir} into the site’s folder, or the next update stops on them.`
   }
 
   #current(): Release | undefined {
@@ -397,7 +436,7 @@ export class Supervisor {
       unsaved !== null
         ? `${found} Its result couldn’t be saved (${unsaved}): started again, cms serve shows the check before.`
         : recorded !== null
-          ? `${found} The switch to the release ${recorded} is recorded now.`
+          ? `${found}${this.#recordedNow(recorded)}`
           : found
     run.finish('succeeded', summary, this.#deps.now())
     if (unsaved !== null) this.#deps.output(`cms: ${summary}`)
@@ -495,6 +534,24 @@ export class Supervisor {
         `The new release didn't build, so nothing changed: ${message(error)}${behind}`,
         now(),
       )
+    }
+
+    // Asked of what was built, whatever the job: the Roll back's refusal guarded one door of a
+    // state any job could reach (round ten's o3, finding 2).
+    const older = beforeAddressRules(release.versions)
+    const unplanned = unplannedMoves(current, release, plan.changes)
+    if (older || unplanned.length > 0) {
+      await this.#deps.remove(release).catch((error: unknown) => run.log(message(error)))
+      const behind = await this.#recordBehind()
+      const why = [
+        older
+          ? `The new release has @otwdesign/next ${release.versions['@otwdesign/next'] ?? '(none)'}, from before ${ADDRESS_RULES_SINCE}, and cms serve doesn’t put such a release live.${beforeAddressRules(current.versions) ? ' The release that runs is from before it too: update OTW CMS itself first.' : ''}`
+          : '',
+        unplanned.length > 0
+          ? `It would also have moved ${unplanned.join(', ')}, which this job didn’t plan: the site’s package.json and lockfile are behind the release that runs (${current.id}). Copy them, and the route files cms generate keeps, from ${current.dir} into the site’s folder, then run the job again.`
+          : '',
+      ]
+      return run.finish('failed', `Nothing changed. ${why.join(' ').trim()}${behind}`, now())
     }
 
     const embedded = this.#options.database === 'embedded'
@@ -641,7 +698,7 @@ export class Supervisor {
     }
     // Never across the line: a release from before 1.26.0 has none of its rules for visitors'
     // addresses, and the note an owner had to read on its own screen failed four rounds
-    // (round nine's n3). Going back that far is done by hand.
+    // (round nine's n3). Going back that far isn’t supported.
     if (beforeAddressRules(target.versions)) {
       throw new ControlError(409, olderRefused(target))
     }
@@ -668,9 +725,11 @@ export class Supervisor {
       })
     } catch (error) {
       const restored = await this.#recover(embedded, null, current, run)
+      // The release it stayed on may be one an earlier job couldn't record (round ten's o3, 5).
+      const behind = restored ? await this.#recordBehind() : ''
       return run.finish(
         'failed',
-        `${message(error)} ${restored ? 'The site stayed on its current release.' : 'Start `node cms.mjs serve` again.'}`,
+        `${message(error)} ${restored ? 'The site stayed on its current release.' : 'Start `node cms.mjs serve` again.'}${behind}`,
         now(),
       )
     }
@@ -744,9 +803,10 @@ export class Supervisor {
       mode === 'patch'
         ? 'Patch releases of core and plugins will be installed automatically.'
         : 'Automatic updates are off.'
+    // A notice, which is cut at 300 characters: the folder is in the job the screen shows.
     return recorded === null
       ? said
-      : `${said} The switch to the release ${recorded} is recorded now.`
+      : `${said} The switch to the release ${recorded} is recorded now: copy the site’s files from its folder, as the last job on Dashboard › Updates says.`
   }
 
   /** The twice-daily run: check, then apply patch releases if automatic updates are on. */

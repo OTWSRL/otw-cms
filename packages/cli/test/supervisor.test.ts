@@ -38,6 +38,8 @@ function harness(
     plans?: UpdatePlan[]
     /** What adding or removing a plugin would change, by its package name. */
     plugins?: Record<string, UpdatePlan>
+    /** What the site's package.json and lockfile hold, which a release is built from. */
+    site?: Record<string, string>
   } = {},
 ) {
   const events: string[] = []
@@ -67,8 +69,8 @@ function harness(
     async build(id, changes) {
       events.push(`build ${id} ${changes.map((c) => `${c.name}@${c.to}`).join(' ')}`)
       fail('build', id)
-      // What the release runs: the forum, and whatever was added and not removed.
-      const versions: Record<string, string> = { ...CMS, [FORUM]: '1.0.0' }
+      // What the release runs: the site's files, and whatever was added and not removed.
+      const versions: Record<string, string> = { ...(options.site ?? { ...CMS, [FORUM]: '1.0.0' }) }
       for (const change of changes) {
         if (change.to === '') delete versions[change.name]
         else versions[change.name] = change.to
@@ -554,7 +556,10 @@ describe('a release from before the rules for visitors’ addresses', () => {
 
   it('is what the proxy is told while it answers, from the moment it does and no later', async () => {
     // Live by a start on the release on record: the only door left to one (round nine's n3).
-    const h = harness()
+    const h = harness({
+      plans: [plan([{ name: '@otwdesign/next', from: '1.25.0', to: '1.26.0' }])],
+      site: { '@otwdesign/next': '1.25.0' },
+    })
     const start = h.deps.start
     const at: boolean[] = []
     const supervisor = new Supervisor(
@@ -570,7 +575,7 @@ describe('a release from before the rules for visitors’ addresses', () => {
     expect(supervisor.older()).toBe(true)
     expect(h.said).toEqual([`cms: ${OLDER_RELEASE_NOTE}`])
     // Updated: the new release has the rules, from its switch on.
-    supervisor.update({ packages: [FORUM] })
+    supervisor.update({ packages: ['@otwdesign/next'] })
     await supervisor.idle()
     expect(supervisor.older()).toBe(false)
     // While the next release was only starting, the one still answering was the answer.
@@ -588,10 +593,12 @@ describe('a release from before the rules for visitors’ addresses', () => {
     expect(h.said).toEqual([`cms: ${OLDER_RELEASE_NOTE}`])
   })
 
-  it('is never put live by a Roll back, and the refusal says how to go back by hand', async () => {
+  it('is never put live by a Roll back, and the refusal starts nothing, even by hand', async () => {
     // Rolled back to, it took this machine's address from cms serve's header for a caller that
     // is really there, and the note its own screen had to show failed four rounds (round
-    // nine's n3, findings 1, 4 and 7).
+    // nine's n3, findings 1, 4 and 7). The way by hand it printed started that release on an
+    // empty database with its set-up form open, and was cut at a notice's 300 characters
+    // (round ten's o3, findings 1 and 4).
     const h = harness()
     const old = {
       ...live('r0'),
@@ -611,9 +618,12 @@ describe('a release from before the rules for visitors’ addresses', () => {
       refused = error
     }
     expect(refused).toBeInstanceOf(ControlError)
-    expect((refused as ControlError).message).toBe(
-      'The release from 2026-10-31 09:00 is from before 1.26.0, which has none of its rules for visitors’ addresses, and cms serve doesn’t put such a release live. To go back that far, stop cms serve and start that release yourself, from its folder (/site/.cms/releases/r0), with next start and the site’s environment.',
+    const said = (refused as ControlError).message
+    expect(said).toBe(
+      'The release from 2026-10-31 09:00 is from before 1.26.0 and has none of its rules for visitors’ addresses. Going back across 1.26.0 isn’t supported: to go that far, restore a backup of the server from before the update.',
     )
+    expect(said.length).toBeLessThanOrEqual(300)
+    expect(said).not.toMatch(/next start|releases\/r0/)
     // Nothing started, nothing switched, no job.
     expect(h.events).toEqual([])
     expect(supervisor.overview().job).toBeNull()
@@ -717,7 +727,7 @@ describe('a job that fails after the switch', () => {
     supervisor.update({ packages: [FORUM] })
     await supervisor.idle()
     expect(supervisor.overview().job!.summary).toBe(
-      `Already up to date. The switch to the release ${live} is recorded now.`,
+      `Already up to date. The switch to the release ${live} is recorded now: copy package.json, the lockfile and the route files cms generate keeps from /site/.cms/releases/${live} into the site’s folder, or the next update stops on them.`,
     )
     expect(h.saved.at(-1)!.current).toBe(live)
     // Said once: the next job has nothing of it to say.
@@ -748,6 +758,132 @@ describe('a job that fails after the switch', () => {
       'Started again now, cms serve would start the release before (r1).',
     )
     expect(job!.summary).not.toContain('copying its files back')
+  })
+
+  it('puts no release live that moves what its job didn’t plan: the site’s files behind the live release', async () => {
+    // A job plans from the live release and builds from the site's files; after a switch whose
+    // copy-back didn't happen they lag, and Update Plugins put 1.25.0 back live, the automatic
+    // patch update too (round ten's o3, finding 2).
+    for (const site of [
+      { '@otwdesign/next': '1.25.0', [FORUM]: '1.0.0' },
+      { '@otwdesign/next': '1.26.0', [FORUM]: '1.0.0' },
+    ]) {
+      const h = harness({ site })
+      const supervisor = new Supervisor(
+        state({
+          releases: [
+            { ...live('r1'), versions: { '@otwdesign/next': '1.26.2', [FORUM]: '1.0.0' } },
+          ],
+        }),
+        h.deps,
+        { database: 'postgres', ownVersion: '1.26.2' },
+      )
+      await supervisor.start(() => {})
+      h.events.length = 0
+      supervisor.update({ packages: [FORUM] })
+      await supervisor.idle()
+      const { job, current } = supervisor.overview()
+      expect(job!.status).toBe('failed')
+      expect(job!.summary).toContain(
+        `would also have moved @otwdesign/next from 1.26.2 to ${site['@otwdesign/next']}, which this job didn’t plan`,
+      )
+      expect(job!.summary).toContain('/site/.cms/releases/r1')
+      expect(current!.id).toBe('r1')
+      expect(h.events.filter((event) => /^(migrate|start|backup)/.test(event))).toEqual([])
+      expect(h.events.at(-1)).toMatch(/^remove /)
+    }
+  })
+
+  it('puts no release from before 1.26.0 live, whatever job built it', async () => {
+    const older = plan([{ name: '@otwdesign/next', from: '1.26.0', to: '1.25.0' }])
+    const h = harness({ plans: [older] })
+    const supervisor = new Supervisor(state(), h.deps, {
+      database: 'postgres',
+      ownVersion: '1.26.0',
+    })
+    await supervisor.start(() => {})
+    supervisor.update({ packages: ['@otwdesign/next'] })
+    await supervisor.idle()
+    const { job, current } = supervisor.overview()
+    expect(job!.status).toBe('failed')
+    expect(job!.summary).toContain(`from before ${ADDRESS_RULES_SINCE}`)
+    expect(current!.id).toBe('r1')
+    expect(h.events.filter((event) => /^(migrate|start)/.test(event))).toEqual(['start r1'])
+  })
+
+  it('records a left-behind switch at every way a job can end, and says where the site’s files are', async () => {
+    // Each of these sayings was removable with no test failing (round ten's o3, finding 9).
+    const endings: [string, Parameters<typeof harness>[0]][] = [
+      ['plan fails', { plans: [UPDATE, UPDATE] }],
+      ['refused', { plans: [UPDATE, plan([], { blockers: ['Not now.'] })] }],
+      ['build fails', { plans: [UPDATE, UPDATE] }],
+    ]
+    for (const [ending, options] of endings) {
+      const h = harness(options)
+      const supervisor = new Supervisor(state(), h.deps, {
+        database: 'postgres',
+        ownVersion: '1.26.0',
+      })
+      await supervisor.start(() => {})
+      const save = h.deps.save
+      let failing = true
+      h.deps.save = async (each) => {
+        if (failing) throw new Error('EACCES')
+        return save(each)
+      }
+      supervisor.update({ packages: [FORUM] })
+      await supervisor.idle()
+      const behind = supervisor.overview().current!.id
+      failing = false
+      if (ending === 'plan fails') {
+        h.deps.plan = async () => {
+          throw new Error('registry down')
+        }
+      }
+      if (ending === 'build fails') {
+        h.deps.build = async () => {
+          throw new Error('next build failed')
+        }
+      }
+      supervisor.update({ packages: [FORUM] })
+      await supervisor.idle()
+      const { summary } = supervisor.overview().job!
+      expect(summary, ending).toContain(
+        `The switch to the release ${behind} is recorded now: copy package.json, the lockfile and the route files cms generate keeps from /site/.cms/releases/${behind} into the site’s folder`,
+      )
+      expect(h.saved.at(-1)!.current, ending).toBe(behind)
+    }
+  })
+
+  it('records a left-behind switch where a Roll back then fails, and says the site is on it', async () => {
+    // "The site stayed on its current release" while that release was unrecorded, nothing saved,
+    // and a restart serving the release before (round ten's o3, finding 5).
+    const h = harness()
+    const supervisor = new Supervisor(
+      state({ releases: [{ ...live('r0'), status: 'previous' }, live('r1')] }),
+      h.deps,
+      { database: 'postgres', ownVersion: '1.26.0' },
+    )
+    await supervisor.start(() => {})
+    const save = h.deps.save
+    let failing = true
+    h.deps.save = async (each) => {
+      if (failing) throw new Error('EACCES')
+      return save(each)
+    }
+    supervisor.update({ packages: [FORUM] })
+    await supervisor.idle()
+    const behind = supervisor.overview().current!.id
+    failing = false
+    h.deps.start = async () => {
+      throw new Error('port in use')
+    }
+    supervisor.rollback('r0')
+    await supervisor.idle()
+    const { job } = supervisor.overview()
+    expect(job!.status).toBe('failed')
+    expect(job!.summary).toContain(`The switch to the release ${behind} is recorded now`)
+    expect(h.saved.at(-1)!.current).toBe(behind)
   })
 
   it('ends a failed update as failed where its record can’t be saved either, and lets the next start', async () => {
@@ -791,27 +927,20 @@ describe('the note that an older release answers', () => {
     await supervisor.check()
     expect(supervisor.overview().lastCheck!.warnings).toEqual([])
   })
-  it('stays while an older release answers, after a job that kept one live, and only then', async () => {
-    // An update to another older release, or a plugin's install after a Roll back, keeps an
-    // older release live and used to drop the note (round seven's l3, finding 3).
-    const h = harness()
+  it('stays while an older release answers, and no job builds another to put live', async () => {
+    // A plugin's update on a site still on an older release built one that kept its CMS and put
+    // it live (round seven's l3, finding 3; round ten's o3, finding 2): refused, with the way on.
+    const h = harness({ site: { '@otwdesign/next': '1.25.0', [FORUM]: '1.0.0' } })
     const supervisor = new Supervisor(state({ releases: [older()] }), h.deps, {
       database: 'postgres',
       ownVersion: '1.26.0',
     })
     await supervisor.start(() => {})
-    // A plugin's install after a Roll back: the release it builds keeps the CMS it had.
-    const build = h.deps.build
-    h.deps.build = async (...args) => {
-      const built = await build(...args)
-      return { ...built, versions: { ...built.versions, '@otwdesign/next': '1.25.0' } }
-    }
     supervisor.update({ packages: [FORUM] })
     await supervisor.idle()
-    expect(supervisor.overview().job?.status).toBe('succeeded')
-    // Said in the job's own last word too, as a Roll back's is: the screen keeps it.
+    expect(supervisor.overview().job?.status).toBe('failed')
     expect(supervisor.overview().job?.summary).toBe(
-      `Updated: ${FORUM} 1.0.0 → 1.1.0. ${OLDER_RELEASE_NOTE}`,
+      `Nothing changed. The new release has @otwdesign/next 1.25.0, from before ${ADDRESS_RULES_SINCE}, and cms serve doesn’t put such a release live. The release that runs is from before it too: update OTW CMS itself first.`,
     )
     expect(supervisor.older()).toBe(true)
     // Once a release with the rules answers, nothing of it stands.
