@@ -99,6 +99,14 @@ async function site(options: Omit<Parameters<typeof bootKernel>[0], 'plugins' | 
           ran.push('embedded form')
         },
       })
+      // A site form written as something that isn't true: no check of the two takes it.
+      cms.routes.action({
+        name: 'half-book',
+        ...({ embeddable: 'yes' } as object),
+        handler: () => {
+          ran.push('half-book')
+        },
+      })
     },
   })
   const admin = defineAdmin(shop, (cms) => {
@@ -258,6 +266,9 @@ describe('a request the browser says a frame made', () => {
         }),
       ),
     )
+    expect(ran).toEqual(['widget', 'embedded form', 'form'])
+    // A site form's own, the same (round nine's n1, finding 5: MK).
+    await refused(await kernel.handleApi(formPost('/api/p/shop/actions/half-book', {}, framed)))
     expect(ran).toEqual(['widget', 'embedded form', 'form'])
   })
 

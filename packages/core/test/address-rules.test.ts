@@ -404,6 +404,14 @@ describe('a site that trusts a proxy', () => {
         rateLimit: { limit: 2, windowSeconds: 3600 },
         handler: () => Response.json({ ok: true }),
       })
+      // Asked twice for each request: a key's list, then a limit.
+      cms.routes.api({
+        method: 'GET',
+        path: '/keyed-limited',
+        scope: 'shop.orders:read',
+        rateLimit: { limit: 20, windowSeconds: 3600 },
+        handler: () => Response.json({ ok: true }),
+      })
     },
   })
   const get = (
@@ -706,6 +714,45 @@ describe('a site that trusts a proxy', () => {
     // is for a request from the proxy that came without the header).
     await kernel.handleApi(new Request(`${ORIGIN}/api/p/shop/limited`, { headers: {} }))
     expect(logger.entries.filter((entry) => entry.message.includes('as the proxy'))).toEqual([])
+  })
+
+  it('counts a request past the proxy once, though a key’s list and a limit both ask of it', async () => {
+    // Counted twice, one request a window was said as two (round nine's n1, finding 5: S01,
+    // round eight's C08, the survivor named the round before).
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() })
+    try {
+      const logger = memoryLogger()
+      const kernel = await bootKernel({
+        plugins: [shop],
+        trustProxy: true,
+        addressHeader: 'x-real-ip',
+        logger,
+      })
+      const admin = await signIn(kernel)
+      const { key } = await kernel.apiKeys.create(admin.user, {
+        name: 'Office',
+        scopes: ['shop.orders:read'],
+        allowedAddresses: ['1.2.3.9'],
+      })
+      const ask = (from: string) =>
+        get(
+          kernel,
+          from,
+          { authorization: `Bearer ${key}`, 'x-real-ip': '1.2.3.9' },
+          '/keyed-limited',
+        )
+      await ask('5.6.7.8')
+      vi.setSystemTime(Date.now() + 600_000)
+      await ask('5.6.7.9')
+      const lines = logger.entries
+        .filter((entry) => entry.message.includes('takes no proxy’s word from carried'))
+        .map((entry) => entry.message)
+      expect(lines).toHaveLength(2)
+      // One request since the first line: said as a first, not as two.
+      expect(lines[1]).toMatch(/^A request from a connection/)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('says a caller past the proxy by X-Forwarded-For only where the request arrived with one', async () => {
