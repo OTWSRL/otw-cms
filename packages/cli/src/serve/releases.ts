@@ -6,7 +6,6 @@ import {
   lstat,
   mkdir,
   readdir,
-  readFile,
   rename,
   rm,
   stat,
@@ -403,11 +402,13 @@ export async function writeBack(
  * a release's launcher names the release's.
  */
 async function launcherBack(site: string, dir: string): Promise<void> {
-  const released = await readFile(join(dir, LAUNCHER_FILE), 'utf8').catch(() => null)
+  const launcher = (tree: string) =>
+    readBounded(join(tree, LAUNCHER_FILE), SITE_FILE_MAX, { follow: false }).catch(() => null)
+  const released = await launcher(dir)
   if (released === null || !isManaged(released) || (await launcherState(site)) === 'theirs') return
   const named = await launcherNames(site)
   if (named !== null && named !== COMMAND_PATH) return
-  if ((await readFile(join(site, LAUNCHER_FILE), 'utf8').catch(() => null)) === released) return
+  if ((await launcher(site)) === released) return
   await replaceFile(join(site, LAUNCHER_FILE), released)
 }
 

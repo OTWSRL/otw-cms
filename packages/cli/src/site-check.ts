@@ -1,6 +1,6 @@
-import { lstat, open, readdir, readFile } from 'node:fs/promises'
+import { lstat, open, readdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { readBounded } from './read-bounded.ts'
+import { readBounded, SITE_FILE_MAX } from './read-bounded.ts'
 import semver from 'semver'
 import { isManaged } from './generate.ts'
 import {
@@ -174,7 +174,9 @@ export function ownLauncherReport(state: 'none' | 'ours' | 'theirs'): string[] {
  */
 export async function launcherNames(root: string): Promise<string | null> {
   if ((await launcherState(root)) !== 'ours') return null
-  const lines = (await readFile(join(root, LAUNCHER_FILE), 'utf8')).split('\n')
+  const lines = (
+    await readBounded(join(root, LAUNCHER_FILE), SITE_FILE_MAX, { follow: false })
+  ).split('\n')
   return namedBy(lines.slice(1, -1))
 }
 
@@ -307,8 +309,16 @@ async function textOf(file: string): Promise<string | null | 'large' | 'unread'>
     const { bytesRead } = await handle.read(start, 0, start.length, 0)
     const wide = start[0] === 0xff && start[1] === 0xfe
     if (!wide && start.subarray(0, bytesRead).includes(0)) return null
-    const bytes = await handle.readFile()
-    return wide ? bytes.subarray(2).toString('utf16le') : bytes.toString('utf8')
+    // The size judged above, and no more: a file that grows meanwhile is read as judged.
+    const bytes = Buffer.alloc(size)
+    let total = 0
+    while (total < size) {
+      const { bytesRead: more } = await handle.read(bytes, total, size - total, total)
+      if (more === 0) break
+      total += more
+    }
+    const read = bytes.subarray(0, total)
+    return wide ? read.subarray(2).toString('utf16le') : read.toString('utf8')
   } catch {
     return 'unread'
   } finally {

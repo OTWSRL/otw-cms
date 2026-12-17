@@ -2,7 +2,6 @@ import {
   access,
   lstat,
   mkdir,
-  readFile,
   realpath,
   rename,
   rm,
@@ -474,8 +473,13 @@ export function siteFolders(root: string): (folder: string) => Promise<boolean> 
   return inside
 }
 
+/**
+ * A file of the site's that `standing()` judged a plain one, read as that: bounded and through
+ * no link, so one swapped in after the judging is refused, never read whole (round ten's
+ * Checks: "every read of X is bounded" is every read).
+ */
 async function readIfExists(path: string): Promise<string | null> {
-  return readFile(path, 'utf8').catch((error: NodeJS.ErrnoException) => {
+  return readBounded(path, MANAGED_MAX, { follow: false }).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return null
     throw error
   })
