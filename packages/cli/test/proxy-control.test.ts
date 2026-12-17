@@ -494,6 +494,16 @@ describe('what the proxy tells a release about who is asking', () => {
     ).toMatch(
       /^cms: 40 requests since 2026-12-17 09:05 UTC from a connection .* were counted as that connection/,
     )
+    // A count names nothing of any one request: neither the headers nor the proxy's own
+    // connection (round ten's o1, finding 2).
+    const later = { requests: 7, since: Date.UTC(2026, 11, 17, 9, 5) }
+    expect(addressProblemNotice('undeclared', '172.19.0.3', null, ['via'], later)).not.toMatch(
+      /via|172\.19/,
+    )
+    expect(addressProblemNotice('missing', '10.0.0.5', 'x-real-ip', [], later)).not.toContain(
+      '10.0.0.5',
+    )
+    expect(addressProblemNotice('missing', '10.0.0.5', 'x-real-ip')).toContain('(10.0.0.5)')
     // No notice names a setting that is not there.
     for (const kind of ['unnamed', 'missing', 'untrusted', 'undeclared'] as const) {
       expect(addressProblemNotice(kind, '10.0.0.5', 'x-real-ip', ['via'])).not.toContain(
