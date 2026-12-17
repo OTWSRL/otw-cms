@@ -263,7 +263,8 @@ shared one count.
   named an address could be made to name a stranger's, by strangers who send more than your
   CDN does, and listing it would trust the stranger. Behind NAT64, 6to4 or Teredo, a visitor
   is counted by the IPv4 address its tunnel carries, never as one with every other visitor
-  of that tunnel. A request from this machine that carries nothing of a proxy's, a header
+  of that tunnel. (An IPv6 visitor is otherwise counted by its `/64`: one given a `/56` or a
+  `/48` holds many, and can use as many counts.) A request from this machine that carries nothing of a proxy's, a header
   being named, is this machine's own (a health check, a cron), as under `cms serve`; its
   line says so, and what to do if a proxy on this machine writes nothing.
 - `x-forwarded-for` is told apart from the framework's own: Next.js writes that header itself,
